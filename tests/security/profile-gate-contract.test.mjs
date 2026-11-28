@@ -1665,9 +1665,9 @@ test('registry anchor writer fixture serializes cooperative processes and refuse
     assert.match(mutex, /Local\\VEIL.CefLibraryAnchor.Fixture.[\s\S]*?id.ToString\("N"\)/);
     assert.match(mutex, /CreateMutexExW\(ref security, Name\(id\), 0, Rights\);[\s\S]*?handle.IsInvalid \|\| error == 183/);
     assert.match(mutex, /GetKernelObjectSecurity\(handle, 5,[\s\S]*?expected.GetSddlForm\(sections\) != observed.GetSddlForm\(sections\)/);
-    assert.match(mutex, /RequireSecurity\(\);\s*uint status = WaitForSingleObject\(handle, 0\);\s*if \(status == 258\) return null;[\s\S]*?if \(status == 0x80\)\s*throw new IOException[\s\S]*?RequireSecurity\(\);\s*return new Ownership\(handle\);/);
+    assert.match(mutex, /RequireSecurity\(\);\s*uint status = WaitForSingleObject\(handle, waitMilliseconds\);\s*if \(status == 258\) return null;[\s\S]*?if \(status == 0x80\)\s*throw new IOException[\s\S]*?RequireSecurity\(\);\s*return new Ownership\(handle\);/);
     assert.match(mutex, /catch\s*\{\s*_ = ReleaseMutex\(handle\);\s*throw;/);
-    assert.match(registry, /writer = CefLibraryAnchorWriterFixture.Create[\s\S]*?using var ownership = writer.TryEnter\(\);\s*if \(ownership is null\) return Result.Refused;\s*if \(!expected.Matches\(ReadStable\(\)\)\)[\s\S]*?leaf.SetValue\(Value, candidate.CopyRecord\(\), RegistryValueKind.Binary\);[\s\S]*?Flush\(leaf\)/);
+    assert.match(registry, /writer = CefLibraryAnchorWriterFixture.Create[\s\S]*?using var ownership = writer.TryEnter\(waitMilliseconds\);\s*if \(ownership is null\) return Result.Refused;\s*if \(!expected.Matches\(ReadStable\(\)\)\)[\s\S]*?leaf.SetValue\(Value, candidate.CopyRecord\(\), RegistryValueKind.Binary\);[\s\S]*?Flush\(leaf\)/);
     assert.match(fixture, /--anchor-writer-fixture[\s\S]*?CefLibraryAnchorWriterFixture.Open\(id\);[\s\S]*?Cross-process writer contention changed anchor[\s\S]*?if \(abandon\) writerChild.Kill\(\);[\s\S]*?Abandoned writer allowed anchor update[\s\S]*?Abandoned writer silently retried[\s\S]*?Released writer blocked normal update/);
     assert.doesNotMatch(broker, /CefLibraryAnchorWriterFixture/);
 });
@@ -1752,5 +1752,17 @@ test('explicit enrollment fixture uses isolated names rather than top-level proc
     assert.match(section, /foreach \(var enrollmentStoreId in new\[\] \{ store, partial, denied \}\)/);
     assert.match(section, /using var enrollmentLeaf = root.OpenSubKey\(enrollmentStoreId.ToString\("N"\)\);/);
     assert.doesNotMatch(section, /\b(?:identity|id|child)\b/);
+});
+
+
+
+test('abandoned writer child cannot exit through stdin and native wait is bounded after termination', async () => {
+    const mutex = await readFile('tests/security/CefProcessBindingCheck/CefLibraryAnchorWriterFixture.cs', 'utf8');
+    const registry = await readFile('tests/security/CefProcessBindingCheck/CefLibraryAnchorRegistryFixture.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    assert.match(mutex, /TryEnter\(uint waitMilliseconds = 0\)[\s\S]*?waitMilliseconds > 5000[\s\S]*?WaitForSingleObject\(handle, waitMilliseconds\)/);
+    assert.match(registry, /Fault fault = Fault.None, uint waitMilliseconds = 0[\s\S]*?writer.TryEnter\(waitMilliseconds\)/);
+    assert.match(fixture, /Console.Out.Flush\(\);\s*if \(writerMode == "abandon"\)[\s\S]*?Thread.Sleep\(Timeout.Infinite\);[\s\S]*?return Console.ReadLine\(\) == "exit"/);
+    assert.match(fixture, /abandon \? "abandon" : "release"[\s\S]*?writerChild.Kill\(\);[\s\S]*?WaitForExitAsync\(\).WaitAsync\(TimeSpan.FromSeconds\(10\)\);[\s\S]*?writerChild.ExitCode != 0[\s\S]*?abandonedResult = shared.Advance\(genesis, first, \(\) => true, waitMilliseconds: 5000\);[\s\S]*?Check\(genesis.Matches\(shared.ReadStable\(\)\),[\s\S]*?Check\(abandonedResult == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired/);
 });
 

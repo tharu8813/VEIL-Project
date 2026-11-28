@@ -124,7 +124,7 @@ internal sealed class CefLibraryAnchorRegistryFixture : IDisposable
     }
 
     internal Result Advance(CefLibraryAnchorState expected, CefLibraryAnchorState candidate,
-        Func<bool> current, Fault fault = Fault.None)
+        Func<bool> current, Fault fault = Fault.None, uint waitMilliseconds = 0)
     {
         lock (sync)
         {
@@ -135,7 +135,7 @@ internal sealed class CefLibraryAnchorRegistryFixture : IDisposable
             {
                 if (!expected.IsImmediateSuccessor(candidate) || !current())
                     return Result.Refused;
-                using var ownership = writer.TryEnter();
+                using var ownership = writer.TryEnter(waitMilliseconds);
                 if (ownership is null) return Result.Refused;
                 if (!expected.Matches(ReadStable()))
                 {

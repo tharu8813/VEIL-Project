@@ -22,11 +22,20 @@ if (args is ["--profile-lock-fixture", var lockPath])
 }
 
 // Hold only the uniquely named fixture mutex; never touch real registry data.
-if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writerId, "N", out var id))
+if (args is ["--anchor-writer-fixture", var writerId, var writerMode] &&
+    Guid.TryParseExact(writerId, "N", out var id) && writerMode is "release" or "abandon")
 {
     using var writer = CefLibraryAnchorWriterFixture.Open(id);
     using var ownership = writer.TryEnter() ?? throw new IOException("Fixture writer busy.");
     Console.WriteLine("ready");
+    Console.Out.Flush();
+    if (writerMode == "abandon")
+    {
+        // Never release through stdin EOF or a normal return. Only the
+        // parent forcibly terminates this dedicated synchronous owner.
+        Thread.Sleep(Timeout.Infinite);
+        throw new InvalidOperationException("Abandonment fixture unexpectedly resumed.");
+    }
     return Console.ReadLine() == "exit" ? 0 : 1;
 }
 
@@ -222,7 +231,7 @@ if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writ
             using var writerChild = Process.Start(new ProcessStartInfo
             {
                 FileName = Environment.ProcessPath!,
-                ArgumentList = { "--anchor-writer-fixture", shared.FixtureId.ToString("N") },
+                ArgumentList = { "--anchor-writer-fixture", shared.FixtureId.ToString("N"), abandon ? "abandon" : "release" },
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardOutput = true
             }) ?? throw new InvalidOperationException("Cannot start fixture writer.");
@@ -241,15 +250,20 @@ if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writ
                 await writerChild.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
                 if (abandon)
                 {
-                    Check(shared.Advance(genesis, first, () => true) == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired &&
-                        genesis.Matches(shared.ReadStable()), "Abandoned writer allowed anchor update.");
+                    Check(writerChild.ExitCode != 0, "Forced writer unexpectedly exited normally.");
+                    var abandonedResult = shared.Advance(genesis, first, () => true, waitMilliseconds: 5000);
+                    Check(genesis.Matches(shared.ReadStable()),
+                        $"Abandoned writer changed anchor bytes: result={abandonedResult}.");
+                    Check(abandonedResult == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired,
+                        $"Abandoned writer allowed anchor update or remained busy: result={abandonedResult}.");
                     Check(shared.Advance(genesis, first, () => true) == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired,
                         "Abandoned writer silently retried.");
                 }
                 else
                 {
                     Check(writerChild.ExitCode == 0, "Child writer failed.");
-                    Check(shared.Advance(genesis, first, () => true) == CefLibraryAnchorRegistryFixture.Result.FlushedAndObserved &&
+                    Check(shared.Advance(genesis, first, () => true, waitMilliseconds: 5000) ==
+                        CefLibraryAnchorRegistryFixture.Result.FlushedAndObserved &&
                         first.Matches(shared.ReadStable()), "Released writer blocked normal update.");
                 }
             }

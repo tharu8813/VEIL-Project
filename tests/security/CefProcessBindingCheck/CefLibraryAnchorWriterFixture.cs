@@ -87,10 +87,14 @@ internal sealed class CefLibraryAnchorWriterFixture : IDisposable
             throw new UnauthorizedAccessException("Unexpected fixture mutex owner or DACL.");
     }
 
-    internal IDisposable? TryEnter()
+    internal IDisposable? TryEnter(uint waitMilliseconds = 0)
     {
+        // Default contention remains nonblocking. Only the child-exit
+        // regression uses a bounded wait for native abandonment delivery.
+        if (waitMilliseconds > 5000)
+            throw new ArgumentOutOfRangeException(nameof(waitMilliseconds));
         RequireSecurity();
-        uint status = WaitForSingleObject(handle, 0);
+        uint status = WaitForSingleObject(handle, waitMilliseconds);
         if (status == 258) return null; // occupied, no write attempted
         if (status is not (0 or 0x80)) throw new IOException("Fixture mutex wait failed.");
         try
