@@ -278,6 +278,86 @@ if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writ
     Console.WriteLine("PASS: disposable registry anchor flush/readback, stale and interrupted update refusal");
 }
 
+// Machine-reader ACL policy tested on a disposable user hive only.
+{
+    static byte[] Descriptor(string sddl)
+    {
+        var raw = new RawSecurityDescriptor(sddl);
+        byte[] bytes = new byte[raw.BinaryLength];
+        raw.GetBinaryForm(bytes, 0);
+        return bytes;
+    }
+    void RefuseAnchor(Action action)
+    {
+        bool refused = false;
+        try { action(); }
+        catch (Exception error) when (error is UnauthorizedAccessException or InvalidDataException or
+            System.ComponentModel.Win32Exception or System.Security.SecurityException)
+        { refused = true; }
+        Check(refused, "Unprotected anchor registry accepted.");
+    }
+    const string strict = "O:BAG:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)";
+    CefLibraryAnchorRegistryReader.RequireDescriptor(Descriptor(strict));
+    CefLibraryAnchorRegistryReader.RequireDescriptor(Descriptor("O:SYD:P(A;;KA;;;BA)(A;;KA;;;SY)"));
+    foreach (string invalid in new[] {
+        "O:BUG:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)",
+        "O:BAG:BAD:(A;;KA;;;SY)(A;;KA;;;BA)",
+        strict + "(A;;KR;;;BU)", strict + "(A;;KW;;;WD)",
+        "O:BAG:BAD:P(A;;KA;;;SY)", "O:BAG:BAD:P(A;CI;KA;;;SY)(A;;KA;;;BA)",
+        "O:BAG:BAD:P(A;;KA;;;SY)(A;;KR;;;BA)" })
+        RefuseAnchor(() => CefLibraryAnchorRegistryReader.RequireDescriptor(Descriptor(invalid)));
+
+    using var user = WindowsIdentity.GetCurrent();
+    string sid = user.User!.Value;
+    string fixtureSddl = "O:" + sid + "D:P(A;;KA;;;SY)(A;;KA;;;BA)" +
+        (sid is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;KA;;;" + sid + ")");
+    var fixtureId = Guid.NewGuid();
+    var store = Guid.NewGuid();
+    byte[] blob = "synthetic-bound-root"u8.ToArray();
+    var genesis = CefLibraryAnchorState.CreateGenesis(store, blob);
+    string name = "VEIL.CefLibraryAnchor.AclFixture." + fixtureId.ToString("N");
+    using var hive = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.CurrentUser,
+        Microsoft.Win32.RegistryView.Registry64);
+    using var software = hive.OpenSubKey("SOFTWARE", writable: true)!;
+    try
+    {
+        using var root = software.CreateSubKey(name);
+        using var leaf = root.CreateSubKey(store.ToString("N"));
+        static void SetDescriptor(Microsoft.Win32.RegistryKey key, string sddl)
+        {
+            var security = new RegistrySecurity();
+            security.SetSecurityDescriptorSddlForm(sddl, AccessControlSections.Owner | AccessControlSections.Access);
+            key.SetAccessControl(security);
+        }
+        SetDescriptor(root, fixtureSddl);
+        SetDescriptor(leaf, fixtureSddl);
+        CefLibraryAnchorState Read() => CefLibraryAnchorRegistryReader.ReadFixture(fixtureId, sid, store, blob);
+        RefuseAnchor(() => Read()); // no implicit enrollment
+        leaf.SetValue("Anchor", genesis.CopyRecord(), Microsoft.Win32.RegistryValueKind.Binary);
+        Check(genesis.Matches(Read()), "Protected anchor fixture did not read.");
+        RefuseAnchor(() => CefLibraryAnchorRegistryReader.ReadFixture(fixtureId, sid, store, "wrong-root"u8));
+        RefuseAnchor(() => CefLibraryAnchorRegistryReader.ReadFixture(fixtureId, sid, Guid.NewGuid(), blob));
+        leaf.SetValue("Unexpected", 1);
+        RefuseAnchor(() => Read());
+        leaf.DeleteValue("Unexpected");
+        root.SetValue("Unexpected", 1);
+        RefuseAnchor(() => Read());
+        root.DeleteValue("Unexpected");
+        leaf.SetValue("Anchor", new byte[CefLibraryAnchorState.Size + 1], Microsoft.Win32.RegistryValueKind.Binary);
+        RefuseAnchor(() => Read());
+        leaf.SetValue("Anchor", genesis.CopyRecord(), Microsoft.Win32.RegistryValueKind.Binary);
+        SetDescriptor(leaf, fixtureSddl + "(A;;KR;;;BU)");
+        RefuseAnchor(() => Read());
+        SetDescriptor(leaf, fixtureSddl);
+        SetDescriptor(root, fixtureSddl + "(A;;KR;;;BU)");
+        RefuseAnchor(() => Read());
+        SetDescriptor(root, fixtureSddl);
+        Check(genesis.Matches(Read()), "Restored anchor fixture did not read.");
+    }
+    finally { software.DeleteSubKeyTree(name, throwOnMissingSubKey: false); }
+    Console.WriteLine("PASS: protected anchor registry reader descriptor, root binding and malformed layout refusal");
+}
+
 // Same strict parser compiled in both ordinary and diagnostic configurations.
 const string probeRequest = """{"command":"ProbeCefSuspended","volumeId":"synthetic"}""";
 #if VEIL_CEF_DIAGNOSTIC_IPC

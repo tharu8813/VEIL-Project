@@ -1672,3 +1672,22 @@ test('registry anchor writer fixture serializes cooperative processes and refuse
     assert.doesNotMatch(broker, /CefLibraryAnchorWriterFixture/);
 });
 
+
+
+test('machine library anchor reader is fixed read-only HKLM64 and validates container leaf and root binding', async () => {
+    const reader = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryAnchorRegistryReader.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const project = await readFile('apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj', 'utf8');
+    assert.match(reader, /Root = "VEIL.CefLibraryAnchors";[\s\S]*?Read64 = 0x20119, OpenLink = 8/);
+    assert.match(reader, /DiscretionaryAclProtected[\s\S]*?DiscretionaryAclPresent[\s\S]*?dacl.Count != allowed.Count[\s\S]*?common.IsCallback[\s\S]*?common.AccessMask != FullAccess/);
+    assert.match(reader, /RegistryKey.OpenBaseKey\(RegistryHive.LocalMachine, RegistryView.Registry64\);\s*return ReadStableCore\(machine, Root, store, protectedRoot, null\)/);
+    assert.match(reader, /first.RequireRoot\(store, protectedRoot\);[\s\S]*?second.RequireRoot\(store, protectedRoot\);\s*if \(!first.Matches\(second\)\)/);
+    assert.match(reader, /using var root = Open\(software, rootName\);\s*RequireProtected\(root, fixtureSid\);[\s\S]*?using var leaf = Open\(root, store.ToString\("N"\)\);\s*RequireProtected\(leaf, fixtureSid\);[\s\S]*?new byte\[CefLibraryAnchorState.Size\][\s\S]*?type != 3 \|\| size != bytes.Length[\s\S]*?RequireProtected\(leaf, fixtureSid\);\s*RequireProtected\(root, fixtureSid\);/);
+    assert.match(reader, /RegOpenKeyExW\(parent.Handle, name, OpenLink, Read64,/);
+    assert.match(reader, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?RegistryHive.CurrentUser[\s\S]*?#endif/);
+    assert.doesNotMatch(reader, /\b(?:SetValue|CreateSubKey|DeleteSubKeyTree|RegCreateKeyExW|RegSetValueExW)\b/);
+    assert.match(fixture, /Protected anchor fixture did not read[\s\S]*?wrong-root[\s\S]*?leaf.SetValue\("Unexpected"[\s\S]*?root.SetValue\("Unexpected"[\s\S]*?Restored anchor fixture did not read/);
+    assert.doesNotMatch(broker + project, /CefLibraryAnchorRegistryReader|VEIL_CEF_PROFILE_ACCESS_TEST/);
+});
+
