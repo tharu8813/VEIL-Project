@@ -1636,3 +1636,22 @@ test('independent library anchor model binds root digest and only proposes authe
     assert.doesNotMatch(broker, /CefLibraryAnchorState|CefLibraryAnchorTransition|ProposeAnchor/);
 });
 
+
+
+test('registry anchor fixture uses create-only enrollment, bounded readback and terminal interruption refusal', async () => {
+    const registry = await readFile('tests/security/CefProcessBindingCheck/CefLibraryAnchorRegistryFixture.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const project = await readFile('apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj', 'utf8');
+    assert.match(registry, /Registry.CurrentUser.OpenSubKey\("Software", writable: true\)[\s\S]*?Prefix \+ Guid.NewGuid\(\).ToString\("N"\)[\s\S]*?RegCreateKeyExW[\s\S]*?disposition != 1[\s\S]*?leaf.SetValue\(Value, genesis.CopyRecord\(\), RegistryValueKind.Binary\);\s*Flush\(leaf\)/);
+    assert.match(registry, /RegOpenKeyExW\(parent.Handle, name, 8, 0x20019/);
+    assert.match(registry, /key.SubKeyCount != 0 \|\| key.ValueCount != 1[\s\S]*?new byte\[CefLibraryAnchorState.Size\][\s\S]*?RegQueryValueExW[\s\S]*?type != 3 \|\| size != bytes.Length/);
+    assert.match(registry, /var retained = Read\(leaf\);\s*using var fresh = OpenFresh\(\);\s*if \(!retained.Matches\(Read\(fresh\)\)\)/);
+    assert.match(registry, /if \(!expected.IsImmediateSuccessor\(candidate\) \|\| !current\(\)\)[\s\S]*?if \(!expected.Matches\(ReadStable\(\)\)\)[\s\S]*?if \(!current\(\)\) return Result.Refused;\s*\/\/ Once write is attempted/);
+    assert.match(registry, /leaf.SetValue\(Value, candidate.CopyRecord\(\), RegistryValueKind.Binary\);\s*if \(fault == Fault.BeforeFlush\)[\s\S]*?Flush\(leaf\);\s*if \(fault == Fault.AfterFlush\)[\s\S]*?CefLibraryAnchorTransition.Observe\(expected, candidate, ReadStable\(\)\)[\s\S]*?return Result.FlushedAndObserved/);
+    assert.match(registry, /if \(retired \|\| busy\) return Result.RecoveryRequired;[\s\S]*?catch \(Exception error\)[\s\S]*?retired = true;\s*return Result.RecoveryRequired;/);
+    assert.match(fixture, /Registry anchor flush\/readback failed[\s\S]*?Stale expected anchor overwrote latest[\s\S]*?Interrupted registry update reported success[\s\S]*?Uncertain registry update silently retried/);
+    assert.doesNotMatch(registry, /Registry.LocalMachine|RegistryHive.LocalMachine/);
+    assert.doesNotMatch(broker + project, /CefLibraryAnchorRegistryFixture/);
+});
+

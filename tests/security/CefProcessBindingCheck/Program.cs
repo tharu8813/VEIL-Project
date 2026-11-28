@@ -176,6 +176,50 @@ if (args is ["--profile-lock-fixture", var lockPath])
     Console.WriteLine("PASS: fixture root handle ACL, hard-link, mutation and terminal revocation refusal");
 }
 
+// Real registry API fixture: no installed HKLM key or real profile.
+{
+    var store = Guid.NewGuid();
+    byte[] root = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+    try
+    {
+        var genesis = CefLibraryAnchorState.CreateGenesis(store, "synthetic-dpapi-blob"u8);
+        using var key = CefLibraryKeyLease.Open(store, root, () => true);
+        var first = key.ProposeAnchor(genesis, key.Encode(1, genesis.CopyAnchor().Tag, "first"u8));
+        var second = key.ProposeAnchor(first, key.Encode(2, first.CopyAnchor().Tag, "second"u8));
+        using (var registry = CefLibraryAnchorRegistryFixture.Create(genesis))
+        {
+            Check(genesis.Matches(registry.ReadStable()), "Registry fixture genesis readback.");
+            Check(registry.Advance(genesis, first, () => false) == CefLibraryAnchorRegistryFixture.Result.Refused &&
+                genesis.Matches(registry.ReadStable()), "Denied anchor write changed state.");
+            int checks = 0;
+            Check(registry.Advance(genesis, first, () => ++checks == 1) == CefLibraryAnchorRegistryFixture.Result.Refused &&
+                genesis.Matches(registry.ReadStable()), "Pre-write revocation changed anchor.");
+            Check(registry.Advance(genesis, second, () => true) == CefLibraryAnchorRegistryFixture.Result.Refused,
+                "Skipped anchor generation accepted.");
+            Check(registry.Advance(genesis, first, () => true) == CefLibraryAnchorRegistryFixture.Result.FlushedAndObserved &&
+                first.Matches(registry.ReadStable()), "Registry anchor flush/readback failed.");
+            Check(registry.Advance(first, second, () => true) == CefLibraryAnchorRegistryFixture.Result.FlushedAndObserved &&
+                second.Matches(registry.ReadStable()), "Second registry anchor update failed.");
+            Check(registry.Advance(genesis, first, () => true) == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired &&
+                second.Matches(registry.ReadStable()), "Stale expected anchor overwrote latest.");
+            Check(registry.Advance(first, second, () => true) == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired,
+                "Retired registry writer accepted retry.");
+        }
+        foreach (var fault in new[] { CefLibraryAnchorRegistryFixture.Fault.BeforeFlush, CefLibraryAnchorRegistryFixture.Fault.AfterFlush })
+        {
+            using var interrupted = CefLibraryAnchorRegistryFixture.Create(genesis);
+            Check(interrupted.Advance(genesis, first, () => true, fault) == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired,
+                "Interrupted registry update reported success.");
+            // Visible candidate is evidence only, never proof of durability.
+            Check(first.Matches(interrupted.ReadStable()), "Interrupted fixture candidate not observable.");
+            Check(interrupted.Advance(first, second, () => true) == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired &&
+                first.Matches(interrupted.ReadStable()), "Uncertain registry update silently retried.");
+        }
+    }
+    finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(root); }
+    Console.WriteLine("PASS: disposable registry anchor flush/readback, stale and interrupted update refusal");
+}
+
 // Same strict parser compiled in both ordinary and diagnostic configurations.
 const string probeRequest = """{"command":"ProbeCefSuspended","volumeId":"synthetic"}""";
 #if VEIL_CEF_DIAGNOSTIC_IPC
