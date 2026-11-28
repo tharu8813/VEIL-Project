@@ -1599,3 +1599,22 @@ test('Windows DPAPI root experiment is account-scoped, bounded and fixture-only 
     assert.doesNotMatch(root, /\b(?:File|Directory|Path|Protocol)\./);
 });
 
+
+
+test('root file fixture retains handles and checks exact owner and DACL before use without installed caller', async () => {
+    const root = await readFile('tests/security/CefProcessBindingCheck/CefLibraryRootFileFixture.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const project = await readFile('apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj', 'utf8');
+    assert.match(root, /SystemSid = "S-1-5-18", AdminSid = "S-1-5-32-544"/);
+    assert.match(root, /DiscretionaryAclProtected[\s\S]*?DiscretionaryAclPresent[\s\S]*?dacl.Count != allowed.Count[\s\S]*?common.IsCallback[\s\S]*?common.AceFlags != AceFlags.None[\s\S]*?!allowed.Remove/);
+    assert.match(root, /CreateFileW\(root, 0x20080, FileShare.ReadWrite, IntPtr.Zero,\s*FileMode.Open, 0x02000000 \| 0x00200000/);
+    assert.match(root, /CreateFileW\(path, 0x80000000, FileShare.Read, IntPtr.Zero,\s*FileMode.Open, 0x00200000[\s\S]*?Native.RequireCanonicalSingleLinkImage\(handle, path\);\s*RequireDescriptor\(ReadDescriptor\(handle\), fixtureSid\)/);
+    assert.match(root, /RequireDirectory\(directory, directoryPath\);\s*RequireDescriptor\(ReadDescriptor\(directory\), fixtureSid\);\s*Native.RequireCanonicalSingleLinkImage\(file.SafeFileHandle, filePath\);\s*RequireDescriptor\(ReadDescriptor\(file.SafeFileHandle\), fixtureSid\);[\s\S]*?catch \{ retired = true; throw; \}/);
+    assert.match(root, /length > CefLibraryRootProtectionFixture.MaximumBlobBytes[\s\S]*?file.ReadExactly\(blob\);[\s\S]*?file.ReadByte\(\) != -1[\s\S]*?RequireCurrent\(\);\s*return CefLibraryRootProtectionFixture.Open\(store, blob, \(\) =>\s*\{\s*RequireCurrent\(\);/);
+    assert.match(root, /GetSecurityInfo\(handle, 1, 5,[\s\S]*?GetSecurityDescriptorLength\(descriptor\)[\s\S]*?size is 0 or > 65536[\s\S]*?LocalFree\(descriptor\)/);
+    assert.match(fixture, /Cannot create fixture root hard link[\s\S]*?Pinned DPAPI root roundtrip failed[\s\S]*?Root ACL change did not revoke derived key[\s\S]*?Restored root did not reopen[\s\S]*?Root pin fixture altered stored blob/);
+    assert.doesNotMatch(root, /FileMode.Create|FileMode.Truncate|File\.Write|File\.Move|File\.Delete/);
+    assert.doesNotMatch(broker + project, /CefLibraryRootFileFixture/);
+});
+

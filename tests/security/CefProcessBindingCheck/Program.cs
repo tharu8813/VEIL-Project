@@ -78,6 +78,104 @@ if (args is ["--profile-lock-fixture", var lockPath])
     Console.WriteLine("PASS: user-scope DPAPI fixture root reopen, wrong context and revocation refusal");
 }
 
+// Root-file fixture checks the actual handle DACL, not just a path string.
+{
+    static byte[] Descriptor(string sddl)
+    {
+        var raw = new RawSecurityDescriptor(sddl);
+        byte[] bytes = new byte[raw.BinaryLength];
+        raw.GetBinaryForm(bytes, 0);
+        return bytes;
+    }
+    void RefuseFile(Action action)
+    {
+        bool refused = false;
+        try { action(); }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.ComponentModel.Win32Exception)
+        { refused = true; }
+        Check(refused, "Unprotected root file operation accepted.");
+    }
+    const string strict = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+    CefLibraryRootFileFixture.RequireDescriptor(Descriptor(strict));
+    foreach (string invalid in new[] {
+        "O:BUG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)",
+        "O:BAG:BAD:(A;;FA;;;SY)(A;;FA;;;BA)",
+        strict + "(A;;FR;;;BU)", strict + "(A;;FW;;;WD)",
+        "O:BAG:BAD:P(A;;FA;;;SY)", "O:BAG:BAD:P(A;OI;FA;;;SY)(A;;FA;;;BA)" })
+        RefuseFile(() => CefLibraryRootFileFixture.RequireDescriptor(Descriptor(invalid)));
+    using var user = WindowsIdentity.GetCurrent();
+    var sid = user.User!;
+    string fixtureSddl = "O:" + sid.Value + "D:P(A;;FA;;;SY)(A;;FA;;;BA)" +
+        (sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid.Value + ")");
+    string root = Path.Combine(Path.GetTempPath(), "veil-cef-root-acl-" + Guid.NewGuid().ToString("N"));
+    var directory = Directory.CreateDirectory(root);
+    var folderSecurity = new DirectorySecurity();
+    folderSecurity.SetSecurityDescriptorSddlForm(fixtureSddl, AccessControlSections.Owner | AccessControlSections.Access);
+    directory.SetAccessControl(folderSecurity);
+    string path = Path.Combine(root, "root.dpapi");
+    var store = Guid.NewGuid();
+    bool current = true;
+    byte[] genesis = new byte[32];
+    try
+    {
+        RefuseFile(() => CefLibraryRootFileFixture.Open(root, sid, () => current));
+        byte[] blob = CefLibraryRootProtectionFixture.Create(store, () => current);
+        using (var writer = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            writer.Write(blob);
+            writer.Flush(flushToDisk: true);
+        }
+        var info = new FileInfo(path);
+        var fileSecurity = new FileSecurity();
+        fileSecurity.SetSecurityDescriptorSddlForm(fixtureSddl, AccessControlSections.Owner | AccessControlSections.Access);
+        info.SetAccessControl(fileSecurity);
+        string alias = Path.Combine(root, "alias.dpapi");
+        Check(CreateHardLinkW(alias, path, IntPtr.Zero), "Cannot create fixture root hard link.");
+        try { RefuseFile(() => CefLibraryRootFileFixture.Open(root, sid, () => current)); }
+        finally { File.Delete(alias); }
+        using (var pin = CefLibraryRootFileFixture.Open(root, sid, () => current))
+        using (var key = pin.OpenKey(store))
+        {
+            byte[] envelope = key.Encode(1, genesis, "root-pin"u8);
+            Check(key.Decode(1, genesis, envelope).Payload.AsSpan().SequenceEqual("root-pin"u8),
+                "Pinned DPAPI root roundtrip failed.");
+            RefuseFile(() => File.WriteAllBytes(path, blob));
+            RefuseFile(() => File.Move(path, alias));
+            // DACL changes can occur even while data writes are excluded.
+            // A retained lease must retire instead of trusting its old ACL.
+            var live = info.GetAccessControl(AccessControlSections.Access);
+            var extra = new FileSystemAccessRule(new SecurityIdentifier("S-1-5-32-545"),
+                FileSystemRights.ReadData, AccessControlType.Allow);
+            live.AddAccessRule(extra);
+            try
+            {
+                info.SetAccessControl(live);
+                RefuseFile(() => key.Decode(1, genesis, envelope));
+                Check(key.IsRevoked, "Root ACL change did not revoke derived key.");
+            }
+            finally
+            {
+                var restore = info.GetAccessControl(AccessControlSections.Access);
+                restore.RemoveAccessRuleSpecific(extra);
+                info.SetAccessControl(restore);
+            }
+            RefuseFile(() => key.Encode(1, genesis, "retired"u8));
+        }
+        using (var fresh = CefLibraryRootFileFixture.Open(root, sid, () => current))
+        using (var key = fresh.OpenKey(store))
+        {
+            Check(key.Encode(1, genesis, "fresh"u8).Length > 0, "Restored root did not reopen.");
+            current = false;
+            RefuseFile(() => key.Encode(1, genesis, "revoked"u8));
+            current = true;
+            RefuseFile(() => fresh.OpenKey(store));
+        }
+        Check(File.ReadAllBytes(path).AsSpan().SequenceEqual(blob), "Root pin fixture altered stored blob.");
+    }
+    finally { Directory.Delete(root, recursive: true); }
+    Console.WriteLine("PASS: fixture root handle ACL, hard-link, mutation and terminal revocation refusal");
+}
+
 // Same strict parser compiled in both ordinary and diagnostic configurations.
 const string probeRequest = """{"command":"ProbeCefSuspended","volumeId":"synthetic"}""";
 #if VEIL_CEF_DIAGNOSTIC_IPC
