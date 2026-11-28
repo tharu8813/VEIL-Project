@@ -347,6 +347,35 @@ if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writ
         RefuseAnchor(() => Read());
         CefLibraryAnchorAclFixture.SetDacl(root, fixtureSddl);
         Check(genesis.Matches(Read()), "Restored anchor fixture did not read.");
+        byte[] secret = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var key = CefLibraryKeyLease.Open(store, secret, () => true);
+            byte[] envelope = key.Encode(1, genesis.CopyAnchor().Tag, "protected-write"u8);
+            var next = key.ProposeAnchor(genesis, envelope);
+            byte[] secondEnvelope = key.Encode(2, next.CopyAnchor().Tag, "next-write"u8);
+            var second = key.ProposeAnchor(next, secondEnvelope);
+            CefLibraryAnchorRegistryReader.WriteResult Advance(CefLibraryAnchorState expected, byte[] bytes,
+                Func<bool> current, bool interrupt = false) =>
+                CefLibraryAnchorRegistryReader.AdvanceFixture(fixtureId, sid, expected, blob, key, bytes, current, interrupt);
+            Check(Advance(genesis, envelope, () => false) == CefLibraryAnchorRegistryReader.WriteResult.Refused &&
+                genesis.Matches(Read()), "Denied protected writer changed anchor.");
+            Check(Advance(genesis, secondEnvelope, () => true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired &&
+                genesis.Matches(Read()), "Unauthenticated successor changed anchor.");
+            CefLibraryAnchorAclFixture.SetDacl(root, fixtureSddl + "(A;;KR;;;BU)");
+            Check(Advance(genesis, envelope, () => true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired,
+                "Unprotected container allowed write.");
+            CefLibraryAnchorAclFixture.SetDacl(root, fixtureSddl);
+            Check(genesis.Matches(Read()), "Unprotected write altered anchor.");
+            Check(Advance(genesis, envelope, () => true) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved &&
+                next.Matches(Read()), "Protected writer failed flush and readback.");
+            Check(Advance(genesis, envelope, () => true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired &&
+                next.Matches(Read()), "Stale protected writer changed anchor.");
+            Check(Advance(next, secondEnvelope, () => true, interrupt: true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired &&
+                second.Matches(Read()), "Interrupted protected writer reported success.");
+        }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(secret); }
+        Console.WriteLine("PASS: protected existing-anchor write, stale/ACL refusal and interrupted readback");
     }
     catch (Exception error)
     {

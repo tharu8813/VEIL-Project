@@ -28,7 +28,13 @@ internal sealed class CefSystemBaselineWriterLock : IDisposable
             throw new UnauthorizedAccessException("Unexpected baseline writer mutex owner or DACL.");
     }
 
-    internal static CefSystemBaselineWriterLock Acquire()
+    internal static CefSystemBaselineWriterLock Acquire() => AcquireNamed(Name);
+
+    // Separate machine-wide namespace, same strict SYSTEM/admin ACL.
+    internal static CefSystemBaselineWriterLock AcquireLibraryAnchor() =>
+        AcquireNamed(@"Global\VEIL.CefLibraryAnchor.Writer.v1");
+
+    private static CefSystemBaselineWriterLock AcquireNamed(string name)
     {
         var raw = new RawSecurityDescriptor(Descriptor);
         byte[] bytes = new byte[raw.BinaryLength];
@@ -40,7 +46,7 @@ internal sealed class CefSystemBaselineWriterLock : IDisposable
         {
             Marshal.Copy(bytes, 0, pointer, bytes.Length);
             var security = new SecurityAttributes { Length = Marshal.SizeOf<SecurityAttributes>(), Descriptor = pointer };
-            handle = CreateMutexEx(ref security, Name, 0, ReadControlSynchronizeModify);
+            handle = CreateMutexEx(ref security, name, 0, ReadControlSynchronizeModify);
             if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
             RequireSecurity(handle);
             uint status = WaitForSingleObject(handle, 30000);

@@ -1705,3 +1705,22 @@ test('ACL registry trial creates with explicit protected descriptor and preserve
     assert.doesNotMatch(helper, /RegistryHive.LocalMachine|DeleteSubKeyTree/);
 });
 
+
+
+test('protected existing anchor writer authenticates successor and flushes under distinct machine mutex', async () => {
+    const writer = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryAnchorRegistryWriter.cs', 'utf8');
+    const mutex = await readFile('apps/broker/Veil.VolumeBroker/CefSystemBaselineWriterLock.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(mutex, /AcquireLibraryAnchor\(\) =>\s*AcquireNamed\(@"Global\\VEIL.CefLibraryAnchor.Writer.v1"\)/);
+    assert.match(writer, /WindowsIdentity.GetCurrent\(true\)[\s\S]*?impersonated is not null[\s\S]*?identity.IsSystem[\s\S]*?WindowsBuiltInRole.Administrator/);
+    assert.match(writer, /RequireWriterIdentity\(\);[\s\S]*?using var writer = CefSystemBaselineWriterLock.AcquireLibraryAnchor\(\);\s*using var machine = RegistryKey.OpenBaseKey\(RegistryHive.LocalMachine, RegistryView.Registry64\);[\s\S]*?AdvanceCore\(machine, Root,/);
+    assert.match(writer, /expected.RequireRoot\(expected.StoreId, protectedRoot\);[\s\S]*?expected.Matches\(ReadStableCore[\s\S]*?key.ProposeAnchor\(expected, publishedEnvelope\)/);
+    assert.match(writer, /RegOpenKeyExW\(root.Handle, expected.StoreId.ToString\("N"\), OpenLink, Read64 \| 2,[\s\S]*?RequireProtected\(leaf, fixtureSid\);[\s\S]*?key.IsRevoked/);
+    assert.match(writer, /RegQueryValueExW\(leaf.Handle, Value, IntPtr.Zero, out uint type, retained, ref size\);[\s\S]*?expected.Matches\(CefLibraryAnchorState.Parse\(retained\)\)[\s\S]*?leaf.SetValue\(Value, candidate.CopyRecord\(\), RegistryValueKind.Binary\);[\s\S]*?RegFlushKey\(leaf.Handle\);[\s\S]*?CefLibraryAnchorTransition.Observe\(expected, candidate, observed\)/);
+    assert.match(writer, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?RegistryHive.CurrentUser[\s\S]*?#endif/);
+    assert.doesNotMatch(writer, /\b(?:CreateSubKey|DeleteSubKeyTree|RegCreateKeyExW|DeleteValue)\b/);
+    assert.match(fixture, /Denied protected writer changed anchor[\s\S]*?Unauthenticated successor changed anchor[\s\S]*?Unprotected container allowed write[\s\S]*?Protected writer failed flush and readback[\s\S]*?Interrupted protected writer reported success/);
+    assert.doesNotMatch(broker, /AdvanceExisting\(|CefLibraryAnchorRegistryReader/);
+});
+

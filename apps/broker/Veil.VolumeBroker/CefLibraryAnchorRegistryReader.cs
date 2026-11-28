@@ -7,11 +7,11 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Veil.VolumeBroker;
 
-// Prospective read-only machine anchor source. No enrollment, writes,
-// deletion, IPC, fallback to HKCU or startup authority. The caller must
+// Prospective read-only machine anchor source. No enrollment, deletion,
+// IPC, fallback to HKCU or startup authority in this reader. The caller must
 // obtain the expected store ID and protected root from trusted registration.
 // Administrators/SYSTEM remain trusted; no hardware anti-rollback claim.
-internal static class CefLibraryAnchorRegistryReader
+internal static partial class CefLibraryAnchorRegistryReader
 {
     private const string Root = "VEIL.CefLibraryAnchors";
     private const string Value = "Anchor";
