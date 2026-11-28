@@ -1618,3 +1618,21 @@ test('root file fixture retains handles and checks exact owner and DACL before u
     assert.doesNotMatch(broker + project, /CefLibraryRootFileFixture/);
 });
 
+
+
+test('independent library anchor model binds root digest and only proposes authenticated immediate successors', async () => {
+    const state = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryAnchorState.cs', 'utf8');
+    const lease = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryKeyLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/Program.cs', 'utf8');
+    assert.match(state, /Size = 92;[\s\S]*?record.Length != Size \|\| !record\[\.\.8\].SequenceEqual\("VEILANC1"u8\)/);
+    assert.match(state, /SHA256.HashData\(protectedRoot, record.AsSpan\(24, 32\)\);[\s\S]*?store != StoreId[\s\S]*?FixedTimeEquals\(bytes.AsSpan\(24, 32\), SHA256.HashData\(protectedRoot\)\)/);
+    assert.match(state, /generation != Generation \+ 1[\s\S]*?FixedTimeEquals\(previous, bytes.AsSpan\(60, 32\)\)/);
+    assert.match(state, /candidate.Generation == Generation \+ 1 &&\s*CryptographicOperations.FixedTimeEquals\(bytes.AsSpan\(0, 56\), candidate.bytes.AsSpan\(0, 56\)\)/);
+    assert.match(state, /if \(!expected.IsImmediateSuccessor\(candidate\)\)[\s\S]*?if \(candidate.Matches\(observed\)\) return CefLibraryAnchorOutcome.CandidateObserved;\s*if \(expected.Matches\(observed\)\) return CefLibraryAnchorOutcome.Unchanged;\s*return CefLibraryAnchorOutcome.RecoveryRequired;/);
+    assert.match(lease, /ProposeAnchor\([\s\S]*?RequireCurrent\(\);[\s\S]*?expected.StoreId != storeId[\s\S]*?Decode\(storeId, key, prior.Generation \+ 1, prior.Tag, encoded\);\s*var candidate = expected.Next\(record.Generation, record.PreviousTag, record.Tag\);\s*RequireCurrent\(\);\s*return candidate;/);
+    assert.match(fixture, /anchor retained mutable caller bytes[\s\S]*?authenticated anchor successor[\s\S]*?ambiguous anchor readback requires recovery[\s\S]*?wrongRootNext/);
+    assert.doesNotMatch(state, /\b(?:File|Directory|Path|Registry|Native|Protocol)\./);
+    assert.doesNotMatch(broker, /CefLibraryAnchorState|CefLibraryAnchorTransition|ProposeAnchor/);
+});
+

@@ -1211,6 +1211,72 @@ Console.WriteLine("PASS: exact-volume preflight cleanup, command refusal and det
     Console.WriteLine("PASS: library key derivation, authority revocation and typed custody");
 }
 
+// Synthetic independent anchor record and readback classification.
+{
+    var store = Guid.NewGuid();
+    byte[] root = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+    byte[] blob = "synthetic-protected-root"u8.ToArray();
+    bool current = true;
+    void Reject(Action action)
+    {
+        bool refused = false;
+        try { action(); }
+        catch (Exception error) when (error is InvalidDataException or UnauthorizedAccessException) { refused = true; }
+        Check(refused, "invalid anchor transition accepted");
+    }
+    try
+    {
+        var genesis = Veil.VolumeBroker.CefLibraryAnchorState.CreateGenesis(store, blob);
+        genesis.RequireRoot(store, blob);
+        Check(genesis.Generation == 0 && genesis.StoreId == store &&
+            genesis.CopyAnchor().Tag.All(b => b == 0), "anchor genesis");
+        Reject(() => genesis.RequireRoot(Guid.NewGuid(), blob));
+        Reject(() => genesis.RequireRoot(store, "other-root"u8));
+        byte[] copy = genesis.CopyRecord();
+        var detached = Veil.VolumeBroker.CefLibraryAnchorState.Parse(copy);
+        copy[0] ^= 1;
+        Check(detached.Matches(genesis), "anchor retained mutable caller bytes");
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorState.Parse(copy));
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorState.Parse(genesis.CopyRecord()[..^1]));
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorState.Parse([.. genesis.CopyRecord(), 0]));
+        byte[] malformed = genesis.CopyRecord();
+        malformed[60] = 1;
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorState.Parse(malformed));
+        using var lease = Veil.VolumeBroker.CefLibraryKeyLease.Open(store, root, () => current);
+        byte[] first = lease.Encode(1, genesis.CopyAnchor().Tag, "first-anchor"u8);
+        var next = lease.ProposeAnchor(genesis, first);
+        Check(next.Generation == 1 && genesis.IsImmediateSuccessor(next), "authenticated anchor successor");
+        next.RequireRoot(store, blob);
+        byte[] second = lease.Encode(2, next.CopyAnchor().Tag, "second-anchor"u8);
+        var later = lease.ProposeAnchor(next, second);
+        Reject(() => lease.ProposeAnchor(genesis, second));
+        Reject(() => lease.ProposeAnchor(next, first));
+        Reject(() => lease.ProposeAnchor(Veil.VolumeBroker.CefLibraryAnchorState.CreateGenesis(Guid.NewGuid(), blob), first));
+        var tampered = first.ToArray();
+        tampered[tampered.Length / 2] ^= 1;
+        Reject(() => lease.ProposeAnchor(genesis, tampered));
+        var fork = lease.ProposeAnchor(genesis, lease.Encode(1, genesis.CopyAnchor().Tag, "fork"u8));
+        var transition = Veil.VolumeBroker.CefLibraryAnchorOutcome.RecoveryRequired;
+        Check(Veil.VolumeBroker.CefLibraryAnchorTransition.Observe(genesis, next, genesis) ==
+            Veil.VolumeBroker.CefLibraryAnchorOutcome.Unchanged, "unchanged anchor readback");
+        Check(Veil.VolumeBroker.CefLibraryAnchorTransition.Observe(genesis, next, next) ==
+            Veil.VolumeBroker.CefLibraryAnchorOutcome.CandidateObserved, "candidate readback");
+        foreach (var observed in new Veil.VolumeBroker.CefLibraryAnchorState?[] { null, fork, later })
+            Check(Veil.VolumeBroker.CefLibraryAnchorTransition.Observe(genesis, next, observed) == transition,
+                "ambiguous anchor readback requires recovery");
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorTransition.Observe(genesis, later, later));
+        var wrongRoot = Veil.VolumeBroker.CefLibraryAnchorState.CreateGenesis(store, "replacement"u8);
+        var wrongRootNext = lease.ProposeAnchor(wrongRoot, first);
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorTransition.Observe(genesis, wrongRootNext, wrongRootNext));
+        current = false;
+        Reject(() => lease.ProposeAnchor(next, second));
+        current = true;
+        Reject(() => lease.ProposeAnchor(next, second));
+    }
+    finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(root); }
+    Console.WriteLine("PASS: library anchor root binding, authenticated successor and ambiguous readback refusal");
+}
+
 file sealed class SyntheticRetainedResource : IDisposable
 {
     internal int Disposals { get; private set; }

@@ -132,6 +132,36 @@ internal sealed class CefLibraryKeyLease : IDisposable
         }
     }
 
+    // Derive a candidate anchor from authenticated bytes, never from an
+    // unauthenticated generation/tag supplied by a request. Publication,
+    // independent anchor readback and durability are separate obligations.
+    internal CefLibraryAnchorState ProposeAnchor(CefLibraryAnchorState expected, ReadOnlySpan<byte> encoded)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        lock (sync)
+        {
+            Begin();
+            CefLibraryGenerationRecord? record = null;
+            try
+            {
+                RequireCurrent();
+                if (expected.StoreId != storeId ||
+                    expected.Generation >= CefLibraryGenerationCatalog.MaximumGenerations)
+                    throw new InvalidDataException("Library anchor context mismatch.");
+                var prior = expected.CopyAnchor();
+                record = CefLibraryGenerationEnvelope.Decode(storeId, key, prior.Generation + 1, prior.Tag, encoded);
+                var candidate = expected.Next(record.Generation, record.PreviousTag, record.Tag);
+                RequireCurrent();
+                return candidate;
+            }
+            finally
+            {
+                if (record is not null) CryptographicOperations.ZeroMemory(record.Payload);
+                busy = false;
+            }
+        }
+    }
+
     // Latch first, then wait for any in-flight crypto to leave the monitor
     // before clearing the owned key. A result already returned cannot be
     // recalled; callers own and must clear their result buffers.
