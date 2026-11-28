@@ -1742,3 +1742,15 @@ test('protected anchor enrollment is explicit create-only with independent root 
     assert.doesNotMatch(broker, /EnrollNew\(|CefLibraryAnchorRegistryReader/);
 });
 
+
+
+test('explicit enrollment fixture uses isolated names rather than top-level process locals', async () => {
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const section = fixture.split('// Explicit new enrollment in a separate disposable container only.')[1]
+        .split('// Same strict parser')[0];
+    assert.match(section, /using var enrollmentIdentity = WindowsIdentity.GetCurrent\(\);/);
+    assert.match(section, /foreach \(var enrollmentStoreId in new\[\] \{ store, partial, denied \}\)/);
+    assert.match(section, /using var enrollmentLeaf = root.OpenSubKey\(enrollmentStoreId.ToString\("N"\)\);/);
+    assert.doesNotMatch(section, /\b(?:identity|id|child)\b/);
+});
+

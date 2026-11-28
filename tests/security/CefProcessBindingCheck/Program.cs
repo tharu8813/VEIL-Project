@@ -416,8 +416,8 @@ if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writ
 
 // Explicit new enrollment in a separate disposable container only.
 {
-    using var identity = WindowsIdentity.GetCurrent();
-    string sid = identity.User!.Value;
+    using var enrollmentIdentity = WindowsIdentity.GetCurrent();
+    string sid = enrollmentIdentity.User!.Value;
     string descriptor = "O:" + sid + "D:P(A;;KA;;;SY)(A;;KA;;;BA)" +
         (sid is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;KA;;;" + sid + ")");
     var fixture = Guid.NewGuid();
@@ -434,8 +434,8 @@ if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writ
     {
         try
         {
-            CefLibraryAnchorRegistryReader.WriteResult Enroll(Guid id, byte[] hash, Func<bool> fresh, bool interrupt = false) =>
-                CefLibraryAnchorRegistryReader.EnrollFixture(fixture, sid, id, blob, hash, fresh, interrupt);
+            CefLibraryAnchorRegistryReader.WriteResult Enroll(Guid enrollmentStoreId, byte[] hash, Func<bool> fresh, bool interrupt = false) =>
+                CefLibraryAnchorRegistryReader.EnrollFixture(fixture, sid, enrollmentStoreId, blob, hash, fresh, interrupt);
             Check(Enroll(denied, new byte[32], () => true) == CefLibraryAnchorRegistryReader.WriteResult.Refused &&
                 root.SubKeyCount == 0, "Wrong enrollment digest created key.");
             Check(Enroll(denied, digest, () => false) == CefLibraryAnchorRegistryReader.WriteResult.Refused &&
@@ -461,12 +461,12 @@ if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writ
         finally
         {
             // All names belong to this uniquely created disposable container.
-            foreach (var id in new[] { store, partial, denied })
+            foreach (var enrollmentStoreId in new[] { store, partial, denied })
             {
-                using var child = root.OpenSubKey(id.ToString("N"));
-                if (child is null) continue;
-                child.Dispose();
-                CefLibraryAnchorAclFixture.DeleteKnownLeaf(root, id.ToString("N"));
+                using var enrollmentLeaf = root.OpenSubKey(enrollmentStoreId.ToString("N"));
+                if (enrollmentLeaf is null) continue;
+                enrollmentLeaf.Dispose();
+                CefLibraryAnchorAclFixture.DeleteKnownLeaf(root, enrollmentStoreId.ToString("N"));
             }
         }
     }
