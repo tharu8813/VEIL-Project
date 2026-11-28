@@ -1655,3 +1655,20 @@ test('registry anchor fixture uses create-only enrollment, bounded readback and 
     assert.doesNotMatch(broker + project, /CefLibraryAnchorRegistryFixture/);
 });
 
+
+
+test('registry anchor writer fixture serializes cooperative processes and refuses abandonment', async () => {
+    const mutex = await readFile('tests/security/CefProcessBindingCheck/CefLibraryAnchorWriterFixture.cs', 'utf8');
+    const registry = await readFile('tests/security/CefProcessBindingCheck/CefLibraryAnchorRegistryFixture.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(mutex, /Local\\VEIL.CefLibraryAnchor.Fixture.[\s\S]*?id.ToString\("N"\)/);
+    assert.match(mutex, /CreateMutexExW\(ref security, Name\(id\), 0, Rights\);[\s\S]*?handle.IsInvalid \|\| error == 183/);
+    assert.match(mutex, /GetKernelObjectSecurity\(handle, 5,[\s\S]*?expected.GetSddlForm\(sections\) != observed.GetSddlForm\(sections\)/);
+    assert.match(mutex, /RequireSecurity\(\);\s*uint status = WaitForSingleObject\(handle, 0\);\s*if \(status == 258\) return null;[\s\S]*?if \(status == 0x80\)\s*throw new IOException[\s\S]*?RequireSecurity\(\);\s*return new Ownership\(handle\);/);
+    assert.match(mutex, /catch\s*\{\s*_ = ReleaseMutex\(handle\);\s*throw;/);
+    assert.match(registry, /writer = CefLibraryAnchorWriterFixture.Create[\s\S]*?using var ownership = writer.TryEnter\(\);\s*if \(ownership is null\) return Result.Refused;\s*if \(!expected.Matches\(ReadStable\(\)\)\)[\s\S]*?leaf.SetValue\(Value, candidate.CopyRecord\(\), RegistryValueKind.Binary\);[\s\S]*?Flush\(leaf\)/);
+    assert.match(fixture, /--anchor-writer-fixture[\s\S]*?CefLibraryAnchorWriterFixture.Open\(id\);[\s\S]*?Cross-process writer contention changed anchor[\s\S]*?if \(abandon\) writerChild.Kill\(\);[\s\S]*?Abandoned writer allowed anchor update[\s\S]*?Abandoned writer silently retried[\s\S]*?Released writer blocked normal update/);
+    assert.doesNotMatch(broker, /CefLibraryAnchorWriterFixture/);
+});
+

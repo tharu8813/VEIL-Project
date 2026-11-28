@@ -21,6 +21,15 @@ if (args is ["--profile-lock-fixture", var lockPath])
     return Console.ReadLine() == "exit" ? 0 : 1;
 }
 
+// Hold only the uniquely named fixture mutex; never touch real registry data.
+if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writerId, "N", out var id))
+{
+    using var writer = CefLibraryAnchorWriterFixture.Open(id);
+    using var ownership = writer.TryEnter() ?? throw new IOException("Fixture writer busy.");
+    Console.WriteLine("ready");
+    return Console.ReadLine() == "exit" ? 0 : 1;
+}
+
 // Actual Windows user-scope DPAPI in a disposable fixture directory.
 // No installed service, real profile or browser data is touched.
 {
@@ -205,6 +214,55 @@ if (args is ["--profile-lock-fixture", var lockPath])
             Check(registry.Advance(first, second, () => true) == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired,
                 "Retired registry writer accepted retry.");
         }
+        // Separate apphost owns the same named mutex. Retain the parent
+        // handle across forced child termination to observe abandonment.
+        foreach (bool abandon in new[] { false, true })
+        {
+            using var shared = CefLibraryAnchorRegistryFixture.Create(genesis);
+            using var writerChild = Process.Start(new ProcessStartInfo
+            {
+                FileName = Environment.ProcessPath!,
+                ArgumentList = { "--anchor-writer-fixture", shared.FixtureId.ToString("N") },
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true
+            }) ?? throw new InvalidOperationException("Cannot start fixture writer.");
+            try
+            {
+                Check(await writerChild.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)) == "ready",
+                    "Child writer did not acquire mutex.");
+                Check(shared.Advance(genesis, first, () => true) == CefLibraryAnchorRegistryFixture.Result.Refused &&
+                    genesis.Matches(shared.ReadStable()), "Cross-process writer contention changed anchor.");
+                if (abandon) writerChild.Kill();
+                else
+                {
+                    writerChild.StandardInput.WriteLine("exit");
+                    writerChild.StandardInput.Flush();
+                }
+                await writerChild.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                if (abandon)
+                {
+                    Check(shared.Advance(genesis, first, () => true) == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired &&
+                        genesis.Matches(shared.ReadStable()), "Abandoned writer allowed anchor update.");
+                    Check(shared.Advance(genesis, first, () => true) == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired,
+                        "Abandoned writer silently retried.");
+                }
+                else
+                {
+                    Check(writerChild.ExitCode == 0, "Child writer failed.");
+                    Check(shared.Advance(genesis, first, () => true) == CefLibraryAnchorRegistryFixture.Result.FlushedAndObserved &&
+                        first.Matches(shared.ReadStable()), "Released writer blocked normal update.");
+                }
+            }
+            finally
+            {
+                if (!writerChild.HasExited)
+                {
+                    writerChild.Kill();
+                    await writerChild.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+            }
+        }
+        Console.WriteLine("PASS: separate process writer contention, release and abandoned mutex refusal");
         foreach (var fault in new[] { CefLibraryAnchorRegistryFixture.Fault.BeforeFlush, CefLibraryAnchorRegistryFixture.Fault.AfterFlush })
         {
             using var interrupted = CefLibraryAnchorRegistryFixture.Create(genesis);

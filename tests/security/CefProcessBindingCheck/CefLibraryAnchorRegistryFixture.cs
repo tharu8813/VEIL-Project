@@ -8,8 +8,8 @@ namespace Veil.VolumeBroker;
 
 // Disposable HKCU registry experiment, not the independent installed
 // administrator-only anchor. The fixture owns this unique test leaf;
-// its monitor serializes only calls on this instance, not other processes.
-// Real registration, owner/DACL checks and cross-process exclusion are open.
+// its monitor and retained local-session mutex serialize cooperative calls.
+// Real registration, registry owner/DACL and machine-wide exclusion are open.
 internal sealed class CefLibraryAnchorRegistryFixture : IDisposable
 {
     private const string Value = "Anchor";
@@ -17,16 +17,20 @@ internal sealed class CefLibraryAnchorRegistryFixture : IDisposable
     private readonly object sync = new();
     private readonly RegistryKey parent, leaf;
     private readonly string name;
+    private readonly CefLibraryAnchorWriterFixture writer;
+    internal Guid FixtureId => Guid.ParseExact(name[Prefix.Length..], "N");
     private bool retired, disposed, busy;
 
     internal enum Result { Refused, FlushedAndObserved, RecoveryRequired }
     internal enum Fault { None, BeforeFlush, AfterFlush }
 
-    private CefLibraryAnchorRegistryFixture(RegistryKey parent, RegistryKey leaf, string name)
+    private CefLibraryAnchorRegistryFixture(RegistryKey parent, RegistryKey leaf, string name,
+        CefLibraryAnchorWriterFixture writer)
     {
         this.parent = parent;
         this.leaf = leaf;
         this.name = name;
+        this.writer = writer;
     }
 
     internal static CefLibraryAnchorRegistryFixture Create(CefLibraryAnchorState genesis)
@@ -37,6 +41,7 @@ internal sealed class CefLibraryAnchorRegistryFixture : IDisposable
             ?? throw new UnauthorizedAccessException("Fixture registry unavailable.");
         string name = Prefix + Guid.NewGuid().ToString("N");
         RegistryKey? leaf = null;
+        CefLibraryAnchorWriterFixture? writer = null;
         try
         {
             // Native create disposition distinguishes a new key from an
@@ -57,7 +62,8 @@ internal sealed class CefLibraryAnchorRegistryFixture : IDisposable
             catch { handle.Dispose(); throw; }
             leaf.SetValue(Value, genesis.CopyRecord(), RegistryValueKind.Binary);
             Flush(leaf);
-            var fixture = new CefLibraryAnchorRegistryFixture(parent, leaf, name);
+            writer = CefLibraryAnchorWriterFixture.Create(Guid.ParseExact(name[Prefix.Length..], "N"));
+            var fixture = new CefLibraryAnchorRegistryFixture(parent, leaf, name, writer);
             if (!genesis.Matches(fixture.ReadStable()))
                 throw new InvalidDataException("Fixture genesis readback mismatch.");
             return fixture;
@@ -65,6 +71,7 @@ internal sealed class CefLibraryAnchorRegistryFixture : IDisposable
         catch
         {
             // No reset or delete-on-error of an uncertain enrollment.
+            writer?.Dispose();
             leaf?.Dispose();
             parent.Dispose();
             throw;
@@ -128,6 +135,8 @@ internal sealed class CefLibraryAnchorRegistryFixture : IDisposable
             {
                 if (!expected.IsImmediateSuccessor(candidate) || !current())
                     return Result.Refused;
+                using var ownership = writer.TryEnter();
+                if (ownership is null) return Result.Refused;
                 if (!expected.Matches(ReadStable()))
                 {
                     retired = true;
@@ -168,7 +177,11 @@ internal sealed class CefLibraryAnchorRegistryFixture : IDisposable
                 leaf.Dispose();
                 parent.DeleteSubKeyTree(name, throwOnMissingSubKey: false);
             }
-            finally { parent.Dispose(); }
+            finally
+            {
+                writer.Dispose();
+                parent.Dispose();
+            }
         }
     }
 
