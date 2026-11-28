@@ -1724,3 +1724,21 @@ test('protected existing anchor writer authenticates successor and flushes under
     assert.doesNotMatch(broker, /AdvanceExisting\(|CefLibraryAnchorRegistryReader/);
 });
 
+
+
+test('protected anchor enrollment is explicit create-only with independent root digest and no automatic repair', async () => {
+    const enrollment = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryAnchorRegistryEnrollment.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(enrollment, /EnrollmentDescriptor = "O:BAG:BAD:P\(A;;KA;;;SY\)\(A;;KA;;;BA\)"/);
+    assert.match(enrollment, /RequireWriterIdentity\(\);[\s\S]*?AcquireLibraryAnchor\(\);[\s\S]*?RegistryHive.LocalMachine, RegistryView.Registry64/);
+    assert.match(enrollment, /expectedDigest.Length != 32[\s\S]*?FixedTimeEquals\(expectedDigest, SHA256.HashData\(protectedRoot\)\)[\s\S]*?!freshAuthority\(\)/);
+    assert.match(enrollment, /RegOpenKeyExW\(software.Handle, rootName, OpenLink, Read64 \| 4,[\s\S]*?RequireProtected\(root, fixtureSid\);[\s\S]*?RegOpenKeyExW\(root.Handle, name, OpenLink, Read64,[\s\S]*?if \(error == 0\) return WriteResult.RecoveryRequired;\s*if \(error != 2\)/);
+    assert.match(enrollment, /CreateEnrollmentLeaf\(root, name, descriptor\);[\s\S]*?if \(interruptAfterCreate\)[\s\S]*?if \(!freshAuthority\(\)\) return WriteResult.RecoveryRequired;[\s\S]*?genesis.RequireRoot\(store, protectedRoot\);\s*leaf.SetValue\(Value, genesis.CopyRecord\(\), RegistryValueKind.Binary\);\s*error = RegFlushKey\(leaf.Handle\)/);
+    assert.match(enrollment, /RegCreateKeyExW\(parent.Handle, name, 0, IntPtr.Zero, 0, Read64 \| 2,[\s\S]*?error != 0 \|\| disposition != 1/);
+    assert.match(enrollment, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?RegistryHive.CurrentUser[\s\S]*?#endif/);
+    assert.doesNotMatch(enrollment, /\b(?:DeleteValue|DeleteSubKeyTree|RegDeleteKeyExW|CreateSubKey)\b/);
+    assert.match(fixture, /Wrong enrollment digest created key[\s\S]*?Revoked enrollment created key[\s\S]*?Explicit enrollment failed[\s\S]*?Existing anchor enrollment overwritten[\s\S]*?Partial enrollment automatically repaired/);
+    assert.doesNotMatch(broker, /EnrollNew\(|CefLibraryAnchorRegistryReader/);
+});
+

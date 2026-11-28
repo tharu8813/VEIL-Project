@@ -414,6 +414,66 @@ if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writ
     Console.WriteLine("PASS: protected anchor registry reader descriptor, root binding and malformed layout refusal");
 }
 
+// Explicit new enrollment in a separate disposable container only.
+{
+    using var identity = WindowsIdentity.GetCurrent();
+    string sid = identity.User!.Value;
+    string descriptor = "O:" + sid + "D:P(A;;KA;;;SY)(A;;KA;;;BA)" +
+        (sid is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;KA;;;" + sid + ")");
+    var fixture = Guid.NewGuid();
+    var store = Guid.NewGuid();
+    var partial = Guid.NewGuid();
+    var denied = Guid.NewGuid();
+    byte[] blob = "synthetic-enrollment-root"u8.ToArray();
+    byte[] digest = System.Security.Cryptography.SHA256.HashData(blob);
+    string name = "VEIL.CefLibraryAnchor.AclFixture." + fixture.ToString("N");
+    using var hive = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.CurrentUser,
+        Microsoft.Win32.RegistryView.Registry64);
+    using var software = hive.OpenSubKey("SOFTWARE", writable: true)!;
+    using (var root = CefLibraryAnchorAclFixture.CreateNew(software, name, descriptor))
+    {
+        try
+        {
+            CefLibraryAnchorRegistryReader.WriteResult Enroll(Guid id, byte[] hash, Func<bool> fresh, bool interrupt = false) =>
+                CefLibraryAnchorRegistryReader.EnrollFixture(fixture, sid, id, blob, hash, fresh, interrupt);
+            Check(Enroll(denied, new byte[32], () => true) == CefLibraryAnchorRegistryReader.WriteResult.Refused &&
+                root.SubKeyCount == 0, "Wrong enrollment digest created key.");
+            Check(Enroll(denied, digest, () => false) == CefLibraryAnchorRegistryReader.WriteResult.Refused &&
+                root.SubKeyCount == 0, "Denied enrollment created key.");
+            int checks = 0;
+            Check(Enroll(denied, digest, () => ++checks == 1) == CefLibraryAnchorRegistryReader.WriteResult.Refused &&
+                root.SubKeyCount == 0, "Revoked enrollment created key.");
+            Check(Enroll(store, digest, () => true) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+                "Explicit enrollment failed.");
+            var genesis = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
+            Check(genesis.Generation == 0 && genesis.Matches(CefLibraryAnchorState.CreateGenesis(store, blob)),
+                "Enrollment readback mismatch.");
+            Check(Enroll(store, digest, () => true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired &&
+                genesis.Matches(CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob)),
+                "Existing anchor enrollment overwritten.");
+            Check(Enroll(partial, digest, () => true, interrupt: true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired,
+                "Interrupted enrollment reported success.");
+            using (var incomplete = root.OpenSubKey(partial.ToString("N")))
+                Check(incomplete is not null && incomplete.ValueCount == 0, "Partial enrollment evidence missing.");
+            Check(Enroll(partial, digest, () => true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired,
+                "Partial enrollment automatically repaired.");
+        }
+        finally
+        {
+            // All names belong to this uniquely created disposable container.
+            foreach (var id in new[] { store, partial, denied })
+            {
+                using var child = root.OpenSubKey(id.ToString("N"));
+                if (child is null) continue;
+                child.Dispose();
+                CefLibraryAnchorAclFixture.DeleteKnownLeaf(root, id.ToString("N"));
+            }
+        }
+    }
+    CefLibraryAnchorAclFixture.DeleteKnownLeaf(software, name);
+    Console.WriteLine("PASS: explicit anchor enrollment, digest/authority refusal and partial enrollment preservation");
+}
+
 // Same strict parser compiled in both ordinary and diagnostic configurations.
 const string probeRequest = """{"command":"ProbeCefSuspended","volumeId":"synthetic"}""";
 #if VEIL_CEF_DIAGNOSTIC_IPC
