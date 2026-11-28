@@ -319,18 +319,12 @@ if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writ
     using var hive = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.CurrentUser,
         Microsoft.Win32.RegistryView.Registry64);
     using var software = hive.OpenSubKey("SOFTWARE", writable: true)!;
+    Microsoft.Win32.RegistryKey? root = null, leaf = null;
+    Exception? trialFailure = null;
     try
     {
-        using var root = software.CreateSubKey(name);
-        using var leaf = root.CreateSubKey(store.ToString("N"));
-        static void SetDescriptor(Microsoft.Win32.RegistryKey key, string sddl)
-        {
-            var security = new RegistrySecurity();
-            security.SetSecurityDescriptorSddlForm(sddl, AccessControlSections.Owner | AccessControlSections.Access);
-            key.SetAccessControl(security);
-        }
-        SetDescriptor(root, fixtureSddl);
-        SetDescriptor(leaf, fixtureSddl);
+        root = CefLibraryAnchorAclFixture.CreateNew(software, name, fixtureSddl);
+        leaf = CefLibraryAnchorAclFixture.CreateNew(root, store.ToString("N"), fixtureSddl);
         CefLibraryAnchorState Read() => CefLibraryAnchorRegistryReader.ReadFixture(fixtureId, sid, store, blob);
         RefuseAnchor(() => Read()); // no implicit enrollment
         leaf.SetValue("Anchor", genesis.CopyRecord(), Microsoft.Win32.RegistryValueKind.Binary);
@@ -346,15 +340,48 @@ if (args is ["--anchor-writer-fixture", var writerId] && Guid.TryParseExact(writ
         leaf.SetValue("Anchor", new byte[CefLibraryAnchorState.Size + 1], Microsoft.Win32.RegistryValueKind.Binary);
         RefuseAnchor(() => Read());
         leaf.SetValue("Anchor", genesis.CopyRecord(), Microsoft.Win32.RegistryValueKind.Binary);
-        SetDescriptor(leaf, fixtureSddl + "(A;;KR;;;BU)");
+        CefLibraryAnchorAclFixture.SetDacl(leaf, fixtureSddl + "(A;;KR;;;BU)");
         RefuseAnchor(() => Read());
-        SetDescriptor(leaf, fixtureSddl);
-        SetDescriptor(root, fixtureSddl + "(A;;KR;;;BU)");
+        CefLibraryAnchorAclFixture.SetDacl(leaf, fixtureSddl);
+        CefLibraryAnchorAclFixture.SetDacl(root, fixtureSddl + "(A;;KR;;;BU)");
         RefuseAnchor(() => Read());
-        SetDescriptor(root, fixtureSddl);
+        CefLibraryAnchorAclFixture.SetDacl(root, fixtureSddl);
         Check(genesis.Matches(Read()), "Restored anchor fixture did not read.");
     }
-    finally { software.DeleteSubKeyTree(name, throwOnMissingSubKey: false); }
+    catch (Exception error)
+    {
+        trialFailure = error;
+        throw;
+    }
+    finally
+    {
+        try
+        {
+            // Delete only leaves successfully created by this test, not a
+            // recursive tree or a pre-existing key on collision.
+            if (leaf is not null)
+            {
+                leaf.Dispose();
+                CefLibraryAnchorAclFixture.DeleteKnownLeaf(root!, store.ToString("N"));
+            }
+            if (root is not null)
+            {
+                root.Dispose();
+                CefLibraryAnchorAclFixture.DeleteKnownLeaf(software, name);
+            }
+        }
+        catch (Exception cleanupError)
+        {
+            if (trialFailure is not null)
+                throw new AggregateException("ACL trial and cleanup both failed.", trialFailure, cleanupError);
+            throw;
+        }
+        finally
+        {
+            leaf?.Dispose();
+            root?.Dispose();
+        }
+    }
     Console.WriteLine("PASS: protected anchor registry reader descriptor, root binding and malformed layout refusal");
 }
 

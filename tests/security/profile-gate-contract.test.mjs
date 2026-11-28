@@ -1691,3 +1691,17 @@ test('machine library anchor reader is fixed read-only HKLM64 and validates cont
     assert.doesNotMatch(broker + project, /CefLibraryAnchorRegistryReader|VEIL_CEF_PROFILE_ACCESS_TEST/);
 });
 
+
+
+test('ACL registry trial creates with explicit protected descriptor and preserves original cleanup errors', async () => {
+    const helper = await readFile('tests/security/CefProcessBindingCheck/CefLibraryAnchorAclFixture.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    assert.match(helper, /Full64 = 0x000f013f;[\s\S]*?RegCreateKeyExW\(parent.Handle, name, 0, IntPtr.Zero, 0, Full64,[\s\S]*?disposition != 1/);
+    assert.match(helper, /RegSetKeySecurity\(key.Handle, 0x80000004, bytes\)/);
+    assert.match(helper, /RegDeleteKeyExW\(parent.Handle, name, 0x100, 0\)/);
+    assert.match(fixture, /root = CefLibraryAnchorAclFixture.CreateNew\(software, name, fixtureSddl\);\s*leaf = CefLibraryAnchorAclFixture.CreateNew\(root, store.ToString\("N"\), fixtureSddl\)/);
+    assert.match(fixture, /CefLibraryAnchorAclFixture.SetDacl\(leaf, fixtureSddl \+ "\(A;;KR;;;BU\)"\);[\s\S]*?CefLibraryAnchorAclFixture.SetDacl\(leaf, fixtureSddl\);[\s\S]*?CefLibraryAnchorAclFixture.SetDacl\(root, fixtureSddl \+ "\(A;;KR;;;BU\)"\)/);
+    assert.match(fixture, /trialFailure = error;[\s\S]*?if \(leaf is not null\)[\s\S]*?DeleteKnownLeaf\(root!, store.ToString\("N"\)\);[\s\S]*?if \(root is not null\)[\s\S]*?DeleteKnownLeaf\(software, name\);[\s\S]*?AggregateException\("ACL trial and cleanup both failed.", trialFailure, cleanupError\)/);
+    assert.doesNotMatch(helper, /RegistryHive.LocalMachine|DeleteSubKeyTree/);
+});
+
