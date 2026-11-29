@@ -232,6 +232,43 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         finally { retired = true; }
     }
 
+    // Detached, read-only evidence export. The registered profile and
+    // root remain operation-local; no key or registration bytes escape.
+    internal CefLibraryRecoveryReviewExport? ExportLibraryRecoveryReview(
+        CefProcessTokenObserver.LaunchTokenLease token, Func<bool> transactionCurrent)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(transactionCurrent);
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                token.RequireCurrent();
+                return transactionCurrent();
+            }
+            if (!Current()) return null;
+            using var library = CefLibraryRegistrationLease.OpenInstalled(volumeId, volumeGuid, registeredRoot, Current);
+            using var root = library.OpenExistingRoot();
+            byte[] registrationBytes = library.CopyRecoveryRegistration();
+            return token.WithLibraryRecoveryToken<CefLibraryRecoveryReviewExport?>((access, checkToken) =>
+            {
+                bool Bound()
+                {
+                    if (!Current() || !checkToken()) return false;
+                    library.RequireCurrent();
+                    return Current() && checkToken();
+                }
+                var observed = root.InspectRecoveryEvidenceInstalled(profile, access, Bound);
+                if (observed is null || !Bound()) return null;
+                var record = CefLibraryRecoveryReviewExport.Create(observed, registrationBytes);
+                return Bound() ? record : null;
+            });
+        }
+        finally { retired = true; }
+    }
+
     // Registered recovery is terminal for this profile lifetime, including
     // refusal. Both registrations and the duplicate token remain pinned.
     internal CefLibraryRecoveryFinalizationResult FinalizeLibraryRecovery(
