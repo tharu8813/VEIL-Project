@@ -69,6 +69,31 @@ namespace Veil.Install
             }
         }
 
+        public static void RequireEmptyAnchorContainer()
+        {
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64))
+            {
+                Ordinary(software);
+                SafeRegistryHandle handle;
+                int error = RegOpenKeyEx(software.Handle, Container, OpenLink, Read64, out handle);
+                if (error != 0)
+                {
+                    if (handle != null) handle.Dispose();
+                    throw new Win32Exception(error);
+                }
+                using (handle)
+                using (var key = RegistryKey.FromHandle(handle, RegistryView.Registry64))
+                {
+                    Ordinary(key);
+                    ValidateDescriptor(key.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                        .GetSecurityDescriptorBinaryForm(), true);
+                    if (key.SubKeyCount != 0 || key.ValueCount != 0)
+                        throw new InvalidOperationException("Existing anchor evidence prevents approval issuance.");
+                }
+            }
+        }
+
         public static void CreateAnchorContainer()
         {
             if (AnchorContainerExists()) throw new InvalidOperationException("Existing anchor container refused.");
