@@ -27,6 +27,8 @@ internal static class CefRecoveryVmEnrollmentPreflight
                 try { held = mutex.WaitOne(0); }
                 catch (AbandonedMutexException) { held = true; return 2; }
                 if (!held) return 2;
+                using var configFile = Open(BrokerConfig.DefaultPath);
+                byte[] configBytes = Read(configFile, BrokerConfig.DefaultPath, 65536);
                 var config = BrokerConfig.Load(BrokerConfig.DefaultPath, development: false);
                 var backend = new WindowsBitLockerBackend(config);
                 string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL");
@@ -48,10 +50,6 @@ internal static class CefRecoveryVmEnrollmentPreflight
                     catch (FileNotFoundException) { }
                 }
                 RequireDetached();
-                using var configFile = Open(BrokerConfig.DefaultPath);
-                // Pin the exact file used by the fixed configuration loader.
-                config = BrokerConfig.Load(BrokerConfig.DefaultPath, development: false);
-                backend = new WindowsBitLockerBackend(config);
                 using var client = Open(clientPath);
                 using var registration = Open(registrationPath);
                 using var approval = Open(approvalPath);
@@ -87,7 +85,8 @@ internal static class CefRecoveryVmEnrollmentPreflight
                 if (!Read(registration, registrationPath, 16384).AsSpan().SequenceEqual(registered) ||
                     !Read(approval, approvalPath, CefLibraryEnrollmentApproval.Size).AsSpan().SequenceEqual(approved) ||
                     !Read(review, reviewPath, CefLibraryEnrollmentApproval.ReviewSize).AsSpan().SequenceEqual(reviewed) ||
-                    !Read(client, clientPath, 16384).AsSpan().SequenceEqual(clientBytes))
+                    !Read(client, clientPath, 16384).AsSpan().SequenceEqual(clientBytes) ||
+                    !Read(configFile, BrokerConfig.DefaultPath, 65536).AsSpan().SequenceEqual(configBytes))
                     throw new IOException("Enrollment input changed.");
                 Native.RequireCanonicalSingleLinkImage(configFile.SafeFileHandle, BrokerConfig.DefaultPath);
                 Console.WriteLine("Detached reviewed image matched; no enrollment authority or claim granted.");
@@ -124,6 +123,7 @@ internal static class CefRecoveryVmEnrollmentPreflight
         file.ReadExactly(bytes);
         if (file.ReadByte() != -1 || file.Length != bytes.Length) throw new IOException("Enrollment input changed.");
         Native.RequireCanonicalSingleLinkImage(file.SafeFileHandle, path);
+        AdminOnlyFile.RequireProtectedExecutable(path);
         return bytes;
     }
 }
