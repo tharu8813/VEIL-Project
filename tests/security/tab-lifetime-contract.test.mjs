@@ -978,3 +978,16 @@ test('prospective CEF staged publication rechecks authority and discards only un
     assert.doesNotMatch(cefTabbed, /\bTryCommitStaged\b/);
 });
 
+
+
+test('CEF development navigation shortcuts retain live tab identity and stop does not invent completion', () => {
+    assert.match(cefTabbed, /case Key.L:[\s\S]*?address.Focus\(\); address.SelectAll\(\);[\s\S]*?case Key.T: AddTab\(\);[\s\S]*?case Key.W:[\s\S]*?RequestClose\(tab\);[\s\S]*?case Key.Tab: SelectRelativeTab\(1\);/);
+    assert.match(cefTabbed, /modifiers == \(ModifierKeys.Control \| ModifierKeys.Shift\) && key == Key.Tab[\s\S]*?SelectRelativeTab\(-1\)/);
+    assert.match(cefTabbed, /var available = tabs.Where\(candidate => !candidate.Closing\).ToList\(\);[\s\S]*?\(index \+ direction \+ available.Count\) % available.Count;[\s\S]*?Select\(available\[next\]\);/);
+    assert.match(cefTabbed, /private bool StopActiveNavigation\(\)\s*\{\s*if \(active is not \{ \} tab \|\| !CanStopNavigation\(tab\)\) return false;[\s\S]*?WithActive\(view => view.Stop\(\)\);\s*return true;\s*\}/);
+    assert.match(cefTabbed, /private bool CanStopNavigation\(Tab tab\) =>\s*AcceptTabEvent\(tab\) && ReferenceEquals\(active, tab\) && tab.PendingNavigationId != 0 &&[\s\S]*?CefNative.VeilCefClosed\(tab.View.NativeHandle\) == 0;/);
+    const stopBody = cefTabbed.slice(cefTabbed.indexOf('private bool StopActiveNavigation()'), cefTabbed.indexOf('private bool CanStopNavigation('));
+    assert.doesNotMatch(stopBody,/PendingNavigationId\s*=|SetTabStatus|NavigationCompleted/);
+    assert.match(cefTabbed, /stop.IsEnabled = active is \{ \} selected && CanStopNavigation\(selected\);/);
+    assert.match(cefTabbed, /Navigation shortcuts cycled live tabs without replacing native views; idle stop refused/);
+});
