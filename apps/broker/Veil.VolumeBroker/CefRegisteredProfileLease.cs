@@ -15,16 +15,20 @@ internal sealed class CefRegisteredProfileLease : IDisposable
     private readonly string registrationPath;
     private readonly byte[] original;
     private readonly CefProtectedProfileLease profile;
+    private readonly string volumeId, volumeGuid, registeredRoot;
     private bool retired;
     private bool disposed;
 
     private CefRegisteredProfileLease(FileStream registration, string registrationPath,
-        byte[] original, CefProtectedProfileLease profile)
+        byte[] original, CefProtectedProfileLease profile, string volumeId, string volumeGuid, string registeredRoot)
     {
         this.registration = registration;
         this.registrationPath = registrationPath;
         this.original = original;
         this.profile = profile;
+        this.volumeId = volumeId;
+        this.volumeGuid = volumeGuid;
+        this.registeredRoot = registeredRoot;
     }
 
     internal static CefRegisteredProfileLease OpenInstalled(string volumeId, string volumeGuid,
@@ -55,7 +59,7 @@ internal sealed class CefRegisteredProfileLease : IDisposable
             if (!authorityCurrent())
                 throw new UnauthorizedAccessException("CEF profile registration generation changed.");
             profile = CefProtectedProfileLease.OpenExclusive(root, volumeGuid, windows, readStatus, authorityCurrent);
-            var lease = new CefRegisteredProfileLease(registration, path, original, profile);
+            var lease = new CefRegisteredProfileLease(registration, path, original, profile, volumeId, volumeGuid, root);
             lease.RequireCurrent();
             return lease;
         }
@@ -185,6 +189,27 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         }
     }
 #endif
+
+    // Separate existing-store identity, bound to this retained profile.
+    // Missing registration is not permission to generate a replacement key.
+    internal CefLibraryRegistrationLease OpenLibraryRegistration()
+    {
+        RequireCurrent();
+        try
+        {
+            return CefLibraryRegistrationLease.OpenInstalled(volumeId, volumeGuid, registeredRoot,
+                () => { RequireCurrent(); return true; });
+        }
+        catch { retired = true; throw; }
+    }
+
+    // A negative-only preflight, not a fresh-store enrollment permit.
+    internal void RequireEmptyLibraryForEnrollment()
+    {
+        RequireCurrent();
+        try { profile.RequireEmptyLibraryForEnrollment(); RequireCurrent(); }
+        catch { retired = true; throw; }
+    }
 
     public void Dispose()
     {
