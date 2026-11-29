@@ -167,3 +167,38 @@ function Read-VeilPackage([string]$Root,[string]$Thumbprint) {
     }
     return $manifest
 }
+
+
+# Registry-only remnants must block a fresh install even if ProgramData
+# has been lost. The native reader uses HKLM64, no-follow and only error 2
+# as absence. Never create or remove a container in this check.
+function Assert-VeilNoRetainedLibraryRegistry {
+    if (-not [Environment]::Is64BitProcess -or $PSVersionTable.PSEdition -ne 'Desktop') {
+        throw 'Recovery preservation requires native x64 Windows PowerShell.'
+    }
+    if (-not ('Veil.Install.LibraryPreparation' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'CefLibraryPreparation.cs')
+    }
+    if ([Veil.Install.LibraryPreparation]::AnchorContainerExists() -or
+        [Veil.Install.LibraryPreparation]::JournalContainerExists() -or
+        [Veil.Install.LibraryPreparation]::ClaimContainerExists() -or
+        [Veil.Install.LibraryPreparation]::TrustContainerExists()) {
+        throw 'Retained or partial CEF library registry evidence requires administrator review; fresh install refused.'
+    }
+}
+
+# The package-update journal is not the authenticated library journal.
+# Only its known regular transaction files may be removed. Unknown names,
+# directories, links and partial recovery artifacts require inspection.
+function Assert-VeilUpdateJournalInventory([string]$Root) {
+    Assert-VeilAdminPath $Root
+    $rootItem = Get-Item -LiteralPath $Root -Force
+    if (-not $rootItem.PSIsContainer) { throw 'Expected update journal directory.' }
+    foreach ($item in Get-ChildItem -LiteralPath $Root -Force) {
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $item.Name -cnotmatch '\A(?:broker\.(?:previous|next|restore)\.json|committed)(?:\.pending-[0-9a-f]{32})?\z') {
+            throw 'Unexpected update journal evidence; preserve for administrator review.'
+        }
+        Assert-VeilAdminPath $item.FullName
+    }
+}
