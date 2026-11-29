@@ -228,6 +228,35 @@ internal sealed class CefProtectedProfileLease : IDisposable
         }
     }
 
+    // Read-only preflight for a future explicit enrollment. Require the
+    // namespace to already exist, pin it and check both legacy fixed names.
+    // This does not prove historical freshness or grant a write permit.
+    internal void RequireEmptyLibraryForEnrollment()
+    {
+        try
+        {
+            RequireCurrent();
+            if (profileLock is null)
+                throw new UnauthorizedAccessException("CEF exclusive profile ownership required.");
+            using var generations = CefProtectedDirectoryLease.Open(layout.LibraryGenerationRoot, volume, readStatus);
+            void CheckEmpty()
+            {
+                generations.RequireCurrent(readStatus);
+                if (Directory.EnumerateFileSystemEntries(layout.EngineRoot).Any(path =>
+                    string.Equals(path, layout.LibraryFile, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(path, layout.LibraryStageFile, StringComparison.OrdinalIgnoreCase)) ||
+                    Directory.EnumerateFileSystemEntries(layout.LibraryGenerationRoot).Any())
+                    throw new UnauthorizedAccessException("Existing CEF library evidence requires recovery.");
+                generations.RequireCurrent(readStatus);
+            }
+            CheckEmpty();
+            RequireCurrent();
+            CheckEmpty();
+            RequireCurrent();
+        }
+        catch { retired = true; throw; }
+    }
+
     // Read-only inspection of two EXISTING fixed files. The caller must
     // retain this profile and its exclusive lock; no path comes from IPC.
     // These no-delete-sharing pins are intentionally incompatible with
