@@ -161,6 +161,7 @@ internal sealed class TabbedDevelopmentHost
     private Tab? first, second;
     private TabbedDevelopmentHost? fixtureChild;
     private ulong fixtureChildId;
+    private nint fixtureChildHwnd;
     private ulong firstId, secondId;
     private Task<IReadOnlyList<string>>? emptyDomains, firstDomains, secondDomains;
     private Task<int?>? cookieDeletion;
@@ -429,6 +430,67 @@ internal sealed class TabbedDevelopmentHost
         pages.Children.Add(view.Element);
         Select(tab);
         return tab;
+    }
+
+    // Offscreen test only. The source remains the tab/callback owner.
+    // No CEF pump or user-facing transfer during this synchronous round trip.
+    private bool ProbeFixtureWindowReparent(TabbedDevelopmentHost source, Tab tab)
+    {
+        if (fixture is null || !session.IsFixture || !session.Contains(this) ||
+            !session.Contains(source) || ReferenceEquals(this, source) ||
+            source.fixture is not null || active is not { } selectedTab || !AcceptTabEvent(selectedTab) ||
+            !source.AcceptTabEvent(tab) || !ReferenceEquals(source.active, tab) ||
+            tab.PendingNavigationId != 0 || tab.View.IsPageFullScreen != false ||
+            !window.IsLoaded || !source.window.IsLoaded ||
+            !source.pages.Children.Contains(tab.View.Element) || pages.Children.Contains(tab.View.Element))
+            return false;
+        ulong id = tab.View.NativeHandle;
+        nint child = tab.View.Handle;
+        if (!tab.View.HasObservedWindowParent(id, child, source.window)) return false;
+        var element = tab.View.Element;
+        var visibility = element.Visibility;
+        var selected = active;
+        var url = tab.View.Source;
+        var title = tab.View.DocumentTitle;
+        var navigation = tab.LastNavigationId;
+        uint live = CefNative.VeilCefLiveViewCount();
+        shortcutEpoch = new();
+        source.shortcutEpoch = new();
+        tab.View.InvalidateFixtureLoginContext();
+        bool observed = false;
+        try
+        {
+            try
+            {
+                element.Visibility = Visibility.Hidden;
+                source.pages.Children.Remove(element);
+                pages.Children.Add(element);
+                observed = tab.View.HasObservedWindowParent(id, child, window) &&
+                    tab.View.Source == url && tab.View.DocumentTitle == title &&
+                    tab.LastNavigationId == navigation && tab.PendingNavigationId == 0 &&
+                    CefNative.VeilCefLiveViewCount() == live &&
+                    ReferenceEquals(active, selected) && ReferenceEquals(source.active, tab) &&
+                    !tabs.Contains(tab) && source.tabs.Contains(tab);
+            }
+            finally
+            {
+                if (pages.Children.Contains(element)) pages.Children.Remove(element);
+                if (!source.pages.Children.Contains(element)) source.pages.Children.Add(element);
+                element.Visibility = visibility;
+                tab.View.InvalidateFixtureLoginContext();
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        {
+            Log("Fixture HWND reparent observation failed: " + error.GetType().Name);
+            return false;
+        }
+        return observed && tab.View.HasObservedWindowParent(id, child, source.window) &&
+            tab.View.Source == url && tab.View.DocumentTitle == title &&
+            tab.LastNavigationId == navigation && tab.PendingNavigationId == 0 &&
+            CefNative.VeilCefLiveViewCount() == live &&
+            ReferenceEquals(active, selected) && ReferenceEquals(source.active, tab) &&
+            !tabs.Contains(tab) && source.tabs.Contains(tab);
     }
 
     private bool AcceptTabEvent(Tab tab) =>
@@ -1402,6 +1464,35 @@ internal sealed class TabbedDevelopmentHost
                 fixtureChild.tabs.Count != 1 || tabs.Count != 1 || active != first ||
                 first!.View.NativeHandle != firstId || first.View.Source != Url("/tabs-after-close") ||
                 CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
+            fixtureChildHwnd = childTab.View.Handle;
+            if (!childTab.View.HasObservedWindowParent(fixtureChildId, fixtureChildHwnd, fixtureChild.window))
+            { Fail(); return; }
+            fixtureChild.address.Text = Url("/tabs-window-reparent");
+            fixtureChild.NavigateAddress();
+            phase = 106;
+        }
+        else if (phase == 106 && fixtureChild?.first is { } movingTab &&
+                 movingTab.View.DocumentTitle == "TAB_WINDOW_REPARENT" &&
+                 movingTab.PendingNavigationId == 0 && movingTab.Status == "Page loaded.")
+        {
+            if (movingTab.View.Source != Url("/tabs-window-reparent") ||
+                !ProbeFixtureWindowReparent(fixtureChild, movingTab) ||
+                active != first || first!.View.NativeHandle != firstId ||
+                first.View.Source != Url("/tabs-after-close") || tabs.Count != 1 ||
+                fixtureChild.tabs.Count != 1 || CefNative.VeilCefLiveViewCount() != 2)
+            { Fail(); return; }
+            phase = 107;
+        }
+        else if (phase == 107 && fixtureChild?.first is { } restoredTab)
+        {
+            // Another shared pump must still observe the original view/page.
+            if (!restoredTab.View.HasObservedWindowParent(fixtureChildId, fixtureChildHwnd, fixtureChild.window) ||
+                restoredTab.View.Source != Url("/tabs-window-reparent") ||
+                restoredTab.View.DocumentTitle != "TAB_WINDOW_REPARENT" ||
+                restoredTab.PendingNavigationId != 0 || active != first ||
+                first!.View.NativeHandle != firstId || address.Text != Url("/tabs-after-close") ||
+                CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
+            Log("Offscreen HWND reparent round trip preserved native view and loaded page");
             fixtureChild.window.Close(); // Normal window close, not forced disposal.
             phase = 105;
         }
