@@ -251,9 +251,9 @@ try {
   assert.match(evidence, /Blocked popup count visible only for the owning tab; no extra native view/);
   assert.match(evidence, /Zoom readback followed selected distinct-origin view and reset to 100 percent/);
   assert.match(evidence, /Browser full screen restored host state without changing page full screen/);
-  assert.match(evidence, /Fixture bookmarks used live committed sources, deduplicated and removed exact entries/);
+  assert.match(evidence, /Fixture bookmark page removed exact entry and refused stale open and remove controls[\s\S]*Fixture bookmarks used live committed sources, deduplicated and removed exact entries/);
   assert.equal(requests.filter(x => x === '/tabs-history-error').length, 1);
-  assert.match(evidence, /Fixture history recorded both live completions and removed exact selected visit then cleared[\s\S]*Failed HTTP navigation did not create a fixture visit[\s\S]*Successful recovery navigation created a new fixture visit/);
+  assert.match(evidence, /Fixture history page removed exact visit and cleared the shared fixture list[\s\S]*Fixture history recorded both live completions and removed exact selected visit then cleared[\s\S]*Failed HTTP navigation did not create a fixture visit[\s\S]*Successful recovery navigation created a new fixture visit/);
   assert.equal(cookieChecks.get('/tabs-after-close'), '', 'Deleted domain must not send its cookie');
   assert.equal(cookieChecks.get('/tabs-preserved'), 'fixture_second=synthetic-two', 'Other domain must retain its synthetic cookie');
   assert.equal(cookieChecks.get('/tabs-cleared-first'), '', 'Profile cookie clear must remove first domain cookie');
