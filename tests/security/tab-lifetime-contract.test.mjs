@@ -687,7 +687,7 @@ test('CEF login operations reject reentrant duplicate and stale navigation or se
 
 test('CEF login target closing revokes the old operation and identity', async () => {
     const runner = await readFile('tests/cef/tabs-smoke.mjs', 'utf8');
-    assert.match(cefTabbed, /tab\.Closing = true;\s*tab\.View\.InvalidateFixtureLoginContext\(\);/);
+    assert.match(cefTabbed, /tab\.Closing = true;\s*tab\.View\.BrowserShortcutRequested = null;\s*tab\.View\.InvalidateFixtureLoginContext\(\);/);
     assert.match(cefTabbed, /if \(\+\+lifetimeAuthorizationChecks == 2\) RequestClose\(closingTarget\);[\s\S]*?return true;/);
     assert.match(cefTabbed, /CefNative\.VeilCefStartLoginFill\(closingLoginId,[\s\S]*?CefNative\.VeilCefLoginProbeStatus\(closingLoginId\) != -1/);
     assert.match(cefTabbed, /reopenedTab\.View\.NativeHandle <= closingLoginId/);
