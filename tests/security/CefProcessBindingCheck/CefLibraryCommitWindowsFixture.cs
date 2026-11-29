@@ -186,15 +186,19 @@ internal static class CefLibraryCommitWindowsFixture
                 Check(!Directory.EnumerateFileSystemEntries(layout.LibraryGenerationRoot).Any() &&
                     CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob).Matches(genesis),
                     "Denied profile append changed storage or anchor.");
-                using (var profile = CefProtectedProfileLease.OpenExclusive(root, volume, windows, () => status, () => true))
-                using (var access = profile.AuthorizeLibraryAppendFixture(userAccess, genesis))
+                var coordinator = new CefLibraryCommitCoordinator(new CefBrokerOperationGate());
                 using (var key = CefLibraryKeyLease.Open(store, rootKey, () => true))
-                using (var storage = new Storage(access.Root, fixture, sid, store, blob, key, "", volume, status, access))
                 {
-                    storage.RetainPrefix(genesis);
-                    Check(new CefLibraryCommitTransaction().Commit(key, genesis, blob, "profile append"u8,
-                        storage, storage.CurrentForCommit) == CefLibraryCommitResult.Committed,
-                        "User-authorized profile append failed.");
+                    var receipt = coordinator.CommitAsync(key, () => true, current =>
+                    {
+                        using var profile = CefProtectedProfileLease.OpenExclusive(root, volume, windows, () => status, current);
+                        using var access = profile.AuthorizeLibraryAppendFixture(userAccess, genesis);
+                        using var storage = new Storage(access.Root, fixture, sid, store, blob, key, "", volume, status, access);
+                        storage.RetainPrefix(genesis);
+                        return new CefLibraryCommitTransaction().Commit(key, genesis, blob, "profile append"u8,
+                            storage, () => current() && storage.CurrentForCommit());
+                    }).GetAwaiter().GetResult();
+                    Check(receipt == CefLibraryCommitResult.Committed, "User-authorized profile append failed.");
                 }
                 var observed = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
                 using (var profile = CefProtectedProfileLease.OpenExclusive(root, volume, windows, () => status, () => true))
