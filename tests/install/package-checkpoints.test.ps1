@@ -462,3 +462,50 @@ foreach ($mode in @('valid','start-failure','probe-failure','pid-change','disabl
         }
     }
 }
+
+
+# Owner manifest and pin-plan fixtures use only temporary files, not live registration.
+. (Join-Path $PSScriptRoot '..\vm\cef-recovery-owner-vm-packaging.ps1')
+function Assert-VeilRelativeFile([string]$Name) {
+    if ($Name -notmatch '^Desktop/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$') { throw 'Fixture unsafe name.' }
+}
+function Get-VeilTreeFiles([string]$Root,[switch]$Restricted,[switch]$WithRelativePath) {
+    foreach ($item in Get-ChildItem -LiteralPath $Root -Force -Recurse -File) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Fixture link.' }
+        [pscustomobject]@{File=$item;Relative=$item.FullName.Substring($Root.Length+1).Replace('\','/')}
+    }
+}
+$lab = Join-Path ([IO.Path]::GetTempPath()) ('veil-owner-pack-'+[guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory($lab)
+    foreach ($name in @('Veil.Desktop.exe','Veil.Desktop.dll','Veil.Desktop.deps.json','Veil.Desktop.runtimeconfig.json','WebView2Loader.dll')) {
+        [IO.File]::WriteAllText((Join-Path $lab $name),$name)
+    }
+    $commit = 'c'*40
+    $path = Join-Path $lab 'unsigned.json'
+    [IO.File]::WriteAllBytes($path,(Get-VeilOwnerVmManifest $lab $commit -Unsigned))
+    $pin = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
+    $bytes = Read-VeilOwnerVmManifest $lab $commit $pin -Unsigned
+    Check ([Convert]::ToBase64String($bytes) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))) 'owner unsigned exact manifest'
+    Check (Refused { Read-VeilOwnerVmManifest $lab ('d'*40) $pin -Unsigned }) 'owner wrong commit refused'
+    Check (Refused { Read-VeilOwnerVmManifest $lab $commit ('e'*64) -Unsigned }) 'owner wrong pin refused'
+    $extra = Join-Path $lab 'extra.exe'
+    [IO.File]::WriteAllText($extra,'unexpected')
+    Check (Refused { Read-VeilOwnerVmManifest $lab $commit $pin -Unsigned }) 'owner extra executable refused'
+    Remove-Item -LiteralPath $extra
+    [IO.File]::AppendAllText((Join-Path $lab 'WebView2Loader.dll'),'changed')
+    Check (Refused { Read-VeilOwnerVmManifest $lab $commit $pin -Unsigned }) 'owner dependency tampering refused'
+    $registered = [pscustomobject]@{backend='bitlocker';development=$false;allowUnsignedClients=$false;
+        clientImages=@('C:\Program Files\VEIL\Desktop\Veil.Desktop.exe');clientSha256=('a'*64);userSid='S-1-5-21-test'}
+    $candidate = [pscustomobject]@{kind='VEIL-CEF-RECOVERY-OWNER-1';files=@([pscustomobject]@{name='Veil.Desktop.exe';sha256=('b'*64)})}
+    $old = $registered | ConvertTo-Json -Compress
+    $plan = New-VeilOwnerVmClientPinPlan $registered $registered.clientImages[0] ('a'*64) $candidate
+    Check ($plan.previousSha256 -ceq ('a'*64) -and $plan.candidateSha256 -ceq ('b'*64)) 'owner exact pin plan'
+    Check (($registered | ConvertTo-Json -Compress) -ceq $old) 'pin plan never mutates registration'
+    Check (Refused { New-VeilOwnerVmClientPinPlan $registered 'C:\wrong.exe' ('a'*64) $candidate }) 'owner wrong registered path refused'
+    Check (Refused { New-VeilOwnerVmClientPinPlan $registered $registered.clientImages[0] ('c'*64) $candidate }) 'owner stale pin refused'
+    $registered.clientImages += 'C:\other.exe'
+    Check (Refused { New-VeilOwnerVmClientPinPlan $registered $registered.clientImages[0] ('a'*64) $candidate }) 'owner multiple clients refused'
+} finally {
+    if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+}
