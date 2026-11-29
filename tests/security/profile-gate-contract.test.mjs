@@ -1814,7 +1814,7 @@ test('Windows commit fixture uses disposable real files and HKCU anchor without 
     const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
     const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
-    assert.match(fixture, /LibraryStageFixture.Create\(directory, volume,[\s\S]*?stage.Publish\(\)/);
+    assert.match(fixture, /LibraryStage.Create\(directory, volume,[\s\S]*?stage.Publish\(\)/);
     assert.match(fixture, /AdvanceFixture\(fixture, sid, expected, blob,[\s\S]*?interruptAfterWrite: fault == "anchor-write"/);
     assert.match(fixture, /RegistryHive.CurrentUser, RegistryView.Registry64[\s\S]*?Directory.CreateTempSubdirectory\("veil-cef-commit-"\)[\s\S]*?EnrollFixture\(/);
     assert.match(fixture, /Windows commit did not preserve interruption evidence[\s\S]*?using var reopened = CefLibraryKeyLease.Open[\s\S]*?Unexpected reopened Windows recovery state[\s\S]*?Second Windows generation append failed/);
@@ -1831,7 +1831,7 @@ test('retained recovery snapshot pins real committed file identities and refuses
     const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
     const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
-    const snapshot = pin.split('internal sealed class LibraryRecoverySnapshot')[1].split('#if VEIL_CEF_PROFILE_ACCESS_TEST')[0];
+    const snapshot = pin.split('internal sealed class LibraryRecoverySnapshot')[1].split('internal sealed class LibraryStage')[0];
     assert.match(snapshot, /Take\(CefLibraryGenerationCatalog.MaximumGenerations \+ 2\)[\s\S]*?CefLibraryGenerationCatalog.Inspect\(names, anchor.Generation,[\s\S]*?CreateFileW\(filePath, 0x80000000, FileShare.Read, IntPtr.Zero,\s*FileMode.Open, 0x00200000[\s\S]*?RequireRegularFile\(fileHandle, filePath, volume\)/);
     assert.match(snapshot, /RequireSameIdentity\(file.SafeFileHandle, observed\);[\s\S]*?names.SequenceEqual\(ObserveNames\(directory.path\), StringComparer.Ordinal\)/);
     assert.match(snapshot, /file.ReadExactly\(bytes\);[\s\S]*?RequireFileCurrent\(generation, file\);\s*RequireDirectoryCurrent\(\);[\s\S]*?ZeroMemory\(bytes\)/);
@@ -1848,9 +1848,10 @@ test('retained stage fixture writes, flushes, renames and reads the original sou
     const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
     const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
-    const start = pin.indexOf('internal sealed class LibraryStageFixture');
+    const start = pin.indexOf('internal sealed class LibraryStage');
     const end = pin.indexOf('// Synthetic Windows handle experiment only.', start);
-    assert.ok(pin.lastIndexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST', start) > pin.lastIndexOf('#endif', start) && end > start && end < pin.indexOf('#endif', start));
+    assert.ok(start >= 0 && end > start);
+    assert.ok(pin.lastIndexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST', start) <= pin.lastIndexOf('#endif', start));
     const stage = pin.slice(start, end);
     assert.match(stage, /directoryAccess = UnderUser\(userAccess, \(\) => OpenAccess\(root, 0xA3\)\);[\s\S]*?RequireSameIdentity\(directory.handle, directoryAccess\);[\s\S]*?source = UnderUser\(userAccess, \(\) => CreateRelativeStage\(directoryAccess, name\)\);[\s\S]*?stage.RequireCurrent\(\);\s*RandomAccess.Write\(source, encoded, 0\);\s*RandomAccess.FlushToDisk\(source\);\s*stage.RequireCurrent\(\)/);
     assert.match(stage, /RootDirectory = root.DangerousGetHandle\(\),[\s\S]*?Attributes = 0x1040[\s\S]*?NtCreateFile\(out var file, 0xC0110000, ref attributes,\s*out var io, IntPtr.Zero, 0x80, 0, 2, 0x00200060, IntPtr.Zero, 0\);[\s\S]*?io.Information.ToUInt64\(\) != 2/);
@@ -1862,7 +1863,7 @@ test('retained stage fixture writes, flushes, renames and reads the original sou
     assert.doesNotMatch(stage, /buffer\[0\]\s*=|File\.Move|File\.Delete|FileMode.OpenOrCreate|FileMode.Truncate/);
     assert.match(fixture, /stage.ReadPublished\(generation\)[\s\S]*?Retained stage permitted competing write[\s\S]*?Retained publication permitted delete before anchor write[\s\S]*?storage.Dispose\(\);/);
     assert.match(program, /Retained stage collision modified evidence[\s\S]*?Revoked stage publication modified evidence/);
-    assert.doesNotMatch(broker, /LibraryStageFixture/);
+    assert.doesNotMatch(broker, /LibraryStage/);
 });
 
 
@@ -1870,12 +1871,12 @@ test('retained append prefix pins old generations through new publication and an
     const pin = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedDirectoryLease.cs', 'utf8');
     const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
-    assert.match(pin, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?ObserveAppendFixture\(int baseGeneration, int phase\)[\s\S]*?baseGeneration != committed.Count[\s\S]*?names.Length != committed.Count[\s\S]*?Name\(baseGeneration \+ 1, staged: phase == 1\)[\s\S]*?expected.SequenceEqual\(observed, StringComparer.Ordinal\)[\s\S]*?RequireFileCurrent\(generation, file\)[\s\S]*?ReadAppendPrefixFixture/);
-    assert.match(fixture, /prefix = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open[\s\S]*?ObserveAppendFixture\(baseGeneration, phase\)[\s\S]*?Retained prefix permitted competing write[\s\S]*?Retained prefix permitted delete/);
-    assert.match(fixture, /generation <= baseGeneration\) return prefix.ReadAppendPrefixFixture\(generation\);[\s\S]*?phase = 1;\s*_ = ObservePrefix\(\);\s*VerifyPrefixSharing\(\);[\s\S]*?stage.Publish\(\);\s*phase = 2;\s*_ = ObservePrefix\(\);\s*VerifyPrefixSharing\(\);/);
+    assert.match(pin, /ObserveAppend\(int baseGeneration, int phase\)[\s\S]*?baseGeneration != committed.Count[\s\S]*?names.Length != committed.Count[\s\S]*?Name\(baseGeneration \+ 1, staged: phase == 1\)[\s\S]*?expected.SequenceEqual\(observed, StringComparer.Ordinal\)[\s\S]*?RequireFileCurrent\(generation, file\)[\s\S]*?ReadAppendPrefix/);
+    assert.match(fixture, /prefix = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open[\s\S]*?ObserveAppend\(baseGeneration, phase\)[\s\S]*?Retained prefix permitted competing write[\s\S]*?Retained prefix permitted delete/);
+    assert.match(fixture, /generation <= baseGeneration\) return prefix.ReadAppendPrefix\(generation\);[\s\S]*?phase = 1;\s*_ = ObservePrefix\(\);\s*VerifyPrefixSharing\(\);[\s\S]*?stage.Publish\(\);\s*phase = 2;\s*_ = ObservePrefix\(\);\s*VerifyPrefixSharing\(\);/);
     assert.match(fixture, /public bool AdvanceAnchor[\s\S]*?_ = ObservePrefix\(\);\s*VerifyPrefixSharing\(\);[\s\S]*?key, published, \(\) => \{ _ = ObservePrefix\(\); return Current && \(profileAccess\?\.RequireCurrent\(\) \?\? true\); \}/);
     assert.match(fixture, /nextStorage.RetainPrefix\(observed\);[\s\S]*?Second Windows generation append failed[\s\S]*?nextStorage.Dispose\(\);[\s\S]*?Unexpected append namespace did not require recovery[\s\S]*?changed.AnchorCalls == 0[\s\S]*?Namespace failure advanced anchor or lost append evidence/);
-    assert.doesNotMatch(broker, /ObserveAppendFixture|ReadAppendPrefixFixture|RetainPrefix/);
+    assert.doesNotMatch(broker, /ObserveAppend|ReadAppendPrefix|RetainPrefix/);
 });
 
 
@@ -1906,17 +1907,17 @@ test('profile append fixture checks actual user access and retains exclusive pro
     const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
     const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
-    assert.match(pin, /RequireUserAppendAccessFixture\(\)[\s\S]*?RequireUserReadAccess\(\);\s*try \{ directory.RequireLibraryDirectoryAccess\(\); \}/);
+    assert.match(pin, /RequireUserAppendAccess\(\)[\s\S]*?RequireUserReadAccess\(\);\s*try \{ directory.RequireLibraryDirectoryAccess\(\); \}/);
     assert.match(pin, /source = UnderUser\(userAccess, \(\) => CreateRelativeStage\(directoryAccess, name\)\)/);
     assert.match(pin, /status = UnderUser\(userAccess, \(\) => NtSetInformationFile\(source,/);
     assert.match(pin, /WindowsIdentity.RunImpersonated\(access, operation\)/);
-    assert.match(profile, /#if VEIL_CEF_PROFILE_ACCESS_TEST\s*\/\/ Test-only lifetime;[\s\S]*?AuthorizeLibraryAppendFixture\([\s\S]*?RequireUserAccess\(access\);[\s\S]*?layout.LibraryGenerationRoot, volume, readStatus, authorityCurrent, anchor/);
+    assert.match(profile, /AuthorizeLibraryAppend\([\s\S]*?RequireUserAccess\(access\);[\s\S]*?layout.LibraryGenerationRoot, volume, readStatus, authorityCurrent, anchor/);
     assert.match(profile, /owner.retired \|\| owner.profileLock is null \|\| access.IsClosed \|\| access.IsInvalid[\s\S]*?owner.profileLock.RequireCurrent\(owner.readStatus\)/);
-    assert.match(profile, /RequireOwner\(\);\s*WindowsIdentity.RunImpersonated\(access, \(\) => snapshot.RequireUserAppendAccessFixture\(\)\);\s*RequireOwner\(\);/);
-    assert.match(profile, /LibraryStageFixture.Create\(Root, owner.volume,\s*owner.readStatus, \(\) => transactionCurrent\(\) && RequireCurrent\(\), generation, encoded, access\)/);
+    assert.match(profile, /RequireOwner\(\);\s*WindowsIdentity.RunImpersonated\(access, \(\) => snapshot.RequireUserAppendAccess\(\)\);\s*RequireOwner\(\);/);
+    assert.match(profile, /LibraryStage.Create\(Root, owner.volume,\s*owner.readStatus, \(\) => transactionCurrent\(\) && RequireCurrent\(\), generation, encoded, access\)/);
     assert.match(fixture, /Append fixture root mismatch[\s\S]*?profileAccess.CreateStage\(generation, encoded, \(\) => Current\)/);
     assert.match(fixture, /FileSystemRights.CreateFiles, AccessControlType.Deny[\s\S]*?Profile append accepted denied create access[\s\S]*?Denied profile append lifetime revived[\s\S]*?Denied profile append changed storage or anchor[\s\S]*?storage.CurrentForCommit[\s\S]*?User-authorized profile append failed[\s\S]*?Profile append did not authenticate on independent reopen/);
-    assert.doesNotMatch(broker, /AuthorizeLibraryAppendFixture|LibraryAppendAccessFixture/);
+    assert.doesNotMatch(broker, /AuthorizeLibraryAppend|LibraryAppendAccess/);
 });
 
 
@@ -1932,7 +1933,7 @@ test('library commit coordinator uses shared gate and quarantines uncertain rece
     assert.doesNotMatch(coordinator, /TryPublishAsync|recoveryRequired\s*=\s*false|new CefBrokerOperationGate/);
     assert.match(fixture, /Commit bypassed broker gate[\s\S]*?Canceled waiter entered commit[\s\S]*?Queued commit ignored revoked authority[\s\S]*?Concurrent commit entered active storage[\s\S]*?Serialized appends failed[\s\S]*?Cancellation after exact commit changed receipt[\s\S]*?Cancellation after stage did not preserve evidence[\s\S]*?Quarantined coordinator admitted fresh key/);
     assert.match(program, /await CefLibraryCommitTests.RunSerializedAsync\(\);/);
-    assert.match(windows, /coordinator.CommitAsync\(key, \(\) => true, current =>\s*\{\s*using var profile = CefProtectedProfileLease.OpenExclusive[\s\S]*?using var access = profile.AuthorizeLibraryAppendFixture[\s\S]*?using var storage = new Storage[\s\S]*?storage, \(\) => current\(\) && storage.CurrentForCommit\(\)\)/);
+    assert.match(windows, /coordinator.CommitAsync\(key, \(\) => true, current =>\s*\{\s*using var profile = CefProtectedProfileLease.OpenExclusive[\s\S]*?using var access = profile.AuthorizeLibraryAppend[\s\S]*?using var storage = new Storage[\s\S]*?storage, \(\) => current\(\) && storage.CurrentForCommit\(\)\)/);
     assert.doesNotMatch(broker, /libraryCommitCoordinator\??\.CommitAsync\(/);
 });
 
@@ -1947,7 +1948,7 @@ test('broker owner retirement also permanently retires dormant library coordinat
     assert.match(transaction, /internal void Revoke\(\) => retired = true;[\s\S]*?if \(retired\) return false;[\s\S]*?ownerCurrent\?\.Invoke\(\) \?\? true\) && !retired[\s\S]*?catch \{ Revoke\(\); throw; \}/);
     assert.match(transaction, /bool Current\(\) => OwnerCurrent\(\) &&[\s\S]*?current\(\) && !retired[\s\S]*?finally\s*\{\s*try \{ if \(retired\) key.Revoke\(\); \}/);
     assert.match(fixture, /Retired owner admitted queued commit[\s\S]*?Retired owner lifetime revived[\s\S]*?Owner loss during stage failed to preserve evidence[\s\S]*?Owner recovery quarantine was bypassed[\s\S]*?Reentrant owner revocation accepted/);
-    assert.doesNotMatch(broker, /libraryCommitCoordinator\??\.CommitAsync\(|ICefLibraryCommitStorage|LibraryStageFixture/);
+    assert.doesNotMatch(broker, /libraryCommitCoordinator\??\.CommitAsync\(|ICefLibraryCommitStorage|LibraryStage/);
 });
 
 
@@ -2119,4 +2120,21 @@ test('integrated Windows initialization uses real disposable approval, directory
     assert.match(fixture, /CefLibraryProtectedRootLease.OpenFixture[\s\S]*?bound.ReadAnchor\(\)[\s\S]*?profile.InspectLibraryRecovery\(genesis\)[\s\S]*?inspection.RequireUserAccess\(identity.AccessToken\)[\s\S]*?inspection.Inspect\(bound.Key, beforeRoot!\)/);
     assert.doesNotMatch(fixture, /RegistryHive.LocalMachine|ClaimInstalled\(|EnrollInstalled\(|OpenInstalled\(/);
     assert.match(program, /CefLibraryInitializationWindowsFixture.Run\(fixtureVolume, fixtureStatus, fixtureWindows\);/);
+});
+
+
+test('shared bound commit storage retains key, prefix and stage through exact anchor advance', async () => {
+    const pin = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedDirectoryLease.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryInitializationWindowsFixture.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(pin, /LibraryRecoverySnapshot Open[\s\S]*?var handle = OpenAccess\(root, 0xA1\);[\s\S]*?RequireDirectory\(handle, root, volume\)/);
+    assert.match(pin, /#if VEIL_CEF_PROFILE_ACCESS_TEST\s*if \(access is null\) return operation\(\); \/\/ standalone fixture only\s*#endif\s*if \(access is null\) throw new UnauthorizedAccessException/);
+    assert.match(profile, /AuthorizeLibraryAppend\([\s\S]*?RequireUserAccess\(access\);[\s\S]*?layout.LibraryFile[\s\S]*?layout.LibraryStageFile[\s\S]*?LibraryRecoverySnapshot.Open/);
+    assert.match(root, /CommitInstalled\([\s\S]*?RequireServiceIdentity\(\);[\s\S]*?AdvanceExisting\(expected, blob,\s*Key, published, check\)/);
+    assert.match(root, /using var storage = new BoundCommitStorage\(this, access, expected, Current, advance\);\s*return new CefLibraryCommitTransaction\(\).Commit\(Key, expected, blob, payload, storage, Current\)/);
+    assert.match(root, /access.ReadPrefix\(generation\)[\s\S]*?stage.ReadPublished\(generation\)[\s\S]*?stage = access.CreateStage\(generation, encoded, current\);\s*phase = 1;[\s\S]*?stage.Publish\(\);\s*phase = 2;[\s\S]*?return advance\(original, published, \(\) => \{ _ = Observe\(\); return current\(\); \}\)/);
+    assert.match(fixture, /generation <= 2[\s\S]*?profile.AuthorizeLibraryAppend[\s\S]*?bound.CommitFixture[\s\S]*?Bound commit failed independent Windows chain recovery/);
+    assert.doesNotMatch(broker, /CommitInstalled|AuthorizeLibraryAppend|BoundCommitStorage/);
 });
