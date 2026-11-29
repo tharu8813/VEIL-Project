@@ -158,3 +158,68 @@ internal sealed class CefLibraryEnrollmentCoordinator(Func<bool> ownerCurrent)
         finally { Revoke(); }
     }
 }
+
+
+// One explicit initialization owns one durable approval claim across
+// namespace creation and root/anchor enrollment. Preflight is read-only;
+// after attempting the claim, even a refusal requires recovery review.
+internal sealed class CefLibraryInitializationTransaction
+{
+    private int attempted;
+
+    internal CefLibraryEnrollmentResult Run<TApproval>(Func<bool> fresh, Action preflight,
+        Func<Func<bool>, TApproval> claim, Action<TApproval> requireApproval,
+        Action<Func<bool>> provision, Action requireEmpty, Func<Func<bool>, CefLibraryEnrollmentResult> enroll)
+        where TApproval : IDisposable
+    {
+        ArgumentNullException.ThrowIfNull(fresh);
+        ArgumentNullException.ThrowIfNull(preflight);
+        ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(requireApproval);
+        ArgumentNullException.ThrowIfNull(provision);
+        ArgumentNullException.ThrowIfNull(requireEmpty);
+        ArgumentNullException.ThrowIfNull(enroll);
+        if (Interlocked.Exchange(ref attempted, 1) != 0)
+            return CefLibraryEnrollmentResult.Refused;
+        bool claimAttempted = false;
+        try
+        {
+            if (!fresh()) return CefLibraryEnrollmentResult.Refused;
+            preflight();
+            if (!fresh()) return CefLibraryEnrollmentResult.Refused;
+
+            claimAttempted = true;
+            using var approval = claim(fresh);
+            bool Approved()
+            {
+                if (!fresh()) return false;
+                requireApproval(approval);
+                return fresh();
+            }
+            if (!Approved()) return CefLibraryEnrollmentResult.RecoveryRequired;
+            // Do not require an existing generation directory before
+            // provisioning, or demand its absence after creating it.
+            preflight();
+            if (!Approved()) return CefLibraryEnrollmentResult.RecoveryRequired;
+            provision(Approved);
+            bool Ready()
+            {
+                if (!Approved()) return false;
+                requireEmpty();
+                return Approved();
+            }
+            if (!Ready()) return CefLibraryEnrollmentResult.RecoveryRequired;
+            var result = enroll(Ready);
+            // Exact independently observed success is irreversible.
+            return result == CefLibraryEnrollmentResult.Enrolled
+                ? result : CefLibraryEnrollmentResult.RecoveryRequired;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            InvalidDataException or InvalidOperationException or System.Security.SecurityException or
+            System.ComponentModel.Win32Exception or CryptographicException or OperationCanceledException)
+        {
+            return !claimAttempted && error is OperationCanceledException
+                ? CefLibraryEnrollmentResult.Refused : CefLibraryEnrollmentResult.RecoveryRequired;
+        }
+    }
+}
