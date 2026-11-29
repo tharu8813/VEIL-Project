@@ -70,7 +70,15 @@ internal static class CefLibraryCommitWindowsFixture
         }
     }
 
-    internal static void Run()
+    private static void Reject(Action action, string message)
+    {
+        bool rejected = false;
+        try { action(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception) { rejected = true; }
+        Check(rejected, message);
+    }
+
+    internal static void Run(string volume, BackendStatus syntheticStatus)
     {
         using var identity = WindowsIdentity.GetCurrent();
         string sid = identity.User!.Value;
@@ -113,7 +121,26 @@ internal static class CefLibraryCommitWindowsFixture
                     // It observes current state only, not reboot/power-loss durability.
                     using var reopened = CefLibraryKeyLease.Open(store, rootKey, () => true);
                     var observed = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
-                    var recovery = reopened.InspectRecovery(observed, blob, storage.ReadNames(), storage.ReadOwnedGeneration);
+                    CefLibraryRecoveryObservation recovery;
+                    using (var snapshot = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(directory, volume,
+                        () => syntheticStatus, () => true, observed))
+                    {
+                        if (!stageExpected)
+                        {
+                            string finalPath = Path.Combine(directory, CefLibraryGenerationCatalog.Name(1));
+                            Reject(() => { using var deniedWrite = new FileStream(finalPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite); },
+                                "Retained generation permitted competing write.");
+                            Reject(() => File.Delete(finalPath), "Retained generation permitted delete.");
+                            recovery = snapshot.Inspect(reopened, observed, blob);
+                        }
+                        else
+                        {
+                            // Pending stage must not be opened by the snapshot.
+                            using var busyStage = new FileStream(Path.Combine(directory, CefLibraryGenerationCatalog.Name(1, true)),
+                                FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                            recovery = snapshot.Inspect(reopened, observed, blob);
+                        }
+                    }
                     Check(observed.Generation == (fault is "" or "anchor-write" ? 1 : 0),
                         "Unexpected reopened Windows anchor: " + fault);
                     Check(recovery.RecoveryRequired == (fault is "stage" or "revoke" or "publish" or "anchor-refuse"),
@@ -130,6 +157,27 @@ internal static class CefLibraryCommitWindowsFixture
                         Check(second.Generation == 2 &&
                             !reopened.InspectRecovery(second, blob, nextStorage.ReadNames(), nextStorage.ReadOwnedGeneration).RecoveryRequired,
                             "Reopened Windows chain did not authenticate.");
+                        bool snapshotCurrent = true;
+                        using var stable = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(directory, volume,
+                            () => syntheticStatus, () => snapshotCurrent, second);
+                        Check(!stable.Inspect(reopened, second, blob).RecoveryRequired, "Retained two-generation snapshot failed.");
+                        string unexpected = Path.Combine(directory, CefLibraryGenerationCatalog.Name(3, true));
+                        try
+                        {
+                            File.WriteAllText(unexpected, "synthetic namespace change");
+                            Reject(() => stable.Inspect(reopened, second, blob), "Changed namespace accepted.");
+                            Check(reopened.IsRevoked, "Namespace change did not revoke key.");
+                        }
+                        finally { File.Delete(unexpected); }
+                        using var freshKey = CefLibraryKeyLease.Open(store, rootKey, () => true);
+                        Reject(() => stable.Inspect(freshKey, second, blob), "Retired snapshot revived.");
+                        using var newKey = CefLibraryKeyLease.Open(store, rootKey, () => true);
+                        using var revocable = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(directory, volume,
+                            () => syntheticStatus, () => snapshotCurrent, second);
+                        snapshotCurrent = false;
+                        Reject(() => revocable.Inspect(newKey, second, blob), "Revoked snapshot accepted.");
+                        snapshotCurrent = true;
+                        Check(newKey.IsRevoked, "Snapshot authority loss did not retire key.");
                     }
                     // Even a consistent readback after interrupted anchor write is
                     // not permission to retry or automatically recover.
