@@ -100,6 +100,45 @@ internal static partial class CefLibraryAnchorRegistryReader
         }
     }
 
+    // Presence probe only. An unexpected container or another store is
+    // ambiguous, not evidence of absence. Native OPEN_LINK never follows
+    // a leaf redirect, and only ERROR_FILE_NOT_FOUND is absence.
+    internal static bool EnrollmentAnchorExists(Guid store)
+    {
+        RequireWriterIdentity();
+        using var hive = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        return EnrollmentAnchorExistsCore(hive, Root, store, null);
+    }
+
+    private static bool EnrollmentAnchorExistsCore(RegistryKey hive, string rootName, Guid store, string? fixtureSid)
+    {
+        if (store == Guid.Empty) throw new InvalidDataException("Invalid enrollment store.");
+        using var software = Open(hive, "SOFTWARE");
+        RequireOrdinary(software);
+        using var root = Open(software, rootName);
+        RequireProtected(root, fixtureSid);
+        string name = store.ToString("N");
+        if (root.ValueCount != 0 || root.GetSubKeyNames().Any(child => child != name))
+            throw new InvalidDataException("Unexpected enrollment anchor container.");
+        int error = RegOpenKeyExW(root.Handle, name, OpenLink, Read64, out var leaf);
+        leaf?.Dispose();
+        if (error != 0 && error != 2) throw new Win32Exception(error);
+        RequireProtected(root, fixtureSid);
+        var names = root.GetSubKeyNames();
+        if (root.ValueCount != 0 || (error == 2 ? names.Length != 0 :
+            !names.SequenceEqual(new[] { name }, StringComparer.Ordinal)))
+            throw new InvalidDataException("Enrollment anchor presence changed.");
+        return error == 0;
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal static bool EnrollmentAnchorExistsFixture(Guid fixture, string sid, Guid store)
+    {
+        using var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+        return EnrollmentAnchorExistsCore(hive, "VEIL.CefLibraryAnchor.AclFixture." + fixture.ToString("N"), store, sid);
+    }
+#endif
+
     private static RegistryKey CreateEnrollmentLeaf(RegistryKey parent, string name, string descriptor)
     {
         var raw = new RawSecurityDescriptor(descriptor);
