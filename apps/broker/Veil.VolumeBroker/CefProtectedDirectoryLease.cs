@@ -328,6 +328,8 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         private readonly Func<bool> current;
         private readonly string[] names;
         private readonly Dictionary<int, FileStream> committed = new();
+        private FileStream? pendingFile;
+        private int? pendingGeneration;
         private bool retired, disposed;
 
         private LibraryRecoverySnapshot(CefProtectedDirectoryLease directory,
@@ -352,7 +354,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         }
 
         internal static LibraryRecoverySnapshot Open(string root, string volume,
-            Func<BackendStatus> readStatus, Func<bool> current, CefLibraryAnchorState anchor)
+            Func<BackendStatus> readStatus, Func<bool> current, CefLibraryAnchorState anchor, bool retainPending = false)
         {
             ArgumentNullException.ThrowIfNull(anchor);
             ArgumentNullException.ThrowIfNull(current);
@@ -387,6 +389,21 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
                         if (fileHandle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
                         RequireRegularFile(fileHandle, filePath, volume);
                         snapshot.committed.Add(generation, new FileStream(fileHandle, FileAccess.Read));
+                    }
+                    catch { fileHandle.Dispose(); throw; }
+                }
+                if (retainPending && catalog.Pending is int pending)
+                {
+                    snapshot.RequireDirectoryCurrent();
+                    string filePath = Path.Combine(root, CefLibraryGenerationCatalog.Name(pending, true));
+                    var fileHandle = CreateFileW(filePath, 0x80000000, FileShare.Read, IntPtr.Zero,
+                        FileMode.Open, 0x00200000, IntPtr.Zero);
+                    try
+                    {
+                        if (fileHandle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                        RequireRegularFile(fileHandle, filePath, volume);
+                        snapshot.pendingFile = new FileStream(fileHandle, FileAccess.Read);
+                        snapshot.pendingGeneration = pending;
                     }
                     catch { fileHandle.Dispose(); throw; }
                 }
@@ -426,7 +443,50 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
                 throw new InvalidDataException("Library recovery namespace changed.");
             foreach (var (generation, file) in committed)
                 RequireFileCurrent(generation, file);
+            RequirePendingCurrent();
             RequireDirectoryCurrent();
+        }
+
+        private void RequirePendingCurrent()
+        {
+            if (pendingFile is null) return;
+            string path = Path.Combine(directory.path, CefLibraryGenerationCatalog.Name(pendingGeneration!.Value, true));
+            RequireRegularFile(pendingFile.SafeFileHandle, path, directory.volume);
+            using var observed = OpenDirectory(path);
+            RequireRegularFile(observed, path, directory.volume);
+            RequireSameIdentity(pendingFile.SafeFileHandle, observed);
+        }
+
+        internal string[] ReadEvidenceNames()
+        {
+            try { RequireAllCurrent(); return names.ToArray(); }
+            catch { retired = true; throw; }
+        }
+
+        internal byte[]? ReadEvidenceEntry(string name)
+        {
+            try
+            {
+                RequireAllCurrent();
+                foreach (int generation in committed.Keys)
+                    if (name == CefLibraryGenerationCatalog.Name(generation)) return ReadOwned(generation);
+                if (pendingFile is null || name != CefLibraryGenerationCatalog.Name(pendingGeneration!.Value, true))
+                    throw new InvalidDataException("Unretained evidence entry.");
+                long length = pendingFile.Length;
+                if (length < 0 || length > CefLibraryGenerationEnvelope.MaximumEncodedBytes)
+                    throw new InvalidDataException("Invalid retained stage size.");
+                byte[] bytes = new byte[(int)length];
+                try
+                {
+                    pendingFile.Position = 0;
+                    pendingFile.ReadExactly(bytes);
+                    if (pendingFile.ReadByte() != -1) throw new InvalidDataException("Unexpected stage suffix.");
+                    RequireAllCurrent();
+                    return bytes;
+                }
+                catch { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); throw; }
+            }
+            catch { retired = true; throw; }
         }
 
         private byte[]? ReadOwned(int generation)
@@ -469,6 +529,13 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
                     RequireRegularFile(observed, filePath, directory.volume);
                     RequireSameIdentity(file.SafeFileHandle, observed);
                 }
+                if (pendingFile is not null)
+                {
+                    string path = Path.Combine(directory.path, CefLibraryGenerationCatalog.Name(pendingGeneration!.Value, true));
+                    using var observed = OpenAccess(path, 0x81);
+                    RequireRegularFile(observed, path, directory.volume);
+                    RequireSameIdentity(pendingFile.SafeFileHandle, observed);
+                }
             }
             catch { retired = true; throw; }
         }
@@ -503,7 +570,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             if (disposed) return;
             disposed = retired = true;
             try { foreach (var file in committed.Values) file.Dispose(); }
-            finally { directory.Dispose(); }
+            finally { try { pendingFile?.Dispose(); } finally { directory.Dispose(); } }
         }
 
         internal void RequireUserAppendAccess()
