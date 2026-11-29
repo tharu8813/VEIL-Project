@@ -185,6 +185,18 @@ internal static class CefLibraryInitializationWindowsFixture
                         journal.Dispose();
                         using var profile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
                             () => status, () => true);
+                        using (var reviewRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                            bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
+                        {
+                            var evidence = reviewRoot.InspectRecoveryEvidenceFixture(profile, identity.AccessToken,
+                                () => true, fixture, sid.Value);
+                            Check(evidence?.Disposition == CefLibraryRecoveryDisposition.Clean &&
+                                evidence.Store == store, "Bound profile recovery evidence mismatch.");
+                            bool retired = false;
+                            try { _ = reviewRoot.Key; }
+                            catch (UnauthorizedAccessException) { retired = true; }
+                            Check(retired, "Recovery evidence root lifetime remained usable.");
+                        }
                         using (var bound = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
                             bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
                         {
