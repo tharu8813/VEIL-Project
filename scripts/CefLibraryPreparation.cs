@@ -15,6 +15,8 @@ namespace Veil.Install
         private const string DirectoryDescriptor = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
         private const string Container = "VEIL.CefLibraryAnchors";
         private const string JournalContainer = "VEIL.CefLibraryRecoveryJournals";
+        private const string ClaimContainer = "VEIL.CefLibraryRecoveryClaims";
+        private const string TrustContainer = "VEIL.CefLibraryRecoveryTrust";
         private const int Read64 = 0x20119, Full64 = 0xf013f, OpenLink = 8;
 
         private static void WithDescriptor(string sddl, Action<IntPtr> action)
@@ -201,6 +203,222 @@ namespace Veil.Install
                         if (error != 0) throw new Win32Exception(error);
                     }
                 });
+            }
+        }
+
+        public static bool ClaimContainerExists()
+        {
+            if (!Environment.Is64BitProcess) throw new PlatformNotSupportedException("Native x64 installer required.");
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64))
+            {
+                Ordinary(software);
+                SafeRegistryHandle handle;
+                int error = RegOpenKeyEx(software.Handle, ClaimContainer, OpenLink, Read64, out handle);
+                if (handle != null) handle.Dispose();
+                if (error == 2) return false;
+                if (error != 0) throw new Win32Exception(error);
+                return true;
+            }
+        }
+
+        public static void RequireEmptyClaimContainer()
+        {
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64))
+            {
+                Ordinary(software);
+                SafeRegistryHandle handle;
+                int error = RegOpenKeyEx(software.Handle, ClaimContainer, OpenLink, Read64, out handle);
+                if (error != 0)
+                {
+                    if (handle != null) handle.Dispose();
+                    throw new Win32Exception(error);
+                }
+                using (handle)
+                using (var key = RegistryKey.FromHandle(handle, RegistryView.Registry64))
+                {
+                    Ordinary(key);
+                    ValidateDescriptor(key.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                        .GetSecurityDescriptorBinaryForm(), true);
+                    if (key.SubKeyCount != 0 || key.ValueCount != 0)
+                        throw new InvalidOperationException("Existing claim evidence prevents approval issuance.");
+                }
+            }
+        }
+
+        public static void CreateClaimContainer()
+        {
+            if (ClaimContainerExists()) throw new InvalidOperationException("Existing claim container refused.");
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64 | 4))
+            {
+                Ordinary(software);
+                WithDescriptor(RegistryDescriptor, pointer =>
+                {
+                    var attributes = new SecurityAttributes { Length = Marshal.SizeOf(typeof(SecurityAttributes)), Descriptor = pointer };
+                    SafeRegistryHandle handle;
+                    int disposition;
+                    int error = RegCreateKeyEx(software.Handle, ClaimContainer, 0, null, 0, Full64, ref attributes, out handle, out disposition);
+                    if (error != 0 || disposition != 1)
+                    {
+                        if (handle != null) handle.Dispose();
+                        if (error != 0) throw new Win32Exception(error);
+                        throw new InvalidOperationException("Existing claim container refused.");
+                    }
+                    using (handle)
+                    using (var key = RegistryKey.FromHandle(handle, RegistryView.Registry64))
+                    {
+                        Ordinary(key);
+                        ValidateDescriptor(key.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                            .GetSecurityDescriptorBinaryForm(), true);
+                        if (key.SubKeyCount != 0 || key.ValueCount != 0)
+                            throw new InvalidOperationException("New claim container is not empty.");
+                        error = RegFlushKey(key.Handle);
+                        if (error != 0) throw new Win32Exception(error);
+                    }
+                });
+            }
+        }
+
+        public static bool TrustContainerExists()
+        {
+            if (!Environment.Is64BitProcess) throw new PlatformNotSupportedException("Native x64 installer required.");
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64))
+            {
+                Ordinary(software);
+                SafeRegistryHandle handle;
+                int error = RegOpenKeyEx(software.Handle, TrustContainer, OpenLink, Read64, out handle);
+                if (handle != null) handle.Dispose();
+                if (error == 2) return false;
+                if (error != 0) throw new Win32Exception(error);
+                return true;
+            }
+        }
+
+        public static void RequireEmptyTrustContainer()
+        {
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64))
+            {
+                Ordinary(software);
+                SafeRegistryHandle handle;
+                int error = RegOpenKeyEx(software.Handle, TrustContainer, OpenLink, Read64, out handle);
+                if (error != 0)
+                {
+                    if (handle != null) handle.Dispose();
+                    throw new Win32Exception(error);
+                }
+                using (handle)
+                using (var key = RegistryKey.FromHandle(handle, RegistryView.Registry64))
+                {
+                    Ordinary(key);
+                    ValidateDescriptor(key.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                        .GetSecurityDescriptorBinaryForm(), true);
+                    if (key.SubKeyCount != 0 || key.ValueCount != 0)
+                        throw new InvalidOperationException("Existing trust evidence prevents approval issuance.");
+                }
+            }
+        }
+
+        public static void CreateTrustContainer()
+        {
+            if (TrustContainerExists()) throw new InvalidOperationException("Existing trust container refused.");
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64 | 4))
+            {
+                Ordinary(software);
+                WithDescriptor(RegistryDescriptor, pointer =>
+                {
+                    var attributes = new SecurityAttributes { Length = Marshal.SizeOf(typeof(SecurityAttributes)), Descriptor = pointer };
+                    SafeRegistryHandle handle;
+                    int disposition;
+                    int error = RegCreateKeyEx(software.Handle, TrustContainer, 0, null, 0, Full64, ref attributes, out handle, out disposition);
+                    if (error != 0 || disposition != 1)
+                    {
+                        if (handle != null) handle.Dispose();
+                        if (error != 0) throw new Win32Exception(error);
+                        throw new InvalidOperationException("Existing trust container refused.");
+                    }
+                    using (handle)
+                    using (var key = RegistryKey.FromHandle(handle, RegistryView.Registry64))
+                    {
+                        Ordinary(key);
+                        ValidateDescriptor(key.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                            .GetSecurityDescriptorBinaryForm(), true);
+                        if (key.SubKeyCount != 0 || key.ValueCount != 0)
+                            throw new InvalidOperationException("New trust container is not empty.");
+                        error = RegFlushKey(key.Handle);
+                        if (error != 0) throw new Win32Exception(error);
+                    }
+                });
+            }
+        }
+
+        // Separate explicit trust enrollment. The caller authenticates the
+        // reviewer digest out of band; this method never generates a key.
+        public static void EnrollRecoveryReviewer(byte[] digest)
+        {
+            if (digest == null || digest.Length != 32 || Array.TrueForAll(digest, b => b == 0))
+                throw new InvalidOperationException("Invalid reviewer digest.");
+            RequireEmptyTrustContainer();
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64))
+            {
+                Ordinary(software);
+                SafeRegistryHandle rootHandle;
+                int error = RegOpenKeyEx(software.Handle, TrustContainer, OpenLink, Read64 | 4, out rootHandle);
+                if (error != 0) { if (rootHandle != null) rootHandle.Dispose(); throw new Win32Exception(error); }
+                using (var root = RegistryKey.FromHandle(rootHandle, RegistryView.Registry64))
+                {
+                    Ordinary(root);
+                    ValidateDescriptor(root.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                        .GetSecurityDescriptorBinaryForm(), true);
+                    if (root.SubKeyCount != 0 || root.ValueCount != 0)
+                        throw new InvalidOperationException("Existing reviewer trust evidence refused.");
+                    WithDescriptor(RegistryDescriptor, pointer =>
+                    {
+                        var attributes = new SecurityAttributes { Length = Marshal.SizeOf(typeof(SecurityAttributes)), Descriptor = pointer };
+                        SafeRegistryHandle handle;
+                        int disposition;
+                        int status = RegCreateKeyEx(root.Handle, "Reviewer", 0, null, 0, Full64, ref attributes, out handle, out disposition);
+                        if (status != 0 || disposition != 1)
+                        {
+                            if (handle != null) handle.Dispose();
+                            if (status != 0) throw new Win32Exception(status);
+                            throw new InvalidOperationException("Existing reviewer trust leaf refused.");
+                        }
+                        using (var leaf = RegistryKey.FromHandle(handle, RegistryView.Registry64))
+                        {
+                            Ordinary(leaf);
+                            ValidateDescriptor(leaf.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                                .GetSecurityDescriptorBinaryForm(), true);
+                            if (leaf.ValueCount != 0 || leaf.SubKeyCount != 0 || root.ValueCount != 0 ||
+                                root.SubKeyCount != 1 || root.GetSubKeyNames()[0] != "Reviewer")
+                                throw new InvalidOperationException("Unexpected reviewer trust layout.");
+                            leaf.SetValue("SpkiSha256", digest, RegistryValueKind.Binary);
+                            status = RegFlushKey(leaf.Handle);
+                            if (status != 0) throw new Win32Exception(status);
+                            status = RegFlushKey(root.Handle);
+                            if (status != 0) throw new Win32Exception(status);
+                            SafeRegistryHandle freshHandle;
+                            status = RegOpenKeyEx(root.Handle, "Reviewer", OpenLink, Read64, out freshHandle);
+                            if (status != 0) { if (freshHandle != null) freshHandle.Dispose(); throw new Win32Exception(status); }
+                            using (var fresh = RegistryKey.FromHandle(freshHandle, RegistryView.Registry64))
+                            {
+                                Ordinary(fresh);
+                                ValidateDescriptor(fresh.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                                    .GetSecurityDescriptorBinaryForm(), true);
+                                if (fresh.SubKeyCount != 0 || fresh.ValueCount != 1 ||
+                                    fresh.GetValueNames()[0] != "SpkiSha256" ||
+                                    fresh.GetValueKind("SpkiSha256") != RegistryValueKind.Binary ||
+                                    Convert.ToBase64String((byte[])fresh.GetValue("SpkiSha256")) != Convert.ToBase64String(digest))
+                                    throw new InvalidOperationException("Reviewer trust readback failed; preserve evidence.");
+                            }
+                        }
+                    });
+                }
             }
         }
 
