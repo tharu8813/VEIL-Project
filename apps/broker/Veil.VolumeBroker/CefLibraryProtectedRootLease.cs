@@ -205,6 +205,55 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
         }
     }
 
+    // Dormant read-only evidence bridge. Caller must retain registered
+    // profile, verified access token and external serialized owner authority.
+    internal CefLibraryRecoveryEvidence? InspectRecoveryEvidenceInstalled(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent)
+    {
+        RequireServiceIdentity();
+        return InspectRecoveryEvidenceBound(profile, access, transactionCurrent,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check, readOnly: true));
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal CefLibraryRecoveryEvidence? InspectRecoveryEvidenceFixture(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent, Guid fixture, string sid)
+    {
+        if (fixtureSid?.Value != sid) throw new UnauthorizedAccessException("Fixture root identity mismatch.");
+        return InspectRecoveryEvidenceBound(profile, access, transactionCurrent,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture, sid, store, blob, check, readOnly: true));
+    }
+#endif
+
+    private CefLibraryRecoveryEvidence? InspectRecoveryEvidenceBound(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent,
+        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease> openJournal)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(transactionCurrent);
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                return transactionCurrent();
+            }
+            if (!Current()) throw new UnauthorizedAccessException("Recovery authority unavailable.");
+            using var journal = openJournal(Current);
+            var observed = ReadAnchor();
+            using var inspection = profile.InspectLibraryRecoveryEvidence(observed);
+            inspection.RequireUserAccess(access);
+            return inspection.InspectEvidence(Key, store, blob, ReadAnchor, journal.ReadRecord, Current);
+        }
+        finally
+        {
+            // No key or evidence read lifetime survives the review snapshot.
+            retired = true;
+            key?.Revoke();
+        }
+    }
+
     // One synchronous operation under the external broker gate. The
     // caller must retain verified user/registered profile custody and a
     // stage-safe authority callback (no general tree walk during writes).
