@@ -804,18 +804,20 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.match(lease, /catch \{ copy\.Dispose\(\); throw; \}/);
     assert.match(lease, /ObjectDisposedException\.ThrowIf\(disposed, this\);[\s\S]*?RequireSame\(sourceSnapshot, ObserveLaunchToken[\s\S]*?RequireSame\(duplicateSnapshot,/);
     assert.doesNotMatch(lease, /CreateProcessAsUser|AdjustTokenPrivileges|SetTokenInformation|WindowsIdentity\.GetCurrent|GetLinkedToken/);
-    // The sole exception is the dormant, gate-bound enrollment entry.
-    // Keep raw duplication forbidden throughout Broker.cs and the lease
-    // reference forbidden everywhere else, including active request paths.
+    // Only the two dormant serialized entries may acquire the launch
+    // token. Raw duplication remains forbidden throughout Broker.cs.
     const start = broker.indexOf('private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync(');
-    const end = broker.indexOf('private static string? LockCode', start);
-    assert.ok(start >= 0 && end > start);
-    const enrollment = broker.slice(start, end);
+    const middle = broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(', start);
+    const end = broker.indexOf('private static string? LockCode', middle);
+    assert.ok(start >= 0 && middle > start && end > middle);
     const permitted = 'using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);';
-    assert.equal(enrollment.split(permitted).length, 2);
-    assert.doesNotMatch(enrollment.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
+    for (const entry of [broker.slice(start, middle), broker.slice(middle, end)]) {
+        assert.equal(entry.split(permitted).length, 2);
+        assert.doesNotMatch(entry.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
+    }
     assert.doesNotMatch(broker.slice(0, start) + broker.slice(end), /LaunchTokenLease|DuplicateTokenEx/);
     assert.equal([...broker.matchAll(/\bEnrollRegisteredLibraryAsync\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 1);
 });
 
 
@@ -2046,7 +2048,7 @@ test('dormant explicit enrollment is serialized with authenticated owner retirem
     const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
     assert.match(broker, /libraryEnrollmentCoordinator = new CefLibraryEnrollmentCoordinator\(\s*\(\) => ReferenceEquals\(authenticatedGeneration, authority\) &&\s*CandidateAuthorityCurrent\(libraryGeneration\)\)/);
     assert.match(broker, /libraryEnrollmentCoordinator\?\.Revoke\(\);\s*libraryEnrollmentCoordinator = null;\s*authenticatedGeneration\?\.Revoke\(\)/);
-    const entry = broker.slice(broker.indexOf('private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync'), broker.indexOf('private static string? LockCode'));
+    const entry = broker.slice(broker.indexOf('private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync'), broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync'));
     assert.match(entry, /await serial.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\)[\s\S]*?coordinator.EnrollUnderGate\(\(\) => IdleOwner\(\) && independentlyFresh\(\), current =>/);
     assert.match(entry, /LaunchTokenLease.Acquire\(ownerHandle, owner\)[\s\S]*?token.RequireCurrent\(\);[\s\S]*?CefRegisteredProfileLease.OpenInstalled\(config.VolumeId, config.VolumeGuid,\s*config.PipeName, backend.Status, Current\);[\s\S]*?profile.GetEnvironmentSnapshot\(token\);[\s\S]*?profile.EnrollLibraryExplicitly\(token, Current\)/);
     assert.match(entry, /result == CefLibraryEnrollmentResult.RecoveryRequired[\s\S]*?ClearAuthenticatedOwner\(\);[\s\S]*?finally \{ serial.Release\(\); \}/);
@@ -2143,4 +2145,26 @@ test('shared bound commit storage retains key, prefix and stage through exact an
     assert.match(root, /access.ReadPrefix\(generation\)[\s\S]*?stage.ReadPublished\(generation\)[\s\S]*?stage = access.CreateStage\(generation, encoded, current\);\s*phase = 1;[\s\S]*?stage.Publish\(\);\s*phase = 2;[\s\S]*?return advance\(original, published, \(\) => \{ _ = Observe\(\); return current\(\); \}\)/);
     assert.match(fixture, /generation <= 2[\s\S]*?profile.AuthorizeLibraryAppend[\s\S]*?bound.CommitFixture[\s\S]*?Bound commit failed independent Windows chain recovery/);
     assert.doesNotMatch(broker, /CommitInstalled|AuthorizeLibraryAppend|BoundCommitStorage/);
+});
+
+
+test('private registered commit acquires custody under broker gate and rechecks stage-safe authority', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const token = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
+    const coordinator = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryCommitTransaction.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefLibraryCommitTests.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const entry = broker.slice(broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync('),
+        broker.indexOf('private static string? LockCode'));
+    assert.match(entry, /payload.Length is <= 0 or > CefLibraryGenerationChain.MaximumPayloadBytes[\s\S]*?byte\[\] owned = payload.ToArray\(\);[\s\S]*?await serial.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\)[\s\S]*?coordinator.CommitOwnedUnderGate\(IdleOwner, current =>[\s\S]*?LaunchTokenLease.Acquire\(ownerHandle, owner\)[\s\S]*?CefRegisteredProfileLease.OpenInstalled[\s\S]*?profile.CommitLibrary\(token, owned, Current\)[\s\S]*?ClearAuthenticatedOwner\(\);[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?finally \{ CryptographicOperations.ZeroMemory\(owned\); \}/);
+    assert.match(registered, /if \(append is null\)\s*RequireCurrent\(\);\s*else\s*\{[\s\S]*?ReadPinned\(registration, registrationPath\)[\s\S]*?tokenCurrent is null \|\| !tokenCurrent\(\) \|\| !append.RequireCurrent\(\)[\s\S]*?ReadPinned\(registration, registrationPath\)[\s\S]*?CefLibraryRegistrationLease.OpenInstalled\(volumeId, volumeGuid, registeredRoot, Current\)[\s\S]*?library.OpenExistingRoot\(\)[\s\S]*?append = owned;\s*tokenCurrent = checkToken;\s*return root.CommitInstalled\(owned, payload.Span, Current\)/);
+    assert.match(token, /WithLibraryAppendAccess\([\s\S]*?DuplicateTokenEx\(duplicate, 0x000C,[\s\S]*?RequireDuplicate\(duplicateSnapshot, snapshot\)[\s\S]*?RequireSame\(snapshot,[\s\S]*?using var append = profile.AuthorizeLibraryAppend\(access, anchor\);[\s\S]*?return commit\(append, Current\)/);
+    assert.match(profile, /if \(!appendOwnsGenerations \|\| !string.Equals\(entry, layout.LibraryGenerationRoot, StringComparison.Ordinal\)\)\s*Inspect\(entry, depth \+ 1\);/);
+    assert.match(profile, /Legacy evidence appeared during append[\s\S]*?owner.InspectExistingTree\(appendOwnsGenerations: true\);[\s\S]*?owner.profileLock.RequireCurrent\(owner.readStatus\);[\s\S]*?RequireAuthority\(owner.volume, owner.readStatus, owner.authorityCurrent\);/);
+    assert.match(coordinator, /CommitOwnedUnderGate\([\s\S]*?if \(recoveryRequired\) return CefLibraryCommitResult.RecoveryRequired;[\s\S]*?if \(!Current\(\)\) return CefLibraryCommitResult.Refused;[\s\S]*?var result = commit\(Current\);[\s\S]*?if \(result == CefLibraryCommitResult.RecoveryRequired\) recoveryRequired = true;[\s\S]*?catch \{ recoveryRequired = true; throw; \}/);
+    assert.match(fixture, /Owned commit acquired custody outside gate[\s\S]*?Revoked queued owned commit acquired custody[\s\S]*?Sequential owned commits failed[\s\S]*?Owned commit recovery quarantine bypassed[\s\S]*?Late cancellation changed owned commit receipt/);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 1);
+    assert.doesNotMatch(protocol, /CommitRegisteredLibrary|CommitLibrary|CommitOwnedUnderGate/);
 });
