@@ -230,6 +230,158 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         public void Dispose() => handle.Dispose();
     }
 
+    // Disconnected read-only generation snapshot. The caller still owns
+    // registered ancestor/profile custody and broker serialization. The
+    // pending stage is namespace evidence only; never open or read it.
+    internal sealed class LibraryRecoverySnapshot : IDisposable
+    {
+        private readonly CefProtectedDirectoryLease directory;
+        private readonly Func<BackendStatus> readStatus;
+        private readonly Func<bool> current;
+        private readonly string[] names;
+        private readonly Dictionary<int, FileStream> committed = new();
+        private bool retired, disposed;
+
+        private LibraryRecoverySnapshot(CefProtectedDirectoryLease directory,
+            Func<BackendStatus> readStatus, Func<bool> current, string[] names)
+        {
+            this.directory = directory;
+            this.readStatus = readStatus;
+            this.current = current;
+            this.names = names;
+        }
+
+        private static string[] ObserveNames(string root)
+        {
+            // Bound enumeration before allocating a full listing.
+            var entries = Directory.EnumerateFileSystemEntries(root)
+                .Take(CefLibraryGenerationCatalog.MaximumGenerations + 2)
+                .Select(entry => Path.GetFileName(entry)!).ToArray();
+            if (entries.Length > CefLibraryGenerationCatalog.MaximumGenerations + 1)
+                throw new InvalidDataException("Library recovery namespace exceeds bound.");
+            Array.Sort(entries, StringComparer.Ordinal);
+            return entries;
+        }
+
+        internal static LibraryRecoverySnapshot Open(string root, string volume,
+            Func<BackendStatus> readStatus, Func<bool> current, CefLibraryAnchorState anchor)
+        {
+            ArgumentNullException.ThrowIfNull(anchor);
+            ArgumentNullException.ThrowIfNull(current);
+            if (!current()) throw new UnauthorizedAccessException("Library recovery authority unavailable.");
+            var directory = CefProtectedDirectoryLease.Open(root, volume, readStatus);
+            LibraryRecoverySnapshot? snapshot = null;
+            try
+            {
+                string[] names = ObserveNames(root);
+                var catalog = CefLibraryGenerationCatalog.Inspect(names, anchor.Generation,
+                    allowEmpty: anchor.Generation == 0);
+                snapshot = new(directory, readStatus, current, names);
+                for (int generation = 1; generation <= catalog.Committed; generation++)
+                {
+                    snapshot.RequireDirectoryCurrent();
+                    string filePath = Path.Combine(root, CefLibraryGenerationCatalog.Name(generation));
+                    // Real data-read access, no write/delete sharing, no leaf
+                    // reparse traversal. Retain each original handle.
+                    var fileHandle = CreateFileW(filePath, 0x80000000, FileShare.Read, IntPtr.Zero,
+                        FileMode.Open, 0x00200000, IntPtr.Zero);
+                    try
+                    {
+                        if (fileHandle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                        RequireRegularFile(fileHandle, filePath, volume);
+                        snapshot.committed.Add(generation, new FileStream(fileHandle, FileAccess.Read));
+                    }
+                    catch { fileHandle.Dispose(); throw; }
+                }
+                snapshot.RequireAllCurrent();
+                return snapshot;
+            }
+            catch
+            {
+                if (snapshot is not null) snapshot.Dispose();
+                else directory.Dispose();
+                throw;
+            }
+        }
+
+        private void RequireDirectoryCurrent()
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (retired || !current())
+                throw new UnauthorizedAccessException("Library recovery snapshot authority lost.");
+            directory.RequireCurrent(readStatus);
+            if (!current()) throw new UnauthorizedAccessException("Library recovery authority changed.");
+        }
+
+        private void RequireFileCurrent(int generation, FileStream file)
+        {
+            string filePath = Path.Combine(directory.path, CefLibraryGenerationCatalog.Name(generation));
+            RequireRegularFile(file.SafeFileHandle, filePath, directory.volume);
+            using var observed = OpenDirectory(filePath);
+            RequireRegularFile(observed, filePath, directory.volume);
+            RequireSameIdentity(file.SafeFileHandle, observed);
+        }
+
+        private void RequireAllCurrent()
+        {
+            RequireDirectoryCurrent();
+            if (!names.SequenceEqual(ObserveNames(directory.path), StringComparer.Ordinal))
+                throw new InvalidDataException("Library recovery namespace changed.");
+            foreach (var (generation, file) in committed)
+                RequireFileCurrent(generation, file);
+            RequireDirectoryCurrent();
+        }
+
+        private byte[]? ReadOwned(int generation)
+        {
+            RequireDirectoryCurrent();
+            if (!committed.TryGetValue(generation, out var file))
+                throw new InvalidDataException("Unpinned library generation.");
+            RequireFileCurrent(generation, file);
+            long length = file.Length;
+            if (length is <= 0 or > CefLibraryGenerationEnvelope.MaximumEncodedBytes)
+                throw new InvalidDataException("Invalid retained generation size.");
+            byte[] bytes = new byte[(int)length];
+            try
+            {
+                file.Position = 0;
+                file.ReadExactly(bytes);
+                if (file.ReadByte() != -1) throw new InvalidDataException("Unexpected retained generation suffix.");
+                RequireFileCurrent(generation, file);
+                RequireDirectoryCurrent();
+                return bytes;
+            }
+            catch { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); throw; }
+        }
+
+        internal CefLibraryRecoveryObservation Inspect(CefLibraryKeyLease key, CefLibraryAnchorState anchor,
+            ReadOnlySpan<byte> protectedRoot)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            try
+            {
+                RequireAllCurrent();
+                var result = key.InspectRecovery(anchor, protectedRoot, names, ReadOwned);
+                RequireAllCurrent();
+                return result;
+            }
+            catch
+            {
+                retired = true;
+                key.Revoke();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = retired = true;
+            try { foreach (var file in committed.Values) file.Dispose(); }
+            finally { directory.Dispose(); }
+        }
+    }
+
 #if VEIL_CEF_PROFILE_ACCESS_TEST
     // Synthetic Windows handle experiment only. Not compiled in the broker.
     // This is a first-publication primitive, never a replace-existing API.
