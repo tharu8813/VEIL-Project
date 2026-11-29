@@ -427,6 +427,15 @@ internal static class CefLibraryCommitTests
         Check(await Attempt(active, Success) == CefLibraryCommitResult.RecoveryRequired && acquired == 2,
             "Owned commit recovery quarantine bypassed.");
 
+        var committedRecovery = new CefLibraryCommitCoordinator(gate, () => live);
+        Check(await Attempt(committedRecovery, current =>
+        {
+            Check(current(), "Committed recovery lacks authority.");
+            return CefLibraryCommitResult.CommittedRecoveryRequired;
+        }) == CefLibraryCommitResult.CommittedRecoveryRequired, "Committed recovery receipt downgraded.");
+        Check(await Attempt(committedRecovery, Success) == CefLibraryCommitResult.RecoveryRequired && acquired == 2,
+            "Committed recovery allowed retry under same owner.");
+
         using var late = new CancellationTokenSource();
         var complete = new CefLibraryCommitCoordinator(gate, () => live);
         Check(await Attempt(complete, current =>
