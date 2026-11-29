@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: MPL-2.0
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace Veil.VolumeBroker;
+
+// Existing root only. No provisioning, plaintext fallback or installed
+// writer. Store identity must come from independently trusted registration.
+internal sealed class CefLibraryProtectedRootLease : IDisposable
+{
+    private const string SystemSid = "S-1-5-18", AdminSid = "S-1-5-32-544";
+    private const int FullAccess = 0x1f01ff, MaximumBlobBytes = 16384;
+    private readonly List<(string Path, SafeFileHandle Handle, bool Strict)> directories;
+    private readonly string filePath;
+    private readonly FileStream file;
+    private readonly SecurityIdentifier? fixtureSid;
+    private readonly Func<bool> current;
+    private readonly Action requireIdentity;
+    private readonly Func<byte[], CefLibraryAnchorState> readAnchor;
+    private readonly Guid store;
+    private byte[] blob = [];
+    private CefLibraryKeyLease? key;
+    private bool retired, disposed;
+
+    private CefLibraryProtectedRootLease(List<(string Path, SafeFileHandle Handle, bool Strict)> directories,
+        string filePath, FileStream file, SecurityIdentifier? fixtureSid, Func<bool> current,
+        Action requireIdentity, Func<byte[], CefLibraryAnchorState> readAnchor, Guid store)
+    {
+        this.directories = directories;
+        this.filePath = filePath;
+        this.file = file;
+        this.fixtureSid = fixtureSid;
+        this.current = current;
+        this.requireIdentity = requireIdentity;
+        this.readAnchor = readAnchor;
+        this.store = store;
+    }
+
+    private static void RequireServiceIdentity()
+    {
+        using var impersonated = WindowsIdentity.GetCurrent(true);
+        using var identity = WindowsIdentity.GetCurrent();
+        string expected = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "VEIL", "Broker", "Veil.VolumeBroker.exe");
+        if (impersonated is not null || !identity.IsSystem ||
+            !string.Equals(Environment.ProcessPath, expected, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Installed library root service identity unavailable.");
+    }
+
+    internal static CefLibraryProtectedRootLease OpenInstalled(Guid store, Func<bool> current)
+    {
+        RequireServiceIdentity();
+        string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "VEIL", "library-roots", store.ToString("N"));
+        return OpenCore(root, store, current, RequireServiceIdentity, null,
+            bytes => CefLibraryAnchorRegistryReader.ReadStable(store, bytes), strictParent: true);
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal static CefLibraryProtectedRootLease OpenFixture(string root, Guid store,
+        SecurityIdentifier sid, Func<bool> current, Func<byte[], CefLibraryAnchorState> readAnchor)
+    {
+        void RequireFixtureIdentity()
+        {
+            using var impersonated = WindowsIdentity.GetCurrent(true);
+            using var identity = WindowsIdentity.GetCurrent();
+            if (impersonated is not null || !sid.Equals(identity.User))
+                throw new UnauthorizedAccessException("Fixture root identity unavailable.");
+        }
+        return OpenCore(root, store, current, RequireFixtureIdentity, sid, readAnchor, strictParent: false);
+    }
+#endif
+
+    private static CefLibraryProtectedRootLease OpenCore(string root, Guid store, Func<bool> current,
+        Action requireIdentity, SecurityIdentifier? fixtureSid, Func<byte[], CefLibraryAnchorState> readAnchor,
+        bool strictParent)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(readAnchor);
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+            RuntimeInformation.OSArchitecture != Architecture.X64 || store == Guid.Empty ||
+            !Path.IsPathFullyQualified(root) || root.StartsWith(@"\\", StringComparison.Ordinal) ||
+            !string.Equals(root, Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), StringComparison.Ordinal) ||
+            string.Equals(root, Path.GetPathRoot(root), StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Invalid library root registration.");
+        requireIdentity();
+        if (!current()) throw new UnauthorizedAccessException("Library root authority unavailable.");
+        requireIdentity();
+        var ancestors = new Stack<string>();
+        for (string? path = root; path is not null && !string.Equals(path, Path.GetPathRoot(path), StringComparison.OrdinalIgnoreCase);
+            path = Path.GetDirectoryName(path))
+        {
+            if (ancestors.Count >= 64) throw new UnauthorizedAccessException("Library root depth exceeds bound.");
+            ancestors.Push(path);
+        }
+        var pins = new List<(string Path, SafeFileHandle Handle, bool Strict)>();
+        FileStream? file = null;
+        CefLibraryProtectedRootLease? lease = null;
+        try
+        {
+            foreach (string path in ancestors)
+            {
+                // Read attributes and READ_CONTROL for protected leaf directories.
+                bool strict = path == root || (strictParent && path == Path.GetDirectoryName(root));
+                var handle = CreateFileW(path, strict ? 0x20080u : 0x80u, FileShare.ReadWrite, IntPtr.Zero,
+                    FileMode.Open, 0x02000000 | 0x00200000, IntPtr.Zero);
+                pins.Add((path, handle, strict));
+                if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                RequireDirectory(handle, path);
+                if (strict) RequireDescriptor(ReadDescriptor(handle), fixtureSid);
+            }
+            string filePath = Path.Combine(root, "root.dpapi");
+            var source = CreateFileW(filePath, 0x80000000, FileShare.Read, IntPtr.Zero,
+                FileMode.Open, 0x00200000, IntPtr.Zero);
+            try
+            {
+                if (source.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                Native.RequireCanonicalSingleLinkImage(source, filePath);
+                RequireDescriptor(ReadDescriptor(source), fixtureSid);
+                file = new FileStream(source, FileAccess.Read);
+            }
+            catch { source.Dispose(); throw; }
+            lease = new CefLibraryProtectedRootLease(pins, filePath, file, fixtureSid,
+                current, requireIdentity, readAnchor, store);
+            lease.RequireCurrent();
+            long length = file.Length;
+            if (length is <= 0 or > MaximumBlobBytes) throw new InvalidDataException("Invalid library root blob length.");
+            lease.blob = new byte[(int)length];
+            file.ReadExactly(lease.blob);
+            if (file.ReadByte() != -1) throw new InvalidDataException("Unexpected library root suffix.");
+            // Bind to independently stored anchor BEFORE asking DPAPI to decrypt.
+            var before = lease.ReadBoundAnchor();
+            byte[] plaintext = Unprotect(store, lease.blob);
+            try
+            {
+                lease.RequireCurrent();
+                if (!before.Matches(lease.ReadBoundAnchor()))
+                    throw new UnauthorizedAccessException("Library root anchor changed during open.");
+                lease.key = CefLibraryKeyLease.Open(store, plaintext, () => { lease.RequireCurrent(); return true; });
+            }
+            finally { CryptographicOperations.ZeroMemory(plaintext); }
+            return lease;
+        }
+        catch
+        {
+            if (lease is not null) lease.Dispose();
+            else
+            {
+                try { file?.Dispose(); }
+                finally { for (int i = pins.Count - 1; i >= 0; i--) pins[i].Handle.Dispose(); }
+            }
+            throw;
+        }
+    }
+
+    private void RequireCurrent()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (retired) throw new UnauthorizedAccessException("Library root lease retired.");
+        try
+        {
+            requireIdentity();
+            if (!current()) throw new UnauthorizedAccessException("Library root authority lost.");
+            requireIdentity();
+            foreach (var (path, handle, strict) in directories)
+            {
+                RequireDirectory(handle, path);
+                if (strict) RequireDescriptor(ReadDescriptor(handle), fixtureSid);
+            }
+            Native.RequireCanonicalSingleLinkImage(file.SafeFileHandle, filePath);
+            RequireDescriptor(ReadDescriptor(file.SafeFileHandle), fixtureSid);
+            if (!current()) throw new UnauthorizedAccessException("Library root authority changed.");
+            requireIdentity();
+        }
+        catch { retired = true; throw; }
+    }
+
+    private CefLibraryAnchorState ReadBoundAnchor()
+    {
+        RequireCurrent();
+        var anchor = readAnchor(blob);
+        anchor.RequireRoot(store, blob);
+        RequireCurrent();
+        return anchor;
+    }
+
+    internal CefLibraryAnchorState ReadAnchor()
+    {
+        try { return ReadBoundAnchor(); }
+        catch { retired = true; key?.Revoke(); throw; }
+    }
+
+    // The lease owns this derived key; caller may not outlive or replace it.
+    internal CefLibraryKeyLease Key
+    {
+        get
+        {
+            try { RequireCurrent(); return key ?? throw new InvalidOperationException("Library root not opened."); }
+            catch { retired = true; key?.Revoke(); throw; }
+        }
+    }
+
+    private static byte[] Unprotect(Guid store, byte[] protectedRoot)
+    {
+        byte[] entropy = new byte[16 + "VEIL-CEF-ROOT-DPAPI-v1"u8.Length];
+        if (!store.TryWriteBytes(entropy.AsSpan(0, 16))) throw new InvalidOperationException("Invalid store identity.");
+        "VEIL-CEF-ROOT-DPAPI-v1"u8.CopyTo(entropy.AsSpan(16));
+        GCHandle input = default, optional = default;
+        DataBlob output = default;
+        try
+        {
+            input = GCHandle.Alloc(protectedRoot, GCHandleType.Pinned);
+            optional = GCHandle.Alloc(entropy, GCHandleType.Pinned);
+            var data = new DataBlob { Size = protectedRoot.Length, Data = input.AddrOfPinnedObject() };
+            var context = new DataBlob { Size = entropy.Length, Data = optional.AddrOfPinnedObject() };
+            if (!CryptUnprotectData(ref data, IntPtr.Zero, ref context, IntPtr.Zero, IntPtr.Zero, 1, out output))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Library DPAPI unprotect refused.");
+            if (output.Data == IntPtr.Zero || output.Size != CefLibraryGenerationChain.TagSize)
+                throw new InvalidDataException("Invalid library DPAPI plaintext length.");
+            byte[] result = new byte[output.Size];
+            Marshal.Copy(output.Data, result, 0, result.Length);
+            return result;
+        }
+        finally
+        {
+            if (output.Data != IntPtr.Zero)
+            {
+                for (int i = 0; i < output.Size; i++) Marshal.WriteByte(output.Data, i, 0);
+                _ = LocalFree(output.Data);
+            }
+            if (optional.IsAllocated) optional.Free();
+            if (input.IsAllocated) input.Free();
+            CryptographicOperations.ZeroMemory(entropy);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DataBlob { public int Size; public IntPtr Data; }
+
+    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptUnprotectData(ref DataBlob data, IntPtr description,
+        ref DataBlob entropy, IntPtr reserved, IntPtr prompt, int flags, out DataBlob output);
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = retired = true;
+        try { key?.Dispose(); }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(blob);
+            try { file.Dispose(); }
+            finally { for (int i = directories.Count - 1; i >= 0; i--) directories[i].Handle.Dispose(); }
+        }
+    }
+
+    private static void RequireDescriptor(byte[] descriptor, SecurityIdentifier? fixtureSid = null)
+    {
+        var raw = new RawSecurityDescriptor(descriptor, 0);
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { SystemSid, AdminSid };
+        if (fixtureSid is not null) allowed.Add(fixtureSid.Value);
+        if (raw.Owner is null || !allowed.Contains(raw.Owner.Value) ||
+            !raw.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected) ||
+            !raw.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclPresent) ||
+            raw.DiscretionaryAcl is not { } dacl || dacl.Count != allowed.Count)
+            throw new UnauthorizedAccessException("Unexpected library root owner or DACL.");
+        foreach (GenericAce ace in dacl)
+        {
+            if (ace is not CommonAce common || common.IsCallback ||
+                common.AceQualifier != AceQualifier.AccessAllowed ||
+                common.AceFlags != AceFlags.None || common.AccessMask != FullAccess ||
+                !allowed.Remove(common.SecurityIdentifier.Value))
+                throw new UnauthorizedAccessException("Unexpected library root ACE.");
+        }
+        if (allowed.Count != 0)
+            throw new UnauthorizedAccessException("Incomplete library root DACL.");
+    }
+
+    private static void RequireDirectory(SafeFileHandle handle, string path)
+    {
+        var resolved = new StringBuilder(32768);
+        uint length = GetFinalPathNameByHandleW(handle, resolved, (uint)resolved.Capacity, 0);
+        if (length == 0 || length >= resolved.Capacity ||
+            !string.Equals(resolved.ToString(), @"\\?\" + path, StringComparison.OrdinalIgnoreCase) ||
+            !GetFileInformationByHandle(handle, out var info) ||
+            (info.Attributes & (uint)FileAttributes.Directory) == 0 ||
+            (info.Attributes & (uint)FileAttributes.ReparsePoint) != 0)
+            throw new UnauthorizedAccessException("Library root directory identity invalid.");
+    }
+
+    private static byte[] ReadDescriptor(SafeFileHandle handle)
+    {
+        IntPtr descriptor = IntPtr.Zero;
+        try
+        {
+            uint error = GetSecurityInfo(handle, 1, 5, out _, out _, out _, out _, out descriptor);
+            if (error != 0) throw new Win32Exception((int)error);
+            uint size = GetSecurityDescriptorLength(descriptor);
+            if (size is 0 or > 65536) throw new UnauthorizedAccessException("Library root descriptor unavailable.");
+            byte[] bytes = new byte[(int)size];
+            Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+            return bytes;
+        }
+        finally { if (descriptor != IntPtr.Zero) _ = LocalFree(descriptor); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileInformation
+    {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write;
+        public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share,
+        IntPtr security, FileMode mode, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
+    [DllImport("advapi32.dll", ExactSpelling = true)]
+    private static extern uint GetSecurityInfo(SafeFileHandle handle, uint type, uint information,
+        out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
+    [DllImport("advapi32.dll", ExactSpelling = true)]
+    private static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern IntPtr LocalFree(IntPtr memory);
+}
