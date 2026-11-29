@@ -28,6 +28,27 @@ internal static class CefRecoveryMaintenanceClient
         return await ExchangeAsync(pipe, operation, server.RequireCurrent, cancellation).ConfigureAwait(false);
     }
 
+#if VEIL_CEF_RECOVERY_VM
+    // Identity-only probe: no frame, no dispatch, no owner consumption.
+    internal static int ProbeInstalledServer()
+    {
+        try
+        {
+            using var impersonated = WindowsIdentity.GetCurrent(true);
+            using var identity = WindowsIdentity.GetCurrent();
+            if (impersonated is not null || identity.IsSystem ||
+                !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+                return 2;
+            using var pipe = Connect(CefRecoveryMaintenanceTransport.PipeName);
+            using var server = CefRecoveryMaintenanceServerLease.Open(pipe);
+            server.RequireCurrent();
+            Console.WriteLine("Maintenance server identity observed; no request sent.");
+            return 0;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return 2; }
+    }
+#endif
+
     private static NamedPipeClientStream Connect(string name)
     {
         // Exact data access, not GENERIC_WRITE (includes create-instance).
