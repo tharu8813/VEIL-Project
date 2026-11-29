@@ -410,3 +410,55 @@ try {
     $certificate.Dispose(); $rsa.Dispose()
     if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
 }
+
+
+# Service-only trial uses mocked SCM and a request-free probe. No actual
+# service or volume mutation takes place on the CI runner.
+. (Join-Path $PSScriptRoot '..\vm\cef-recovery-vm-service-trial.ps1')
+foreach ($mode in @('valid','start-failure','probe-failure','pid-change','disable-failure','stop-failure','preflight-failure')) {
+    $script:trialEvents = [Collections.Generic.List[string]]::new()
+    $script:trialObservations = 0
+    $invoke = {
+        Invoke-VeilRecoveryVmServiceTrial {
+            $script:trialEvents.Add('idle')
+        } {
+            $script:trialEvents.Add('verify')
+            if ($mode -eq 'preflight-failure') { throw 'Synthetic preflight failure.' }
+        } {
+            $script:trialEvents.Add('manual')
+        } {
+            $script:trialEvents.Add('start')
+            if ($mode -eq 'start-failure') { throw 'Synthetic start failure.' }
+        } {
+            $script:trialEvents.Add('observe')
+            $script:trialObservations++
+            if ($mode -eq 'pid-change' -and $script:trialObservations -eq 2) { return 124 }
+            return 123
+        } {
+            $script:trialEvents.Add('probe')
+            if ($mode -eq 'probe-failure') { throw 'Synthetic probe refusal.' }
+        } {
+            $script:trialEvents.Add('disable')
+            if ($mode -eq 'disable-failure') { throw 'Synthetic disable failure.' }
+        } {
+            $script:trialEvents.Add('stop')
+            if ($mode -eq 'stop-failure') { throw 'Synthetic stop failure.' }
+        } {
+            param($name,$record)
+            $script:trialEvents.Add($name)
+            Check ($record.ownerTest -ceq 'NOT RUN' -and $record.startupEnabled -eq $false) 'trial never claims owner or startup qualification'
+        }
+    }
+    if ($mode -eq 'valid') {
+        & $invoke
+        Check (($script:trialEvents -join ',') -ceq 'idle,verify,01-intent.json,idle,verify,manual,start,observe,probe,observe,02-identity-observed.json,disable,stop,idle,verify,03-stopped-verified.json') 'exact service trial ordering'
+    } else {
+        Check (Refused $invoke) "service trial failure refused: $mode"
+        Check (-not $script:trialEvents.Contains('03-stopped-verified.json')) 'failure cannot claim completed service trial'
+        if ($mode -eq 'preflight-failure') {
+            Check (-not $script:trialEvents.Contains('manual')) 'preflight failure never starts service'
+        } else {
+            Check ($script:trialEvents.Contains('disable') -and $script:trialEvents.Contains('stop')) 'failed trial attempts both cleanup operations'
+        }
+    }
+}
