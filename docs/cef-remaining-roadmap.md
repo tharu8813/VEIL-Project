@@ -2,6 +2,14 @@
 
 기준일: 2026-11-27 (KST). 이 문서는 기존 [CEF 전환 로드맵](cef-transition-roadmap.md)의 후속 실행 계획이다. main의 실제 제품 엔진은 WebView2이며, CEF 실험 코드의 구현 여부와 제품 런타임 검증 여부를 분리한다. 코드 병합, 제품 활성화, 공개 배포는 서로 다른 결정이다.
 
+## 2026-11-30 사용자 우선순위 변경
+
+**실제 보호 Windows VM 시험은 보류한다.** 사용자가 CEF 전환의 나머지 독립 개발을 우선하도록 결정했다. 이는 검증 면제나 출시 승인이 아니다.
+
+- 보류: P1-01~05의 실측, P2-03~05의 보호 런타임 실측 및 admission 활성화, P3-02의 라이브러리 실제 등록/복구, VM-R01~R10, Gate A~E, P5-03~04의 최종 활성화/배포. 독립 리뷰 및 연속 바이트/장치 custody 문제 역시 미해결로 유지한다. 기존 증거와 [VM 인계 문서](cef-recovery-vm-handoff-5b0b31e.md)를 보존한다.
+- 우선 진행: P3-01/02의 개발용 브라우저 탐색·탭·창·내부 페이지 및 UI, P3-04의 접근성/성능, P4의 합성 다운로드/네트워크 오류 처리, P5-01/02의 비활성 데이터 이전 계획·패키징 및 배포 준비. 실제 보호 런타임에 의존하는 부분은 분리한다.
+- 기존 WebView2 기본 엔진, CEF startupEnabled=false, 보호 등록/복구 차단, CI/독립 리뷰/병합 정책은 유지한다. VM 후보 빌드는 필요한 경우에만 수행한다. 이 우선순위는 이전 운영 규칙의 작업 순서보다 우선하지만 검증 기준은 변경하지 않는다.
+
 ## 0. 통합 이력 및 현재 차단점 (P0)
 
 **2026-11-27 사용자 결정:** 기존 작업을 즉시 main에 통합하고 실패 및 미검증 항목은 이 로드맵으로 관리한다. 아래 PR 표는 통합 전 스냅샷이다. 통합 커밋은 기존 main, #226, #180, #181의 정확한 head를 부모로 보존하고 #222~#225/#227/#228의 조상 이력도 유지한다. 다운로드 fixture 충돌은 최신 per-view/parallel 구현에 redirect/인증 GET 변경을 재적용하고 최신 표준 사용자 runtime runner를 유지하는 방식으로 해소한다. 코드 통합 자체는 CI 성공, 독립 리뷰, 제품 활성화 또는 배포 승인이 아니다.
@@ -871,3 +879,9 @@ GPU PID 2844의 Procmon 종료는 root 종료보다 약 60ms 앞섰다. 이 기�
 - #379 exact head `5b0b31eb1d4eb388f3de1e131728970a79cb24f2` [Windows/core CI #894](https://github.com/tharu8813/VEIL-Project/actions/runs/46297958559) PASS; [unsigned candidate CI #1](https://github.com/tharu8813/VEIL-Project/actions/runs/46297958618) PASS. Independent review absent; no main merge.
 - Downloaded all three artifacts, matched ZIP hashes to GitHub metadata, matched both manifest hashes to job logs, checked exact commit and complete payload inventory (4 broker and 16 owner files), each file length and SHA-256, and negative build observation flags. No binaries executed. Exact pins, artifact IDs and operator steps: [handoff for 5b0b31e](cef-recovery-vm-handoff-5b0b31e.md).
 - The critical path is blocked on a reviewed same-commit ordinary signed base, disposable offline VirtualBox Windows guest with synthetic BitLocker data and test signing identity, plus independent review. All installed VM-R01–R10 cases remain NOT RUN. No claim, enrollment dispatch, startup activation or fabricated evidence. Do not advance the release gate based on CI artifact consistency alone.
+
+### P3-01/04 개발용 브라우저 탐색 단축키와 중지 버튼 (미완료)
+
+- #380 exact head `edc5013f6d85b726bed92f01d43f12f2a28f9b1b` [Windows/core CI #895](https://github.com/tharu8813/VEIL-Project/actions/runs/46298685098) PASS; VM candidate workflow #2 intentionally skipped; independent review absent. 사용자 결정에 따라 보호 VM 실측 및 의존 활성화는 보류하고 기능 개발로 전환.
+- WPF 개발 호스트의 Ctrl+L/T/W/Tab/Shift+Tab/R, Alt+Left/Right, F5, Esc 및 Stop 버튼을 추가. 종료 중 탭 제외, 기존 native view/ID 보존, 중지 요청은 matching native completion을 기다리며 가짜 완료를 만들지 않음. 합성 탭 순환/idle stop 거부 fixture와 source guards 추가.
+- 실제 WPF interactive runtime, 로딩 도중 Stop 콜백 및 native HWND focus keyboard routing은 NOT RUN. 제품 엔진 및 활성화 정책 불변. 다음: 독립적인 UI/UX 기능 및 native focus, 오류/탭 수명 개선.
