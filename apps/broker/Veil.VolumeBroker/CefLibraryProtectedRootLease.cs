@@ -11,7 +11,7 @@ namespace Veil.VolumeBroker;
 
 // Existing root only. No provisioning, plaintext fallback or installed
 // writer. Store identity must come from independently trusted registration.
-internal sealed class CefLibraryProtectedRootLease : IDisposable
+internal sealed partial class CefLibraryProtectedRootLease : IDisposable
 {
     private const string SystemSid = "S-1-5-18", AdminSid = "S-1-5-32-544";
     private const int FullAccess = 0x1f01ff, MaximumBlobBytes = 16384;
