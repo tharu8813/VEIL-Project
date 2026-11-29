@@ -871,7 +871,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             // Do not recursively enter serial. Each operation reacquires it
             // and verifies the exact captured generation, live owner and
             // administrator before admission and throughout its transaction.
-            bool Authorized() => admission.Current(operation, generation, owner);
+            bool Authorized() => admission.Current(operation, generation, owner) &&
+                CefRecoveryMaintenanceLifetime.InstalledEnabled;
             return operation switch
             {
                 CefRecoveryMaintenanceOperation.ExportReview =>
