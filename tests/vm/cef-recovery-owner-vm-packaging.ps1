@@ -26,7 +26,13 @@ function Get-VeilOwnerVmPayload([string]$Root,[switch]$Restricted,[switch]$Unsig
 }
 function Get-VeilOwnerVmManifest([string]$Root,[string]$Commit,[switch]$Unsigned,[switch]$Restricted,[switch]$Signed) {
     if ($Commit -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Exact commit required.' }
-    $files = @(Get-VeilOwnerVmPayload $Root -Restricted:$Restricted -Unsigned:$Unsigned -Signed:$Signed | Sort-Object { $_.name })
+    $map = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    foreach ($entry in @(Get-VeilOwnerVmPayload $Root -Restricted:$Restricted -Unsigned:$Unsigned -Signed:$Signed)) {
+        $map.Add($entry.name,$entry)
+    }
+    [string[]]$names = @($map.Keys)
+    [Array]::Sort($names,[StringComparer]::Ordinal)
+    $files = @(foreach ($name in $names) { $map[$name] })
     $kind = if ($Unsigned) { 'VEIL-CEF-RECOVERY-OWNER-UNSIGNED-1' } else { 'VEIL-CEF-RECOVERY-OWNER-1' }
     return ,([Text.UTF8Encoding]::new($false).GetBytes(([ordered]@{kind=$kind;commit=$Commit;files=$files} | ConvertTo-Json -Depth 5 -Compress)))
 }
