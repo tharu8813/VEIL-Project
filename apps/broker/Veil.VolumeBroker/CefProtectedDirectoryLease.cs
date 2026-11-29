@@ -419,24 +419,25 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
     }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
-    // Test-only one-shot stage. Create by canonical path under a retained
-    // directory, then write, flush, rename and read back the same handle.
-    // Not an installed writer: relative creation, ancestor custody and
+    // Test-only one-shot stage. Create and rename relative to a retained
+    // directory access handle; write, flush and read back the same file.
+    // Not an installed writer: ancestor custody, real user authority and
     // real protection/durability must still be established separately.
     internal sealed class LibraryStageFixture : IDisposable
     {
         private readonly CefProtectedDirectoryLease directory;
-        private readonly SafeFileHandle source;
+        private readonly SafeFileHandle source, directoryAccess;
         private readonly Func<BackendStatus> readStatus;
         private readonly Func<bool> current;
         private readonly int generation;
         private bool attempted, published, retired, disposed;
 
-        private LibraryStageFixture(CefProtectedDirectoryLease directory, SafeFileHandle source,
+        private LibraryStageFixture(CefProtectedDirectoryLease directory, SafeFileHandle directoryAccess, SafeFileHandle source,
             Func<BackendStatus> readStatus, Func<bool> current, int generation)
         {
             this.directory = directory;
             this.source = source;
+            this.directoryAccess = directoryAccess;
             this.readStatus = readStatus;
             this.current = current;
             this.generation = generation;
@@ -450,6 +451,8 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             if (retired || !current()) throw new UnauthorizedAccessException("Stage authority lost.");
             directory.RequireCurrent(readStatus);
+            RequireDirectory(directoryAccess, directory.path, directory.volume);
+            RequireSameIdentity(directory.handle, directoryAccess);
             RequireRegularFile(source, ExpectedPath, directory.volume);
             if (!current()) throw new UnauthorizedAccessException("Stage authority changed.");
         }
@@ -457,22 +460,21 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         internal static LibraryStageFixture Create(string root, string volume,
             Func<BackendStatus> readStatus, Func<bool> current, int generation, ReadOnlySpan<byte> encoded)
         {
-            if (!Environment.Is64BitProcess || !current() ||
+            if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 || !current() ||
                 encoded.Length is <= 0 or > CefLibraryGenerationEnvelope.MaximumEncodedBytes)
                 throw new UnauthorizedAccessException("Stage creation unavailable.");
             string name = CefLibraryGenerationCatalog.Name(generation, staged: true);
             var directory = Open(root, volume, readStatus);
-            SafeFileHandle? source = null;
+            SafeFileHandle? source = null, directoryAccess = null;
             try
             {
+                directoryAccess = OpenAccess(root, 0xA3); // list/add file/traverse/read attributes
                 directory.RequireCurrent(readStatus);
+                RequireDirectory(directoryAccess, root, volume);
+                RequireSameIdentity(directory.handle, directoryAccess);
                 if (!current()) throw new UnauthorizedAccessException("Stage creation authority lost.");
-                // GENERIC_READ | GENERIC_WRITE | DELETE, CREATE_NEW, no
-                // sharing, OPEN_REPARSE_POINT. Never truncate an old stage.
-                source = CreateFileW(Path.Combine(root, name), 0xC0010000, FileShare.None,
-                    IntPtr.Zero, FileMode.CreateNew, 0x00200000, IntPtr.Zero);
-                if (source.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-                var stage = new LibraryStageFixture(directory, source, readStatus, current, generation);
+                source = CreateRelativeStage(directoryAccess, name);
+                var stage = new LibraryStageFixture(directory, directoryAccess, source, readStatus, current, generation);
                 stage.RequireCurrent();
                 RandomAccess.Write(source, encoded, 0);
                 RandomAccess.FlushToDisk(source);
@@ -481,11 +483,78 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             }
             catch
             {
-                source?.Dispose();
-                directory.Dispose();
+                try { source?.Dispose(); }
+                finally { try { directoryAccess?.Dispose(); } finally { directory.Dispose(); } }
                 throw; // preserve any created stage; never delete or retry
             }
         }
+
+        // Native FILE_CREATE only. The name is derived from the canonical
+        // catalog, never an arbitrary path. No absolute-path fallback.
+        private static SafeFileHandle CreateRelativeStage(SafeFileHandle root, string name)
+        {
+            IntPtr characters = IntPtr.Zero, unicodePointer = IntPtr.Zero;
+            bool retained = false;
+            try
+            {
+                root.DangerousAddRef(ref retained);
+                characters = Marshal.StringToHGlobalUni(name);
+                ushort length = checked((ushort)(name.Length * 2));
+                var unicode = new RelativeUnicodeString
+                {
+                    Length = length, MaximumLength = checked((ushort)(length + 2)), Buffer = characters
+                };
+                unicodePointer = Marshal.AllocHGlobal(Marshal.SizeOf<RelativeUnicodeString>());
+                Marshal.StructureToPtr(unicode, unicodePointer, false);
+                var attributes = new RelativeObjectAttributes
+                {
+                    Length = Marshal.SizeOf<RelativeObjectAttributes>(),
+                    RootDirectory = root.DangerousGetHandle(),
+                    ObjectName = unicodePointer,
+                    Attributes = 0x1040 // OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE
+                };
+                // GENERIC_READ/WRITE | DELETE | SYNCHRONIZE; FILE_CREATE,
+                // FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT |
+                // FILE_OPEN_REPARSE_POINT. No sharing, no delete-on-close.
+                int status = NtCreateFile(out var file, 0xC0110000, ref attributes,
+                    out var io, IntPtr.Zero, 0x80, 0, 2, 0x00200060, IntPtr.Zero, 0);
+                if (status != 0 || file.IsInvalid || io.Information.ToUInt64() != 2)
+                {
+                    file.Dispose();
+                    if (status != 0)
+                        throw new Win32Exception(unchecked((int)RtlNtStatusToDosError(status)), "Relative stage creation refused.");
+                    throw new UnauthorizedAccessException("Relative stage was not newly created.");
+                }
+                return file;
+            }
+            finally
+            {
+                if (unicodePointer != IntPtr.Zero) Marshal.FreeHGlobal(unicodePointer);
+                if (characters != IntPtr.Zero) Marshal.FreeHGlobal(characters);
+                if (retained) root.DangerousRelease();
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RelativeUnicodeString
+        {
+            public ushort Length, MaximumLength;
+            public IntPtr Buffer;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RelativeObjectAttributes
+        {
+            public int Length;
+            public IntPtr RootDirectory, ObjectName;
+            public uint Attributes;
+            public IntPtr SecurityDescriptor, SecurityQualityOfService;
+        }
+
+        [DllImport("ntdll.dll", ExactSpelling = true)]
+        private static extern int NtCreateFile(out SafeFileHandle file, uint access,
+            ref RelativeObjectAttributes attributes, out IoStatusBlock status, IntPtr allocationSize,
+            uint fileAttributes, uint share, uint disposition, uint options, IntPtr eaBuffer, uint eaLength);
 
         internal void Publish()
         {
@@ -498,7 +567,16 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
                 byte[] buffer = new byte[24 + name.Length]; // ReplaceIfExists=false
                 System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(16, 4), name.Length);
                 name.CopyTo(buffer, 20);
-                int status = NtSetInformationFile(source, out _, buffer, (uint)buffer.Length, 10);
+                int status;
+                bool retained = false;
+                try
+                {
+                    directoryAccess.DangerousAddRef(ref retained);
+                    System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(buffer.AsSpan(8, 8),
+                        directoryAccess.DangerousGetHandle().ToInt64());
+                    status = NtSetInformationFile(source, out _, buffer, (uint)buffer.Length, 10);
+                }
+                finally { if (retained) directoryAccess.DangerousRelease(); }
                 if (status != 0)
                     throw new Win32Exception(unchecked((int)RtlNtStatusToDosError(status)), "Stage publication refused.");
                 published = true;
@@ -546,7 +624,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             if (disposed) return;
             disposed = retired = true;
             try { source.Dispose(); }
-            finally { directory.Dispose(); }
+            finally { try { directoryAccess.Dispose(); } finally { directory.Dispose(); } }
         }
     }
 
