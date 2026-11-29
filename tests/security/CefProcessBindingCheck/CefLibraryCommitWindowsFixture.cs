@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Security.AccessControl;
+using Microsoft.Win32.SafeHandles;
+using Veil.Desktop;
 using Microsoft.Win32;
 using Veil.VolumeBroker;
 
@@ -14,10 +17,12 @@ internal static class CefLibraryCommitWindowsFixture
     }
 
     private sealed class Storage(string directory, Guid fixture, string sid, Guid store,
-        byte[] blob, CefLibraryKeyLease key, string fault, string volume, BackendStatus syntheticStatus) : ICefLibraryCommitStorage, IDisposable
+        byte[] blob, CefLibraryKeyLease key, string fault, string volume, BackendStatus syntheticStatus,
+        CefProtectedProfileLease.LibraryAppendAccessFixture? profileAccess = null) : ICefLibraryCommitStorage, IDisposable
     {
         internal bool Current = true;
         internal int AnchorCalls;
+        internal bool CurrentForCommit() => Current && (profileAccess?.RequireCurrent() ?? true);
         private CefProtectedDirectoryLease.LibraryStageFixture? stage;
         private int stageGeneration;
         private CefProtectedDirectoryLease.LibraryRecoverySnapshot? prefix;
@@ -30,6 +35,8 @@ internal static class CefLibraryCommitWindowsFixture
         internal void RetainPrefix(CefLibraryAnchorState expected)
         {
             if (prefix is not null || stage is not null) throw new InvalidOperationException("Prefix already retained.");
+            if (profileAccess is not null && !string.Equals(directory, profileAccess.Root, StringComparison.Ordinal))
+                throw new UnauthorizedAccessException("Append fixture root mismatch.");
             baseGeneration = expected.Generation;
             prefix = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(directory, volume,
                 () => syntheticStatus, () => Current, expected);
@@ -83,8 +90,10 @@ internal static class CefLibraryCommitWindowsFixture
             if (stage is not null || generation != baseGeneration + 1 || phase != 0) throw new InvalidOperationException("Stage already retained or unexpected.");
             _ = ObservePrefix();
             VerifyPrefixSharing();
-            stage = CefProtectedDirectoryLease.LibraryStageFixture.Create(directory, volume,
-                () => syntheticStatus, () => Current, generation, encoded);
+            stage = profileAccess is null
+                ? CefProtectedDirectoryLease.LibraryStageFixture.Create(directory, volume,
+                    () => syntheticStatus, () => Current, generation, encoded)
+                : profileAccess.CreateStage(generation, encoded, () => Current);
             stageGeneration = generation;
             phase = 1;
             _ = ObservePrefix();
@@ -119,7 +128,7 @@ internal static class CefLibraryCommitWindowsFixture
             Reject(() => File.Delete(Name(stageGeneration)), "Retained publication permitted delete before anchor write.");
             if (fault == "anchor-refuse") return false;
             return CefLibraryAnchorRegistryReader.AdvanceFixture(fixture, sid, expected, blob,
-                key, published, () => { _ = ObservePrefix(); return Current; }, interruptAfterWrite: fault == "anchor-write") ==
+                key, published, () => { _ = ObservePrefix(); return Current && (profileAccess?.RequireCurrent() ?? true); }, interruptAfterWrite: fault == "anchor-write") ==
                 CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved;
         }
     }
@@ -130,6 +139,96 @@ internal static class CefLibraryCommitWindowsFixture
         try { action(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception) { rejected = true; }
         Check(rejected, message);
+    }
+
+    private static void RunProfile(string volume, BackendStatus status, SafeAccessTokenHandle userAccess,
+        RegistryKey software, string descriptor, string sid)
+    {
+        var fixture = Guid.NewGuid();
+        var store = Guid.NewGuid();
+        string containerName = "VEIL.CefLibraryAnchor.AclFixture." + fixture.ToString("N");
+        string root = Directory.CreateTempSubdirectory("veil-cef-profile-append-").FullName;
+        var layout = new CefProfileLayout(root);
+        string windows = Path.Combine(Path.GetPathRoot(root)!, "veil-synthetic-system-" + Guid.NewGuid().ToString("N"));
+        byte[] rootKey = RandomNumberGenerator.GetBytes(32);
+        byte[] blob = "synthetic-profile-append-root"u8.ToArray();
+        try
+        {
+            foreach (string path in layout.Directories) Directory.CreateDirectory(path);
+            Directory.CreateDirectory(layout.LibraryGenerationRoot);
+            File.WriteAllText(Path.Combine(root, "profile.lock"), "synthetic");
+            using var container = CefLibraryAnchorAclFixture.CreateNew(software, containerName, descriptor);
+            try
+            {
+                Check(CefLibraryAnchorRegistryReader.EnrollFixture(fixture, sid, store, blob,
+                    SHA256.HashData(blob), () => true) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+                    "Profile append enrollment failed.");
+                var genesis = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
+                var directory = new DirectoryInfo(layout.LibraryGenerationRoot);
+                var acl = directory.GetAccessControl(AccessControlSections.Access);
+                var deny = new FileSystemAccessRule(new SecurityIdentifier(sid), FileSystemRights.CreateFiles, AccessControlType.Deny);
+                acl.AddAccessRule(deny);
+                using (var denied = CefProtectedProfileLease.OpenExclusive(root, volume, windows, () => status, () => true))
+                {
+                    try
+                    {
+                        directory.SetAccessControl(acl);
+                        Reject(() => denied.AuthorizeLibraryAppendFixture(userAccess, genesis), "Profile append accepted denied create access.");
+                    }
+                    finally
+                    {
+                        var liveAcl = directory.GetAccessControl(AccessControlSections.Access);
+                        liveAcl.RemoveAccessRuleSpecific(deny);
+                        directory.SetAccessControl(liveAcl);
+                    }
+                    Reject(() => denied.AuthorizeLibraryAppendFixture(userAccess, genesis), "Denied profile append lifetime revived.");
+                }
+                Check(!Directory.EnumerateFileSystemEntries(layout.LibraryGenerationRoot).Any() &&
+                    CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob).Matches(genesis),
+                    "Denied profile append changed storage or anchor.");
+                using (var profile = CefProtectedProfileLease.OpenExclusive(root, volume, windows, () => status, () => true))
+                using (var access = profile.AuthorizeLibraryAppendFixture(userAccess, genesis))
+                using (var key = CefLibraryKeyLease.Open(store, rootKey, () => true))
+                using (var storage = new Storage(access.Root, fixture, sid, store, blob, key, "", volume, status, access))
+                {
+                    storage.RetainPrefix(genesis);
+                    Check(new CefLibraryCommitTransaction().Commit(key, genesis, blob, "profile append"u8,
+                        storage, storage.CurrentForCommit) == CefLibraryCommitResult.Committed,
+                        "User-authorized profile append failed.");
+                }
+                var observed = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
+                using (var profile = CefProtectedProfileLease.OpenExclusive(root, volume, windows, () => status, () => true))
+                using (var inspection = profile.InspectLibraryRecovery(observed))
+                using (var key = CefLibraryKeyLease.Open(store, rootKey, () => true))
+                {
+                    inspection.RequireUserAccess(userAccess);
+                    Check(observed.Generation == 1 && !inspection.Inspect(key, blob).RecoveryRequired,
+                        "Profile append did not authenticate on independent reopen.");
+                }
+            }
+            finally
+            {
+                using var leaf = container.OpenSubKey(store.ToString("N"));
+                if (leaf is not null)
+                {
+                    leaf.Dispose();
+                    CefLibraryAnchorAclFixture.DeleteKnownLeaf(container, store.ToString("N"));
+                }
+                container.Dispose();
+                CefLibraryAnchorAclFixture.DeleteKnownLeaf(software, containerName);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(rootKey);
+            File.Delete(Path.Combine(layout.LibraryGenerationRoot, CefLibraryGenerationCatalog.Name(1, true)));
+            File.Delete(Path.Combine(layout.LibraryGenerationRoot, CefLibraryGenerationCatalog.Name(1)));
+            Directory.Delete(layout.LibraryGenerationRoot);
+            foreach (string path in layout.Directories.Reverse()) Directory.Delete(path);
+            File.Delete(Path.Combine(root, "profile.lock"));
+            Directory.Delete(root, recursive: false);
+        }
+        Console.WriteLine("PASS: profile-bound user-authorized append and denied creation");
     }
 
     internal static void Run(string volume, BackendStatus syntheticStatus)
@@ -279,5 +378,6 @@ internal static class CefLibraryCommitWindowsFixture
             }
         }
         Console.WriteLine("PASS: disposable Windows file and registry commit interruption/reopen matrix");
+        RunProfile(volume, syntheticStatus, identity.AccessToken, software, descriptor, sid);
     }
 }
