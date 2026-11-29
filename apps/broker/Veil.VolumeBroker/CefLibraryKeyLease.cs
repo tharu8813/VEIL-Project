@@ -162,6 +162,65 @@ internal sealed class CefLibraryKeyLease : IDisposable
         }
     }
 
+    // Read-only observation across independently trusted root/anchor and a
+    // retained generation namespace. The caller owns storage identity,
+    // snapshot stability and broker-gate serialization. No replay, repair,
+    // payload return or publication authority is granted by this result.
+    // readOwnedEnvelope transfers ownership of each fresh byte buffer.
+    internal CefLibraryRecoveryObservation InspectRecovery(CefLibraryAnchorState anchor,
+        ReadOnlySpan<byte> protectedRoot, IEnumerable<string> names,
+        Func<int, byte[]?> readOwnedEnvelope)
+    {
+        ArgumentNullException.ThrowIfNull(anchor);
+        ArgumentNullException.ThrowIfNull(readOwnedEnvelope);
+        lock (sync)
+        {
+            Begin();
+            try
+            {
+                RequireCurrent();
+                anchor.RequireRoot(storeId, protectedRoot);
+                var catalog = CefLibraryGenerationCatalog.Inspect(names, anchor.Generation,
+                    allowEmpty: anchor.Generation == 0);
+                RequireCurrent();
+                var trusted = anchor.CopyAnchor();
+                byte[] previous = new byte[CefLibraryGenerationChain.TagSize];
+                long total = 0;
+                for (int generation = 1; generation <= catalog.Committed; generation++)
+                {
+                    RequireCurrent();
+                    byte[]? encoded = null;
+                    CefLibraryGenerationRecord? record = null;
+                    try
+                    {
+                        encoded = readOwnedEnvelope(generation);
+                        RequireCurrent();
+                        if (encoded is null)
+                            throw new InvalidDataException("Missing library recovery generation.");
+                        record = CefLibraryGenerationEnvelope.Decode(storeId, key, generation, previous, encoded);
+                        total += record.Payload.Length;
+                        if (total > CefLibraryGenerationChain.MaximumChainBytes)
+                            throw new InvalidDataException("Library recovery exceeds authentication bound.");
+                        if (generation == trusted.Generation &&
+                            !CryptographicOperations.FixedTimeEquals(trusted.Tag, record.Tag))
+                            throw new InvalidDataException("Library recovery anchor mismatch.");
+                        previous = record.Tag;
+                    }
+                    finally
+                    {
+                        if (record is not null) CryptographicOperations.ZeroMemory(record.Payload);
+                        if (encoded is not null) CryptographicOperations.ZeroMemory(encoded);
+                    }
+                }
+                // Pending files may be partial; do not read or interpret them.
+                anchor.RequireRoot(storeId, protectedRoot);
+                RequireCurrent();
+                return new(catalog.Committed, trusted.Generation, catalog.Pending);
+            }
+            finally { busy = false; }
+        }
+    }
+
     // Latch first, then wait for any in-flight crypto to leave the monitor
     // before clearing the owned key. A result already returned cannot be
     // recalled; callers own and must clear their result buffers.
@@ -172,4 +231,11 @@ internal sealed class CefLibraryKeyLease : IDisposable
     }
 
     public void Dispose() => Revoke();
+}
+
+// Counts only; a consistent observation is not durability or launch proof.
+internal sealed record CefLibraryRecoveryObservation(int AuthenticatedThrough, int AnchoredThrough,
+    int? PendingGeneration)
+{
+    internal bool RecoveryRequired => PendingGeneration is not null || AuthenticatedThrough != AnchoredThrough;
 }
