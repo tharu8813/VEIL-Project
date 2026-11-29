@@ -376,6 +376,15 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             catch { retired = true; throw; }
         }
 
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+        internal void RequireUserAppendAccessFixture()
+        {
+            RequireUserReadAccess();
+            try { directory.RequireLibraryDirectoryAccess(); }
+            catch { retired = true; throw; }
+        }
+#endif
+
         internal void RequireSnapshotCurrent()
         {
             try { RequireAllCurrent(); }
@@ -458,10 +467,11 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         private readonly Func<BackendStatus> readStatus;
         private readonly Func<bool> current;
         private readonly int generation;
+        private readonly SafeAccessTokenHandle? userAccess;
         private bool attempted, published, retired, disposed;
 
         private LibraryStageFixture(CefProtectedDirectoryLease directory, SafeFileHandle directoryAccess, SafeFileHandle source,
-            Func<BackendStatus> readStatus, Func<bool> current, int generation)
+            Func<BackendStatus> readStatus, Func<bool> current, int generation, SafeAccessTokenHandle? userAccess)
         {
             this.directory = directory;
             this.source = source;
@@ -469,6 +479,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             this.readStatus = readStatus;
             this.current = current;
             this.generation = generation;
+            this.userAccess = userAccess;
         }
 
         private string ExpectedPath => Path.Combine(directory.path,
@@ -486,7 +497,8 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         }
 
         internal static LibraryStageFixture Create(string root, string volume,
-            Func<BackendStatus> readStatus, Func<bool> current, int generation, ReadOnlySpan<byte> encoded)
+            Func<BackendStatus> readStatus, Func<bool> current, int generation, ReadOnlySpan<byte> encoded,
+            SafeAccessTokenHandle? userAccess = null)
         {
             if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 || !current() ||
                 encoded.Length is <= 0 or > CefLibraryGenerationEnvelope.MaximumEncodedBytes)
@@ -496,13 +508,13 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             SafeFileHandle? source = null, directoryAccess = null;
             try
             {
-                directoryAccess = OpenAccess(root, 0xA3); // list/add file/traverse/read attributes
+                directoryAccess = UnderUser(userAccess, () => OpenAccess(root, 0xA3)); // list/add file/traverse/read attributes
                 directory.RequireCurrent(readStatus);
                 RequireDirectory(directoryAccess, root, volume);
                 RequireSameIdentity(directory.handle, directoryAccess);
                 if (!current()) throw new UnauthorizedAccessException("Stage creation authority lost.");
-                source = CreateRelativeStage(directoryAccess, name);
-                var stage = new LibraryStageFixture(directory, directoryAccess, source, readStatus, current, generation);
+                source = UnderUser(userAccess, () => CreateRelativeStage(directoryAccess, name));
+                var stage = new LibraryStageFixture(directory, directoryAccess, source, readStatus, current, generation, userAccess);
                 stage.RequireCurrent();
                 RandomAccess.Write(source, encoded, 0);
                 RandomAccess.FlushToDisk(source);
@@ -515,6 +527,13 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
                 finally { try { directoryAccess?.Dispose(); } finally { directory.Dispose(); } }
                 throw; // preserve any created stage; never delete or retry
             }
+        }
+
+        private static T UnderUser<T>(SafeAccessTokenHandle? access, Func<T> operation)
+        {
+            if (access is null) return operation(); // existing standalone fixture only
+            if (access.IsClosed || access.IsInvalid) throw new UnauthorizedAccessException("Stage user token unavailable.");
+            return System.Security.Principal.WindowsIdentity.RunImpersonated(access, operation);
         }
 
         // Native FILE_CREATE only. The name is derived from the canonical
@@ -602,7 +621,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
                     directoryAccess.DangerousAddRef(ref retained);
                     System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(buffer.AsSpan(8, 8),
                         directoryAccess.DangerousGetHandle().ToInt64());
-                    status = NtSetInformationFile(source, out _, buffer, (uint)buffer.Length, 10);
+                    status = UnderUser(userAccess, () => NtSetInformationFile(source, out _, buffer, (uint)buffer.Length, 10));
                 }
                 finally { if (retained) directoryAccess.DangerousRelease(); }
                 if (status != 0)
