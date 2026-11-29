@@ -2444,6 +2444,16 @@ test('recovery maintenance admits one independently elevated administrator conne
     assert.match(admission, /identity.SessionId != owner.SessionId[\s\S]*?identity.UserSid, owner.UserSid[\s\S]*?IntegrityRid != 0x3000[\s\S]*?!administrator.EnabledAdministrator/);
     assert.match(admission, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?ReferenceEquals\(generation, expectedGeneration\)[\s\S]*?RequireSame\(administrator, observe\(\), owner\)[\s\S]*?Retire\(\)/);
     assert.match(connection, /CefRecoveryMaintenanceRequest.Parse\(frame\)[\s\S]*?Native.Identify\(pipe\)[\s\S]*?ObserveRecoveryAdministrator\(pipe, process, identity\)[\s\S]*?Interlocked.Exchange\(ref used, 1\)/);
+    const containmentProject = await readFile('tests/security/CefContainmentCheck/CefContainmentCheck.csproj', 'utf8');
+    const bindingProject = await readFile('tests/security/CefProcessBindingCheck/CefProcessBindingCheck.csproj', 'utf8');
+    const brokerProject = await readFile('apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj', 'utf8');
+    assert.match(token, /#if VEIL_CEF_BROKER \|\| VEIL_CEF_PROFILE_ACCESS_TEST\s*\/\/ Observe the live primary token[\s\S]*?internal static CefRecoveryAdministratorObservation ObserveRecoveryAdministrator\([\s\S]*?\n#endif\s*\/\/ Inspect raw TokenGroups/);
+    assert.match(containmentProject, /VEIL_CEF_CONTAINMENT_TEST/);
+    assert.doesNotMatch(containmentProject, /VEIL_CEF_BROKER|VEIL_CEF_PROFILE_ACCESS_TEST|CefRecoveryMaintenanceAdmission\.cs|CefRecoveryMaintenanceConnection\.cs/);
+    assert.match(bindingProject, /VEIL_CEF_PROFILE_ACCESS_TEST/);
+    assert.match(bindingProject, /CefRecoveryMaintenanceAdmission\.cs/);
+    assert.match(bindingProject, /CefRecoveryMaintenanceConnection\.cs/);
+    assert.match(brokerProject, /VEIL_CEF_BROKER/);
     assert.match(token, /ObserveRecoveryAdministrator\([\s\S]*?MatchesPipeClient\(pipe, process, expected\)[\s\S]*?ReadTokenSnapshot\(primary, expected, false\)[\s\S]*?IsInRole\(WindowsBuiltInRole.Administrator\)[\s\S]*?pipe.RunAsClient[\s\S]*?ReadTokenSnapshot\(caller.AccessToken, expected, false, impersonation: true\)[\s\S]*?actual.AuthenticationId != before.AuthenticationId[\s\S]*?before != after[\s\S]*?MatchesPipeClient\(pipe, process, expected\)/);
     const start = broker.indexOf('DispatchRecoveryMaintenanceAsync(CefRecoveryMaintenanceConnection');
     const end = broker.indexOf('private static string? LockCode', start);
