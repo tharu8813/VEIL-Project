@@ -112,3 +112,49 @@ internal sealed class CefLibraryEnrollmentTransaction
         }
     }
 }
+
+
+// One coordinator per authenticated owner. Every call (including Revoke)
+// is under the broker's existing serial gate; a synchronous observation
+// may reenter Revoke. The external freshness proof is never synthesized.
+internal sealed class CefLibraryEnrollmentCoordinator(Func<bool> ownerCurrent)
+{
+    private bool retired, attempted, recoveryRequired;
+
+    internal void Revoke() => retired = true;
+
+    internal CefLibraryEnrollmentResult EnrollUnderGate(Func<bool> independentlyFresh,
+        Func<Func<bool>, CefLibraryEnrollmentResult> enroll, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(independentlyFresh);
+        ArgumentNullException.ThrowIfNull(enroll);
+        if (recoveryRequired) return CefLibraryEnrollmentResult.RecoveryRequired;
+        if (retired || attempted || cancellation.IsCancellationRequested)
+            return CefLibraryEnrollmentResult.Refused;
+
+        bool Current()
+        {
+            if (retired || cancellation.IsCancellationRequested) return false;
+            if (!ownerCurrent() || retired) { Revoke(); return false; }
+            return !cancellation.IsCancellationRequested && independentlyFresh() &&
+                !retired && !cancellation.IsCancellationRequested && ownerCurrent() && !retired;
+        }
+
+        // Consume the attempt even if the fresh-authority check refuses.
+        // Reopening a session is not permission to forget durable evidence.
+        attempted = true;
+        try
+        {
+            if (!Current()) return CefLibraryEnrollmentResult.Refused;
+            var result = enroll(Current);
+            if (result == CefLibraryEnrollmentResult.RecoveryRequired) recoveryRequired = true;
+            return result; // never downgrade an exact enrollment receipt
+        }
+        catch
+        {
+            recoveryRequired = true;
+            throw;
+        }
+        finally { Revoke(); }
+    }
+}
