@@ -12,7 +12,7 @@ namespace Veil.VolumeBroker;
 // Only a successful existing AuthenticatedOwner check can call this sink.
 internal static class CefRecoveryVmOwnerEvidence
 {
-    internal static void Observe(ClientIdentity owner)
+    internal static void Observe(ClientIdentity owner, Func<uint> observeDiskNumber)
     {
         const string root = @"C:\VEIL-Batch\recovery-vm-owner-trial";
         string intentPath = Path.Combine(root, "01-intent.json");
@@ -39,13 +39,14 @@ internal static class CefRecoveryVmOwnerEvidence
             using var service = Process.GetCurrentProcess();
             byte[] receipt = JsonSerializer.SerializeToUtf8Bytes(new
             {
-                kind = "VEIL-CEF-VM-OWNER-OBSERVATION-1",
+                kind = "VEIL-CEF-VM-OWNER-OBSERVATION-2",
                 intentSha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
                 brokerPid = service.Id,
                 brokerCreatedFileTime = service.StartTime.ToUniversalTime().ToFileTimeUtc(),
                 ownerPid = owner.ProcessId,
                 ownerCreatedFileTime = owner.CreatedFileTime,
                 ownerSessionId = owner.SessionId,
+                diskNumber = observeDiskNumber(),
                 result = "authenticated-owner-observed",
                 startupEnabled = false,
                 recoveryTest = "NOT RUN"
