@@ -1777,7 +1777,7 @@ test('library recovery observation authenticates under typed custody without rep
     assert.match(inspection, /Begin\(\);[\s\S]*?RequireCurrent\(\);[\s\S]*?anchor.RequireRoot\(storeId, protectedRoot\);[\s\S]*?CefLibraryGenerationCatalog.Inspect\(names, anchor.Generation,/);
     assert.match(inspection, /encoded = readOwnedEnvelope\(generation\);\s*RequireCurrent\(\);[\s\S]*?CefLibraryGenerationEnvelope.Decode\(storeId, key, generation, previous, encoded\)/);
     assert.match(inspection, /MaximumChainBytes[\s\S]*?FixedTimeEquals\(trusted.Tag, record.Tag\)[\s\S]*?ZeroMemory\(record.Payload\)[\s\S]*?ZeroMemory\(encoded\)/);
-    assert.match(inspection, /anchor.RequireRoot\(storeId, protectedRoot\);\s*RequireCurrent\(\);\s*return new\(catalog.Committed, trusted.Generation, catalog.Pending\)/);
+    assert.match(inspection, /anchor.RequireRoot\(storeId, protectedRoot\);\s*RequireCurrent\(\);\s*return new\(catalog.Committed, trusted.Generation, catalog.Pending, total\)/);
     assert.doesNotMatch(inspection, /\b(?:SetValue|WriteAllBytes|AdvanceExisting|EnrollNew|ProposeAnchor)\b/);
     assert.match(fixture, /pending stage must require recovery without reading partial bytes[\s\S]*?unanchored authenticated suffix must not become committed[\s\S]*?recovery authority loss failed to retire key or clear buffer/);
     assert.doesNotMatch(broker, /InspectRecovery\(/);
