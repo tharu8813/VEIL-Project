@@ -10,6 +10,68 @@ namespace Veil.Cef;
 // Explicit opt-in development shell. The product BrowserWindow is unchanged.
 internal sealed class TabbedDevelopmentHost
 {
+    // One application, engine and external message pump per process. Each
+    // window retains its own tab/HWND tree and normal asynchronous close path.
+    private sealed class DevelopmentSession
+    {
+        private const int WindowLimit = 4;
+        private readonly Application app = new() { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        private readonly DispatcherTimer pump = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
+        private readonly List<TabbedDevelopmentHost> hosts = new();
+        internal readonly CefDevelopmentEngine Engine = new();
+        internal bool IsFixture { get; }
+        internal bool CanAddView => hosts.Sum(host => host.tabs.Count + host.retired.Count) < CefNative.VeilCefViewLimit() &&
+            CefNative.VeilCefLiveViewCount() < CefNative.VeilCefViewLimit();
+        internal bool CanOpenWindow => hosts.Count < WindowLimit && CanAddView;
+        private readonly TabbedDevelopmentHost root;
+
+        internal DevelopmentSession(string? fixture)
+        {
+            IsFixture = fixture is not null;
+            Engine.InitializeAsync(CefDevelopmentEngine.FixtureProfile, NetworkSettings.Standard).GetAwaiter().GetResult();
+            root = new TabbedDevelopmentHost(this, fixture);
+            hosts.Add(root);
+            pump.Tick += (_, _) => Tick();
+        }
+
+        internal int Run()
+        {
+            pump.Start();
+            app.Run(root.window);
+            return root.result;
+        }
+
+        internal TabbedDevelopmentHost? OpenWindow(TabbedDevelopmentHost source)
+        {
+            if (!hosts.Contains(source) || source.shuttingDown || !CanOpenWindow) return null;
+            var next = new TabbedDevelopmentHost(this, null);
+            hosts.Add(next); // Reserve before Show/Loaded can create a native view.
+            next.window.Show();
+            return next;
+        }
+
+        internal bool Contains(TabbedDevelopmentHost host) => hosts.Contains(host);
+
+        internal void CloseFixtureChildren(TabbedDevelopmentHost source)
+        {
+            if (!IsFixture || !ReferenceEquals(source, root)) return;
+            foreach (var host in hosts.ToArray())
+                if (!ReferenceEquals(host, source)) host.BeginShutdown();
+        }
+
+        private void Tick()
+        {
+            CefNative.VeilCefPump();
+            foreach (var host in hosts.ToArray())
+                if (!host.windowClosed) host.Tick();
+            hosts.RemoveAll(host => host.windowClosed);
+            if (hosts.Count != 0 || CefNative.VeilCefLiveViewCount() != 0) return;
+            root.Log("Tabbed host registry drained");
+            pump.Stop();
+            app.Shutdown();
+        }
+    }
+
     private sealed class Tab(CefDevelopmentView view, Button header)
     {
         internal readonly CefDevelopmentView View = view;
@@ -34,7 +96,7 @@ internal sealed class TabbedDevelopmentHost
     private readonly Button findClose = new() { Content = "Close find" };
     private readonly TextBlock findResult = new() { Margin = new Thickness(8, 0, 8, 0) };
 
-    private readonly Application app = new() { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+    private readonly DevelopmentSession session;
     private readonly Window window = new() { Width = 1000, Height = 700, Title = "VEIL CEF development tabs" };
     private readonly DockPanel layout = new();
     private readonly StackPanel strip = new() { Orientation = Orientation.Horizontal };
@@ -74,6 +136,7 @@ internal sealed class TabbedDevelopmentHost
     private readonly TextBox address = new() { VerticalContentAlignment = VerticalAlignment.Center };
     private readonly TextBlock status = new() { Margin = new Thickness(6) };
     private readonly TextBlock popupNotice = new() { Margin = new Thickness(6), TextWrapping = TextWrapping.Wrap };
+    private readonly Button newWindow = new() { Content = "New window" };
     private readonly Button add = new() { Content = "+" };
     private readonly Button close = new() { Content = "Close tab" };
     private readonly Button back = new() { Content = "Back" };
@@ -87,8 +150,7 @@ internal sealed class TabbedDevelopmentHost
     private readonly TextBlock zoomLabel = new() { MinWidth = 48, VerticalAlignment = VerticalAlignment.Center };
     private readonly List<Tab> tabs = new();
     private readonly List<ulong> retired = new();
-    private readonly CefDevelopmentEngine engine = new();
-    private readonly DispatcherTimer pump = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
+    private CefDevelopmentEngine engine => session.Engine;
     private readonly string? fixture;
     private readonly CefLibraryLifetime libraryLifetime;
     private readonly bool freshProfileProbe;
@@ -97,6 +159,8 @@ internal sealed class TabbedDevelopmentHost
     private object shortcutEpoch = new();
     private bool nativeShortcutQueued;
     private Tab? first, second;
+    private TabbedDevelopmentHost? fixtureChild;
+    private ulong fixtureChildId;
     private ulong firstId, secondId;
     private Task<IReadOnlyList<string>>? emptyDomains, firstDomains, secondDomains;
     private Task<int?>? cookieDeletion;
@@ -119,12 +183,12 @@ internal sealed class TabbedDevelopmentHost
     private int phase, result;
     private bool shuttingDown, windowClosed, allowWindowClose;
 
-    private TabbedDevelopmentHost(string? fixture)
+    private TabbedDevelopmentHost(DevelopmentSession session, string? fixture)
     {
+        this.session = session;
         this.fixture = fixture;
         freshProfileProbe = fixture is not null && Environment.GetEnvironmentVariable("VEIL_CEF_WPF_TABS_FRESH_PROBE") == "1";
         result = fixture is null ? 0 : 40;
-        engine.InitializeAsync(CefDevelopmentEngine.FixtureProfile, NetworkSettings.Standard).GetAwaiter().GetResult();
         libraryLifetime = new CefLibraryLifetime(() => this.fixture is not null && !shuttingDown && engine.IsReady);
 
         DockPanel.SetDock(strip, Dock.Top);
@@ -145,6 +209,9 @@ internal sealed class TabbedDevelopmentHost
             DockPanel.SetDock(element, Dock.Right);
             toolbar.Children.Add(element);
         }
+        DockPanel.SetDock(newWindow, Dock.Right);
+        toolbar.Children.Add(newWindow);
+        newWindow.Visibility = session.IsFixture ? Visibility.Collapsed : Visibility.Visible;
         DockPanel.SetDock(findOpen, Dock.Right);
         toolbar.Children.Add(findOpen);
         findOpen.Visibility = fixture is null ? Visibility.Collapsed : Visibility.Visible;
@@ -182,6 +249,10 @@ internal sealed class TabbedDevelopmentHost
         layout.Children.Add(pages);
         window.Content = layout;
 
+        newWindow.Click += (_, _) =>
+        {
+            if (session.OpenWindow(this) is null) status.Text = "Development window or view limit reached.";
+        };
         add.Click += (_, _) => AddTab();
         close.Click += (_, _) => { if (active is { } tab) RequestClose(tab); };
         back.Click += (_, _) => WithActive(view => view.GoBack());
@@ -258,7 +329,12 @@ internal sealed class TabbedDevelopmentHost
             if (e.Key == Key.Enter) { NavigateAddress(); e.Handled = true; }
         };
         window.Deactivated += (_, _) => shortcutEpoch = new();
-        window.Loaded += (_, _) => first = AddTab();
+        window.Loaded += (_, _) =>
+        {
+            if (first is not null || shuttingDown) return;
+            first = AddTab();
+            if (first is null) BeginShutdown();
+        };
         window.Closing += (_, e) =>
         {
             if (allowWindowClose) return;
@@ -266,21 +342,14 @@ internal sealed class TabbedDevelopmentHost
             BeginShutdown();
         };
         window.Closed += (_, _) => windowClosed = true;
-        if (fixture is not null)
+        if (session.IsFixture)
         {
             window.Left = window.Top = -32000;
             window.ShowActivated = window.ShowInTaskbar = false;
         }
-        pump.Tick += (_, _) => Tick();
     }
 
-    internal static int Run(string? fixture)
-    {
-        var host = new TabbedDevelopmentHost(fixture);
-        host.pump.Start();
-        host.app.Run(host.window);
-        return host.result;
-    }
+    internal static int Run(string? fixture) => new DevelopmentSession(fixture).Run();
 
     private void Log(string message)
     {
@@ -290,7 +359,7 @@ internal sealed class TabbedDevelopmentHost
 
     private Tab? AddTab()
     {
-        if (shuttingDown) return null;
+        if (shuttingDown || !session.CanAddView) return null;
         CefDevelopmentView view;
         try { view = (CefDevelopmentView)engine.CreateView(); }
         catch (InvalidOperationException) { status.Text = "Development view limit reached; wait for closing views."; return null; }
@@ -937,6 +1006,7 @@ internal sealed class TabbedDevelopmentHost
         SetBrowserFullscreen(false);
         ShowFindBar(false);
         foreach (var tab in tabs.ToArray()) RequestClose(tab);
+        session.CloseFixtureChildren(this);
     }
 
     private void RefreshToolbar()
@@ -963,7 +1033,8 @@ internal sealed class TabbedDevelopmentHost
         fullscreenToggle.IsEnabled = !shuttingDown;
         RefreshBookmarkControls();
         RefreshHistoryControls();
-        add.IsEnabled = !shuttingDown && tabs.Count + retired.Count < CefNative.VeilCefViewLimit();
+        add.IsEnabled = !shuttingDown && session.CanAddView;
+        newWindow.IsEnabled = !shuttingDown && session.CanOpenWindow;
         // Read the selected live view only. A denial is informational, not
         // a deferred popup request or a permission to replay the target URL.
         uint blocked = live && !shuttingDown ? CefNative.VeilCefPopupsBlocked(active!.View.NativeHandle) : 0;
@@ -973,7 +1044,6 @@ internal sealed class TabbedDevelopmentHost
 
     private void Tick()
     {
-        CefNative.VeilCefPump();
         foreach (var tab in tabs.ToArray())
         {
             if (tab.Closing && CefNative.VeilCefReadyToClose(tab.ClosingId) != 0)
@@ -1001,13 +1071,10 @@ internal sealed class TabbedDevelopmentHost
                 tab.Header.Content = title;
         }
         retired.RemoveAll(id => CefNative.VeilCefClosed(id) != 0);
-        if (shuttingDown && tabs.Count == 0 && retired.Count == 0 && CefNative.VeilCefLiveViewCount() == 0)
+        if (shuttingDown && tabs.Count == 0 && retired.Count == 0)
         {
             allowWindowClose = true;
             if (!windowClosed) window.Close();
-            Log("Tabbed host registry drained");
-            pump.Stop();
-            app.Shutdown();
             return;
         }
         if (active is { Closing: false } current)
@@ -1323,6 +1390,30 @@ internal sealed class TabbedDevelopmentHost
                 visits[0].ViewId != firstId) { Fail(); return; }
             Log("Successful recovery navigation created a new fixture visit");
             Log("Closing active tab preserved surviving view and navigation");
+            fixtureChild = session.OpenWindow(this);
+            if (fixtureChild is null) { Fail(); return; }
+            phase = 104;
+        }
+        else if (phase == 104 && fixtureChild?.first is { } childTab && childTab.View.NativeHandle != 0)
+        {
+            fixtureChildId = childTab.View.NativeHandle;
+            if (fixtureChildId == firstId || !ReferenceEquals(fixtureChild.engine, engine) ||
+                !session.Contains(fixtureChild) || fixtureChild.active != childTab ||
+                fixtureChild.tabs.Count != 1 || tabs.Count != 1 || active != first ||
+                first!.View.NativeHandle != firstId || first.View.Source != Url("/tabs-after-close") ||
+                CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
+            fixtureChild.window.Close(); // Normal window close, not forced disposal.
+            phase = 105;
+        }
+        else if (phase == 105 && fixtureChild is { windowClosed: true } closedChild &&
+                 !session.Contains(closedChild) && CefNative.VeilCefClosed(fixtureChildId) != 0)
+        {
+            if (windowClosed || shuttingDown || !session.Contains(this) || active != first ||
+                first!.View.NativeHandle != firstId || first.View.Source != Url("/tabs-after-close") ||
+                address.Text != Url("/tabs-after-close") || CefNative.VeilCefLiveViewCount() != 1)
+            { Fail(); return; }
+            fixtureChild = null;
+            Log("Closing a second window drained its native view and preserved the first window");
             address.Text = Url("/tabs-preserved");
             NavigateAddress();
             phase = 5;
