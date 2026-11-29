@@ -884,12 +884,37 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { admission?.Retire(); }
     }
 
-    // Dormant single-connection service endpoint. A later reviewed service
-    // lifecycle must own and drain this task; never start it from RunAsync.
-    private async Task ServeRecoveryMaintenanceOnceAsync(CancellationToken stop)
+    // Owned only by the SCM service host, never normal RunAsync.
+    // Retain the first-instance name across connections; no re-create gap.
+    internal async Task RunRecoveryMaintenanceAsync(CancellationToken stop)
     {
+        stop.ThrowIfCancellationRequested();
         using var pipe = CefRecoveryMaintenanceTransport.CreateInstalled();
-        await pipe.WaitForConnectionAsync(stop).ConfigureAwait(false);
+        while (!stop.IsCancellationRequested)
+        {
+            await pipe.WaitForConnectionAsync(stop).ConfigureAwait(false);
+            try
+            {
+                stop.ThrowIfCancellationRequested();
+                await ServeRecoveryMaintenanceOnceAsync(pipe, stop).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                System.ComponentModel.Win32Exception or OperationCanceledException)
+            {
+                // Refuse this connection; never replay its request.
+                // Do not expose exception details to the peer.
+            }
+            finally
+            {
+                // If disconnect fails, the worker terminates, rather than
+                // attempting to recreate a possibly occupied pipe name.
+                pipe.Disconnect();
+            }
+        }
+    }
+
+    private async Task ServeRecoveryMaintenanceOnceAsync(NamedPipeServerStream pipe, CancellationToken stop)
+    {
         byte[] request = await CefRecoveryMaintenanceTransport.ReadRequestAsync(pipe, stop).ConfigureAwait(false);
         using var connection = CefRecoveryMaintenanceConnection.Open(pipe, request);
         var operation = connection.Operation;
@@ -908,6 +933,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                     ? CefLibraryRecoveryFinalizationResult.CompletionUncertain : null);
         }
         await CefRecoveryMaintenanceTransport.WriteReplyAsync(pipe, reply).ConfigureAwait(false);
+        await CefRecoveryMaintenanceTransport.AwaitClientCloseAsync(pipe, stop).ConfigureAwait(false);
     }
 
     private static string? LockCode(LockResult result) => result switch
