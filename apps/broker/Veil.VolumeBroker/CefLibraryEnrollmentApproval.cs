@@ -33,6 +33,17 @@ internal static class CefLibraryEnrollmentApproval
             throw new InvalidDataException("Enrollment review does not match approval.");
     }
 
+    // Detached image observation only. Never use this result as a live
+    // owner or historical-freshness callback after attachment.
+    internal static void RequireDetachedImage(ReadOnlySpan<byte> approval, ReadOnlySpan<byte> review,
+        Guid store, ReadOnlySpan<byte> registration, ReadOnlySpan<byte> observedDigest)
+    {
+        RequireReview(approval, review, store, registration);
+        if (observedDigest.Length != 32 ||
+            !CryptographicOperations.FixedTimeEquals(review.Slice(56, 32), observedDigest))
+            throw new InvalidDataException("Detached image does not match reviewed image.");
+    }
+
     // The claim is a durable tombstone, not an enrollment success receipt.
     // It is never deleted or reset by this subsystem.
     internal static byte[] Claim(ReadOnlySpan<byte> approval)
