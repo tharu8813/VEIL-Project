@@ -188,6 +188,50 @@ if (args is ["--anchor-writer-fixture", var writerId, var writerMode] &&
             current = true;
             RefuseFile(() => fresh.OpenKey(store));
         }
+        // Shared installed-reader code with only the identity/path/anchor
+        // fixture inputs substituted; no machine root or installed service.
+        var rootAnchor = CefLibraryAnchorState.CreateGenesis(store, blob);
+        using (var anchorFixture = CefLibraryAnchorRegistryFixture.Create(rootAnchor))
+        {
+            void RefuseBoundRoot(Action action)
+            {
+                bool refused = false;
+                try { action(); }
+                catch (Exception error) when (error is UnauthorizedAccessException or InvalidDataException or IOException or System.ComponentModel.Win32Exception)
+                { refused = true; }
+                Check(refused, "Invalid bound root operation accepted.");
+            }
+            CefLibraryProtectedRootLease OpenBound() => CefLibraryProtectedRootLease.OpenFixture(
+                root, store, sid, () => current, _ => anchorFixture.ReadStable());
+            RefuseBoundRoot(() => CefLibraryProtectedRootLease.OpenInstalled(store, () => true));
+            var wrongAnchor = CefLibraryAnchorState.CreateGenesis(store, "wrong protected root"u8);
+            RefuseBoundRoot(() => CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => current, _ => wrongAnchor));
+            using (var impersonator = WindowsIdentity.GetCurrent())
+                WindowsIdentity.RunImpersonated(impersonator.AccessToken, () => RefuseBoundRoot(() => OpenBound()));
+            using (var bound = OpenBound())
+            {
+                var boundKey = bound.Key;
+                var encoded = boundKey.Encode(1, rootAnchor.CopyAnchor().Tag, "bound-root"u8);
+                var next = boundKey.ProposeAnchor(rootAnchor, encoded);
+                Check(bound.ReadAnchor().Matches(rootAnchor), "Root lease did not bind initial anchor.");
+                Check(anchorFixture.Advance(rootAnchor, next, () => true) == CefLibraryAnchorRegistryFixture.Result.FlushedAndObserved &&
+                    bound.ReadAnchor().Matches(next), "Bound root failed to observe authenticated anchor advance.");
+                RefuseBoundRoot(() => File.WriteAllBytes(path, blob));
+                current = false;
+                RefuseBoundRoot(() => boundKey.Encode(2, next.CopyAnchor().Tag, "revoked"u8));
+                Check(boundKey.IsRevoked, "Bound root authority loss failed to revoke key.");
+                current = true;
+                RefuseBoundRoot(() => bound.ReadAnchor());
+            }
+            using (var bound = OpenBound())
+            {
+                var ownedKey = bound.Key;
+                Check(bound.ReadAnchor().Generation == 1, "Fresh bound root did not observe existing generation.");
+                bound.Dispose();
+                Check(ownedKey.IsRevoked, "Bound root disposal failed to revoke owned key.");
+            }
+        }
+        Console.WriteLine("PASS: protected root and independent anchor binding, authority loss and disposal");
         Check(File.ReadAllBytes(path).AsSpan().SequenceEqual(blob), "Root pin fixture altered stored blob.");
     }
     finally { Directory.Delete(root, recursive: true); }
