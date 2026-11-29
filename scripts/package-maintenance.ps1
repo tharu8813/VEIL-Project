@@ -76,7 +76,12 @@ function Remove-VeilBrowserRegistration {
 
 function Assert-Tree([string]$Root) { [void]@(Get-VeilTreeFiles $Root -Restricted) }
 function Remove-RestrictedTree([string]$Root) {
-    if (Test-Path -LiteralPath $Root) { Assert-Tree $Root; Remove-Item -LiteralPath $Root -Recurse -Force }
+    if ($Root -notin @($bin,$stage,$previous,$failed,$journal)) { throw 'Unexpected package cleanup root.' }
+    if (Test-Path -LiteralPath $Root) {
+        Assert-Tree $Root
+        if ($Root -eq $journal) { Assert-VeilUpdateJournalInventory $Root }
+        Remove-Item -LiteralPath $Root -Recurse -Force
+    }
 }
 function Assert-RegisteredService {
     $registered=Get-CimInstance Win32_Service -Filter "Name='$service'"
@@ -159,6 +164,7 @@ function Restore-VeilRegistration([string]$BackupPath,[string]$ConfigPath,[strin
 function Restore-PreActivation {
     if (Test-Path -LiteralPath $committed) { throw 'Activation may have occurred. Automatic downgrade is forbidden.' }
     Assert-Tree $journal
+    Assert-VeilUpdateJournalInventory $journal
     Disable-Broker
     Assert-ClosedAndDetached
     if (Test-Path -LiteralPath $backup) {
@@ -243,6 +249,7 @@ try {
             return
         }
         Assert-Tree $journal
+        Assert-VeilUpdateJournalInventory $journal
         if (Test-Path -LiteralPath $committed) {
             Assert-CommitMarker $committed
             # Never restore older binaries after activation may have occurred. Verify the committed
@@ -292,6 +299,7 @@ try {
             (Get-CimInstance Win32_Service -Filter "Name='$service'")) {
             throw 'Existing installation/registration requires administrator recovery, not a fresh install.'
         }
+        Assert-VeilNoRetainedLibraryRegistry
     }
     try {
         $manifest=Copy-StagedPackage
