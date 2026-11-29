@@ -257,3 +257,16 @@ test('offline owner review checks exact evidence chain and never authorizes reco
     assert.match(review,/consistent=\$true;finalSha256=\$final.sha256;independentAuthorityProof=\$false;[\s\S]*?recoveryTest='NOT RUN';startupEnabled=\$false/);
     assert.doesNotMatch(review+entry,/Set-Service|Start-Service|Stop-Service|Start-Process|WriteAllBytes|FileMode\]::Create|Set-Content|Remove-Item|--cef-recovery-finalize|--cef-recovery-export/);
 });
+
+
+test('VM enrollment detached observation is read-only and not enrollment authority', async () => {
+    const entry = await readFile('apps/broker/Veil.VolumeBroker/Program.cs','utf8');
+    const preflight = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryVmEnrollmentPreflight.cs','utf8');
+    const approval = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentApproval.cs','utf8');
+    assert.match(entry,/#if VEIL_CEF_RECOVERY_VM[\s\S]*?args is not \["--cef-enrollment-check-detached", "--confirm-disposable-vm"\][\s\S]*?CefRecoveryVmGate.RequireEnvironment\(\)[\s\S]*?return CefRecoveryVmEnrollmentPreflight.Run\(\);\s*#endif/);
+    assert.match(preflight,/#if VEIL_CEF_RECOVERY_VM[\s\S]*?CefRecoveryVmGate.RequireEnvironment\(\)[\s\S]*?identity.IsSystem[\s\S]*?WindowsBuiltInRole.Administrator[\s\S]*?Global\\VEIL.PackageMaintenance[\s\S]*?WaitOne\(0\)[\s\S]*?Open\(BrokerConfig.DefaultPath\)[\s\S]*?BrokerConfig.Load\(BrokerConfig.DefaultPath, development: false\)/);
+    assert.match(preflight,/backend.Status\(\).Attached[\s\S]*?File.GetAttributes\(claimPath\)[\s\S]*?CefLibraryRegistrationLease.Parse[\s\S]*?RequireReview\(approved, reviewed, store, registered\)[\s\S]*?RequireDetached\(\);\s*using var image = Open\(config.ImagePath\)[\s\S]*?SHA256.HashData\(image\)[\s\S]*?RequireDetachedImage\(approved, reviewed, store, registered, digest\)[\s\S]*?RequireDetached\(\)/);
+    assert.match(preflight,/new FileStream\(path, FileMode.Open, FileAccess.Read, FileShare.Read\)[\s\S]*?Native.RequireCanonicalSingleLinkImage/);
+    assert.match(approval,/RequireDetachedImage\([\s\S]*?RequireReview\(approval, review, store, registration\)[\s\S]*?FixedTimeEquals\(review.Slice\(56, 32\), observedDigest\)/);
+    assert.doesNotMatch(preflight,/FileMode.Create|File.Write|\.Attach\(|\.Unlock\(|\.Detach\(|ClaimInstalled\(|EnrollRegisteredLibraryAsync\(|EnrollLibraryExplicitly\(|BrokerService.Run\(/);
+});
