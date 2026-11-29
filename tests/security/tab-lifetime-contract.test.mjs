@@ -776,7 +776,7 @@ test('CEF tab status publication is scoped to live tab and current navigation id
     assert.match(cefTabbed, /request.IsRedirected && tab.PendingNavigationId != request.NavigationId/);
     assert.match(cefTabbed, /!request.IsRedirected && request.NavigationId <= tab.LastNavigationId/);
     assert.match(cefTabbed, /private void OnTabNavigationCompleted\(Tab tab, EngineNavigationCompletedEventArgs completed\)\s*\{\s*if \(!AcceptTabEvent\(tab\) \|\| completed.NavigationId == 0 \|\|\s*tab.PendingNavigationId != completed.NavigationId\) return;\s*tab.PendingNavigationId = 0;/);
-    assert.match(cefTabbed, /private void OnTabProcessFailed\(Tab tab, EngineProcessFailedEventArgs failure\)\s*\{\s*if \(!AcceptTabEvent\(tab\)\) return;\s*tab.PendingNavigationId = 0;\s*if \(ReferenceEquals\(active, tab\)\) InvalidateFindUi\(\);\s*SetTabStatus\(tab, "CEF child process failed."\);/);
+    assert.match(cefTabbed, /private void OnTabProcessFailed\(Tab tab, EngineProcessFailedEventArgs failure\)\s*\{\s*if \(!AcceptTabEvent\(tab\)\) return;\s*tab.PendingNavigationId = 0;\s*if \(tab.InternalPage is null\) ClearInternalTrail\(tab\);\s*if \(ReferenceEquals\(active, tab\)\) InvalidateFindUi\(\);\s*SetTabStatus\(tab, "CEF child process failed."\);/);
     assert.match(cefTabbed, /address.Text = tab.InternalPage \?\? tab.View.Source;\s*tab.LastSource = tab.View.Source;\s*status.Text = tab.InternalPage is null \? tab.Status : "Local development page.";\s*RenderInternalPage\(tab\);/);
     assert.match(cefTabbed, /SetTabStatus\(first, "Synthetic background status."\);[\s\S]*?Per-tab completion state and synthetic background status remained isolated/);
 });
@@ -1122,11 +1122,11 @@ test('CEF host internal pages are exact local chrome routes, never CEF URLs', ()
     assert.match(cefTabbed, /private static string\? InternalTitle\(string url\) => url switch\s*\{\s*"veil:\/\/settings" => "Settings",[\s\S]*?"veil:\/\/about" => "About VEIL",\s*_ => null\s*\};/);
     assert.match(cefTabbed, /private bool CanShowInternalPage\(Tab tab\) =>[\s\S]*?tab.PendingNavigationId == 0 && !pageExitPending && !findInFlight[\s\S]*?tab.View.IsPageFullScreen == false;/);
     assert.match(cefTabbed, /request.Cancel = !AcceptTabEvent\(tab\) \|\| tab.InternalPage is not null;/);
-    assert.match(cefTabbed, /private bool TryShowInternalPage\(Tab tab, string url\)[\s\S]*?InternalTitle\(url\) is not \{ \} title \|\| !CanShowInternalPage\(tab\)[\s\S]*?tab.InternalPage = url;\s*tab.Header.Content = title;\s*Select\(tab\);/);
-    assert.match(cefTabbed, /private void ReturnFromInternalPage\(Tab tab\)[\s\S]*?tab.InternalPage = null;[\s\S]*?Select\(tab\);/);
+    assert.match(cefTabbed, /private bool TryShowInternalPage\(Tab tab, string url\)[\s\S]*?InternalTitle\(url\) is null \|\| !CanShowInternalPage\(tab\)[\s\S]*?ApplyInternalPage\(tab, url\);[\s\S]*?private void ApplyInternalPage\(Tab tab, string\? url\)[\s\S]*?tab.InternalPage = url;[\s\S]*?Select\(tab\);/);
+    assert.match(cefTabbed, /private void ReturnFromInternalPage\(Tab tab\)[\s\S]*?ClearInternalTrail\(tab\);\s*ApplyInternalPage\(tab, null\);/);
     assert.match(cefTabbed, /private void RenderInternalPage\(Tab tab\)[\s\S]*?internalBody.Children.Clear\(\);[\s\S]*?AcceptTabEvent\(tab\) \|\| !ReferenceEquals\(active, tab\)[\s\S]*?internalPanel.Visibility = Visibility.Visible;/);
     assert.match(cefTabbed, /if \(tab.InternalPage is not \{ \} previous\)[\s\S]*?WithActive\(view => view.Navigate\(requested\)\);[\s\S]*?tab.InternalPage = null;\s*tab.View.Navigate\(requested\);[\s\S]*?catch \(Exception error\)[\s\S]*?tab.InternalPage = previous;\s*Select\(tab\);/);
-    assert.match(cefTabbed, /bool nativeLive = live && active!.InternalPage is null;[\s\S]*?reload.IsEnabled = nativeLive && !shuttingDown;/);
+    assert.match(cefTabbed, /bool nativeLive = live && active!.InternalPage is null;[\s\S]*?reload.IsEnabled = !shuttingDown && \(nativeLive \|\|\s*\(active is \{ InternalPage: not null \} local && CanShowInternalPage\(local\)\)\);/);
     assert.match(cefTabbed, /if \(active is \{ Closing: false, InternalPage: null \} current\)\s*\{\s*var source = current.View.Source;/);
     assert.match(cefTabbed, /if \(!tab.Closing && tab.InternalPage is null && tab.View.DocumentTitle is \{ Length: > 0 \} title\)/);
     assert.match(cefTabbed, /item.PendingNavigationId == 0 && item.InternalPage is null &&/);
@@ -1144,4 +1144,19 @@ test('CEF development settings categories are host-only read-only pages with ren
     const render = cefTabbed.slice(cefTabbed.indexOf('private static (string Label, string Value)[] InternalRows'), cefTabbed.indexOf('private void NavigateAddress()'));
     assert.doesNotMatch(render, /CefNative\.|\.Navigate\(|ShowInternalHtml\(|File\.|Directory\.|new CheckBox|new TextBox|new ComboBox/);
     assert.match(cefTabbed, /staleLink.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*if \(second.InternalPage != route\)[\s\S]*?Settings categories used exact read-only routes and refused stale controls/);
+});
+
+
+test('CEF local navigation history stays bounded and separate from native history', () => {
+    assert.match(cefTabbed, /private const int InternalTrailLimit = 32;/);
+    assert.match(cefTabbed, /internal readonly List<string> InternalTrail = new\(\);\s*internal int InternalIndex = -1;/);
+    assert.match(cefTabbed, /private static bool HasCurrentInternalAnchor\(Tab tab\) =>\s*tab.InternalTrail.Count != 0 &&\s*tab.InternalAnchorSource == tab.View.Source &&\s*tab.InternalAnchorNavigation == tab.LastNavigationId;/);
+    assert.match(cefTabbed, /if \(tab.InternalPage == url\) return true;[\s\S]*?int next = tab.InternalIndex \+ 1;\s*if \(next < tab.InternalTrail.Count\)\s*tab.InternalTrail.RemoveRange\(next, tab.InternalTrail.Count - next\);\s*tab.InternalTrail.Add\(url\);\s*if \(tab.InternalTrail.Count > InternalTrailLimit\) tab.InternalTrail.RemoveAt\(0\);/);
+    assert.match(cefTabbed, /if \(!request.IsRedirected\) ClearInternalTrail\(tab\);\s*tab.PendingNavigationId = request.NavigationId;/);
+    assert.match(cefTabbed, /private bool CanStepInternal\(Tab tab, int direction\)[\s\S]*?direction == 1 && tab.InternalIndex == -1 && HasCurrentInternalAnchor\(tab\);/);
+    assert.match(cefTabbed, /private void StepActiveHistory\(int direction\)[\s\S]*?if \(CanStepInternal\(tab, direction\)\)[\s\S]*?ApplyInternalPage\(tab, tab.InternalIndex < 0 \? null : tab.InternalTrail\[tab.InternalIndex\]\);\s*return;[\s\S]*?if \(tab.InternalPage is not null\) return;[\s\S]*?WithActive\(view => view.GoBack\(\)\);[\s\S]*?WithActive\(view => view.GoForward\(\)\);/);
+    assert.match(cefTabbed, /private void ReloadActivePage\(\)[\s\S]*?if \(tab.InternalPage is \{ \} url\)[\s\S]*?ApplyInternalPage\(tab, url\);\s*return;[\s\S]*?WithActive\(view => view.Reload\(\)\);/);
+    assert.match(cefTabbed, /back.Click \+= \(_, _\) => StepActiveHistory\(-1\);\s*forward.Click \+= \(_, _\) => StepActiveHistory\(1\);\s*reload.Click \+= \(_, _\) => ReloadActivePage\(\);/);
+    assert.match(cefTabbed, /if \(key == Key.Left && back.IsEnabled\) StepActiveHistory\(-1\);\s*if \(key == Key.Right && forward.IsEnabled\) StepActiveHistory\(1\);/);
+    assert.match(cefTabbed, /for \(int i = 0; i < historyCount; i\+\+\) StepActiveHistory\(-1\);[\s\S]*?second.InternalIndex != -1[\s\S]*?first.InternalTrail.Count != 0[\s\S]*?StepActiveHistory\(1\);[\s\S]*?second.InternalTrail.Count != 2[\s\S]*?Internal history stepped through local routes and preserved native anchor without replay/);
 });
