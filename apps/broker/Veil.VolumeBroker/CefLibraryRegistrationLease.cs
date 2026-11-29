@@ -131,6 +131,12 @@ internal sealed class CefLibraryRegistrationLease : IDisposable
         catch { retired = true; throw; }
     }
 
+    internal byte[] CopyRecoveryRegistration()
+    {
+        RequireCurrent();
+        return original.ToArray();
+    }
+
     // Existing root reader only, no auto-enrollment. Caller must retain this
     // registration and the exclusive profile for the entire root lifetime.
     internal CefLibraryProtectedRootLease OpenExistingRoot()
