@@ -232,6 +232,47 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         finally { retired = true; }
     }
 
+    // Registered recovery is terminal for this profile lifetime, including
+    // refusal. Both registrations and the duplicate token remain pinned.
+    internal CefLibraryRecoveryFinalizationResult FinalizeLibraryRecovery(
+        CefProcessTokenObserver.LaunchTokenLease token, Func<bool> transactionCurrent)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(transactionCurrent);
+        var receipt = CefLibraryRecoveryFinalizationResult.Refused;
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                token.RequireCurrent();
+                return transactionCurrent();
+            }
+            if (!Current()) return receipt;
+            using var library = CefLibraryRegistrationLease.OpenInstalled(volumeId, volumeGuid, registeredRoot, Current);
+            using var root = library.OpenExistingRoot();
+            byte[] registrationBytes = library.CopyRecoveryRegistration();
+            return token.WithLibraryRecoveryToken((access, checkToken) =>
+            {
+                bool Bound()
+                {
+                    if (!Current() || !checkToken()) return false;
+                    library.RequireCurrent();
+                    return Current() && checkToken();
+                }
+                receipt = root.FinalizeRecoveryInstalled(profile, access, registrationBytes, Bound);
+                return receipt;
+            });
+        }
+        catch when (receipt is CefLibraryRecoveryFinalizationResult.Finalized or
+            CefLibraryRecoveryFinalizationResult.CompletionUncertain or CefLibraryRecoveryFinalizationResult.RecoveryRequired)
+        {
+            return receipt;
+        }
+        finally { retired = true; }
+    }
+
     // Disconnected read-only bridge. Caller supplies independently trusted
     // root-bound anchor/key and serializes with broker ownership changes.
     internal CefLibraryRecoveryObservation ObserveLibraryRecovery(
