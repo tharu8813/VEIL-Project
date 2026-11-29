@@ -205,8 +205,8 @@ function Observe-Owner([int]$BrokerId) {
             if (@(Get-Process -Name 'Veil.Desktop' -ErrorAction SilentlyContinue).Count -ne 1) { throw 'Unexpected desktop count.' }
             $images = @(Get-DiskImage -ImagePath $image)
             if ($images.Count -ne 1) { throw 'Ambiguous disk image observation.' }
-            if ($images[0].Attached) {
-                $attached = $true
+            if ($images[0].Attached) { $attached = $true }
+            if ($images[0].Attached -and (Test-Path -LiteralPath $receiptPath -PathType Leaf)) {
                 $disks = @($images[0] | Get-Disk)
                 $paths = @(($disks | Get-Partition).AccessPaths)
                 $sample = Get-VeilOwnerTrialDiskNumber $images[0] $disks $paths $registered.volumeGuid
