@@ -326,3 +326,14 @@ test('VM owner trial correlates broker device sample with independent live stora
     assert.match(helper,/\$observation.diskNumber -isnot \[int\][\s\S]*?diskNumber=\$observation.diskNumber[\s\S]*?VEIL-CEF-VM-OWNER-OBSERVATION-2[\s\S]*?\$Record.diskNumber -ne \$DiskNumber/);
     assert.match(review,/Assert-VeilRecoveryOwnerVmEvidence \$receipt.record \$intent.sha256 \$o.brokerPid \$o.brokerCreatedFileTime \$o.ownerPid \$o.ownerCreatedFileTime \$o.ownerSessionId \$o.diskNumber/);
 });
+
+
+test('VM candidate pair workflow packages exact unsigned source without activation', async () => {
+    const workflow = await readFile('.github/workflows/cef-recovery-vm-candidates.yml','utf8');
+    const build = await readFile('tests/vm/build-cef-recovery-vm-pair.ps1','utf8');
+    assert.match(workflow,/permissions:\s*contents: read[\s\S]*?head.repo.full_name == github.repository[\s\S]*?ref: \$\{\{ github.event.pull_request.head.sha \|\| github.sha \}\}[\s\S]*?persist-credentials: false/);
+    assert.match(workflow,/build-cef-recovery-vm-pair.ps1 -Commit \$env:CANDIDATE_COMMIT[\s\S]*?broker\/unsigned\/[\s\S]*?owner\/unsigned\/[\s\S]*?build-observation.json/);
+    assert.match(build,/rev-parse HEAD[\s\S]*?head -cne \$Commit[\s\S]*?status --porcelain[\s\S]*?build-cef-recovery-vm-candidate.ps1[\s\S]*?build-cef-recovery-owner-vm-candidate.ps1/);
+    assert.match(build,/Get-VeilRecoveryVmManifestBytes \$brokerPayload \$Commit -Unsigned[\s\S]*?Get-VeilOwnerVmManifest \$ownerPayload \$Commit -Unsigned[\s\S]*?brokerUnsignedManifestSha256[\s\S]*?ownerUnsignedManifestSha256[\s\S]*?signed = \$false[\s\S]*?independentReview = \$false[\s\S]*?installed = \$false[\s\S]*?recoveryTest = 'NOT RUN'[\s\S]*?startupEnabled = \$false[\s\S]*?FileMode\]::CreateNew/);
+    assert.doesNotMatch(workflow+build,/pull_request_target|secrets\.|Set-AuthenticodeSignature|Start-Service|Mount-DiskImage|New-SelfSignedCertificate|--cef-recovery-hold-owner/);
+});
