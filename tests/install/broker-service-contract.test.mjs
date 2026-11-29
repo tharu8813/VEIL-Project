@@ -180,3 +180,15 @@ test('unsigned enrollment review writer cannot publish or sign an approval', asy
     assert.match(entry,/signed=\$false;historicalFreshnessVerified=\$false;approvalIssued=\$false;startupEnabled=\$false/);
     assert.doesNotMatch(entry+builder,/ComputeSignature|Set-AuthenticodeSignature|VEILNEW1|library-enrollment\.approval|Start-Service|Mount-DiskImage|Remove-Item|FileMode\]::OpenOrCreate/);
 });
+
+
+test('enrollment approval requires retained historical summary and independent digest before publication', async () => {
+    const issuer = await readFile('scripts/approve-cef-library-enrollment.ps1','utf8');
+    const helper = await readFile('scripts/cef-library-review.ps1','utf8');
+    const binding = helper.slice(helper.indexOf('function Assert-VeilLibraryHistoricalEvidence'));
+    assert.match(issuer,/ParameterSetName='Approve'\)\]\[string\]\$HistoricalEvidencePath/);
+    assert.match(issuer,/ParameterSetName='Approve'\)\]\[ValidatePattern\([^\n]+\)\]\[string\]\$IndependentlyVerifiedEvidenceSha256/);
+    assert.match(issuer,/Open-VeilReviewInput \(\(Get-Item -LiteralPath \$HistoricalEvidencePath[\s\S]*?Assert-VeilLibraryHistoricalEvidence \$reviewBytes \$history \$IndependentlyVerifiedEvidenceSha256[\s\S]*?New-VeilLibraryApprovalBytes[\s\S]*?ShouldProcess[\s\S]*?Review or signature changed before approval[\s\S]*?Assert-VeilLibraryHistoricalEvidence \$reviewBytes \$history \$IndependentlyVerifiedEvidenceSha256[\s\S]*?FileMode\]::CreateNew/);
+    assert.match(binding,/Review.Length -ne 120[\s\S]*?VEILREV1[\s\S]*?Read-VeilLibraryReviewBytes \$Evidence 16777216[\s\S]*?ComputeHash\(\$bytes\)[\s\S]*?ToString\(\$Review,88,32\)[\s\S]*?\$digest -cne \$IndependentSha256 -or \$signedDigest -cne \$digest/);
+    assert.doesNotMatch(binding,/ComputeSignature|FileMode\]::Create|Start-Service|Mount-DiskImage/);
+});
