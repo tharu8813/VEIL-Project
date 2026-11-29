@@ -588,3 +588,60 @@ foreach ($mode in @('valid','original-refusal','stage-refusal','installed-refusa
         if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
     }
 }
+
+
+# Owner lifecycle orchestration tests: no real processes or volume changes.
+. (Join-Path $PSScriptRoot '..\vm\cef-recovery-owner-vm-trial.ps1')
+foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure','no-attach','no-detach','exit-failure','broker-change','disable-failure','stop-failure','final-idle-failure')) {
+    $script:ownerTrialEvents = [Collections.Generic.List[string]]::new()
+    $script:ownerTrialBrokerReads = 0
+    $invoke = {
+        Invoke-VeilRecoveryOwnerVmTrial {
+            $script:ownerTrialEvents.Add('idle')
+            if ($mode -eq 'final-idle-failure' -and $script:ownerTrialEvents.Contains('stop')) { throw 'Synthetic final idle failure.' }
+        } {
+            $script:ownerTrialEvents.Add('verify')
+            if ($mode -eq 'preflight-failure') { throw 'Synthetic candidate refusal.' }
+        } {
+            $script:ownerTrialEvents.Add('manual')
+        } {
+            $script:ownerTrialEvents.Add('start')
+            if ($mode -eq 'start-failure') { throw 'Synthetic startup failure.' }
+        } {
+            $script:ownerTrialBrokerReads++
+            if ($mode -eq 'broker-change' -and $script:ownerTrialBrokerReads -eq 2) { return 124 }
+            return 123
+        } {
+            param($brokerId)
+            Check ($brokerId -eq 123) 'expected broker identity passed to observer'
+            if ($mode -eq 'observe-failure') { throw 'Synthetic observer refusal.' }
+            return [pscustomobject]@{ownerPid=321;exitCode=[int]($mode -eq 'exit-failure');
+                attachedObserved=($mode -ne 'no-attach');detachedObserved=($mode -ne 'no-detach')}
+        } {
+            $script:ownerTrialEvents.Add('disable')
+            if ($mode -eq 'disable-failure') { throw 'Synthetic disable failure.' }
+        } {
+            $script:ownerTrialEvents.Add('stop')
+            if ($mode -eq 'stop-failure') { throw 'Synthetic stop failure.' }
+        } {
+            param($name,$record)
+            $script:ownerTrialEvents.Add($name)
+            Check ($record.startupEnabled -eq $false -and $record.recoveryTest -ceq 'NOT RUN') 'owner trial never claims recovery'
+            if ($name -ne '01-intent.json') {
+                Check ($record.independentAuthorityProof -is [bool] -and -not $record.independentAuthorityProof) 'owner trial is not independent authority proof'
+            }
+        }
+    }
+    if ($mode -eq 'valid') {
+        & $invoke
+        Check (($script:ownerTrialEvents -join ',') -ceq 'idle,verify,01-intent.json,idle,verify,manual,start,02-owner-observed.json,disable,stop,idle,verify,03-stopped-verified.json') 'owner trial exact ordering'
+    } else {
+        Check (Refused $invoke) "owner trial failure refused: $mode"
+        Check (-not $script:ownerTrialEvents.Contains('03-stopped-verified.json')) 'failed owner trial never completes'
+        if ($mode -eq 'preflight-failure') {
+            Check (-not $script:ownerTrialEvents.Contains('manual')) 'owner preflight never starts'
+        } else {
+            Check ($script:ownerTrialEvents.Contains('disable') -and $script:ownerTrialEvents.Contains('stop')) 'owner trial attempts cleanup'
+        }
+    }
+}
