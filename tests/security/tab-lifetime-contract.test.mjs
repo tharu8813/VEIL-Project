@@ -991,3 +991,19 @@ test('CEF development navigation shortcuts retain live tab identity and stop doe
     assert.match(cefTabbed, /stop.IsEnabled = active is \{ \} selected && CanStopNavigation\(selected\);/);
     assert.match(cefTabbed, /Navigation shortcuts cycled live tabs without replacing native views; idle stop refused/);
 });
+
+
+test('CEF native keyboard commands use opt-in view-bound deferred host dispatch', () => {
+    assert.match(cefNative, /constexpr int ShortcutCommand\(int key, unsigned modifiers\)[\s\S]*?EVENTFLAG_ALTGR_DOWN[\s\S]*?static_assert\(ShortcutCommand\('L', EVENTFLAG_CONTROL_DOWN \| EVENTFLAG_ALTGR_DOWN\) == 0\)/);
+    assert.match(cefNative, /GetKeyboardHandler\(\) override \{ return this; \}[\s\S]*?OnPreKeyEvent\([\s\S]*?state_->closing \|\| !state_->browser_shortcut[\s\S]*?event.type != KEYEVENT_RAWKEYDOWN[\s\S]*?if \(!command\) return false;[\s\S]*?EVENTFLAG_IS_REPEAT[\s\S]*?return state_->browser_shortcut\(state_->id, command\) != 0;/);
+    assert.match(cefNative, /void DetachCallbacks\(\)[\s\S]*?browser_shortcut = nullptr;/);
+    assert.match(cefNative, /int VeilCefSetBrowserShortcut\(uint64_t id, HWND parent, BrowserShortcut callback\)[\s\S]*?state->parent != parent \|\| state->closing\) return 0;[\s\S]*?state->browser_shortcut = callback;/);
+    assert.match(cefView, /onBrowserShortcut = \(id, command\) =>[\s\S]*?!Dispatcher.CheckAccess\(\) \|\| disposed[\s\S]*?NativeHandle != id[\s\S]*?!Enum.IsDefined\(typeof\(CefDevelopmentShortcut\), command\)[\s\S]*?BrowserShortcutRequested\?\.Invoke/);
+    assert.match(cefView, /if \(BrowserShortcutRequested is not null &&\s*CefNative.VeilCefSetBrowserShortcut\(NativeHandle, hwnd, onBrowserShortcut\) == 0\)/);
+    assert.match(cefTabbed, /view.BrowserShortcutRequested = command => QueueNativeShortcut\(tab, command\);/);
+    assert.match(cefTabbed, /window.Deactivated \+= \(_, _\) => shortcutEpoch = new\(\);/);
+    assert.match(cefTabbed, /if \(!ReferenceEquals\(active, tab\)\)\s*\{\s*shortcutEpoch = new\(\);/);
+    assert.match(cefTabbed, /private bool QueueNativeShortcut\(Tab tab, CefDevelopmentShortcut command\)[\s\S]*?!window.IsActive \|\| !AcceptTabEvent\(tab\) \|\| !ReferenceEquals\(active, tab\)[\s\S]*?if \(nativeShortcutQueued\) return true;[\s\S]*?var epoch = shortcutEpoch;[\s\S]*?window.Dispatcher.BeginInvoke\(DispatcherPriority.Input,[\s\S]*?!ReferenceEquals\(epoch, shortcutEpoch\)[\s\S]*?tab.View.NativeHandle != id[\s\S]*?switch \(command\)[\s\S]*?finally \{ nativeShortcutQueued = false; \}/);
+    assert.match(cefTabbed, /tab.Closing = true;\s*tab.View.BrowserShortcutRequested = null;/);
+    assert.match(cefTabbed, /case CefDevelopmentShortcut.Escape:\s*if \(tab.View.IsPageFullScreen == true\) await ExitActivePageFullscreenAsync\(\);[\s\S]*?else StopActiveNavigation\(\);/);
+});
