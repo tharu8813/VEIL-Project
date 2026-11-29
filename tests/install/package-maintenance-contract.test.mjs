@@ -284,3 +284,15 @@ test('VM-only native image identity samples guard attach and unlock without enro
     assert.doesNotMatch(backend,/EnrollRegisteredLibraryAsync|ClaimInstalled\(|EnrollLibraryExplicitly\(/);
     assert.match(fixture,/CheckRegisteredImageIdentity\(\)[\s\S]*?File.WriteAllText\(image, "changed synthetic bytes"\)[\s\S]*?File.Move\(replacement, image\)[\s\S]*?Reject\(\(\) => Native.RequireRegisteredImageIdentity\(image, expected\)\)/);
 });
+
+
+test('VM attach rechecks reviewed detached bytes under the native image identity pin', async () => {
+    const backend = await readFile('apps/broker/Veil.VolumeBroker/Backends.cs','utf8');
+    const preflight = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryVmEnrollmentPreflight.cs','utf8');
+    const approval = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentApproval.cs','utf8');
+    assert.match(backend,/using var pin = Native.OpenRegisteredImageIdentity\(config.ImagePath\)[\s\S]*?var expected = Native.ObserveRegisteredImageIdentity\(pin, config.ImagePath\);\s*CefRecoveryVmEnrollmentPreflight.CheckBeforeAttach\(config, this, expected\);\s*if \(Native.ObserveRegisteredImageIdentity\(pin, config.ImagePath\) != expected\)[\s\S]*?Native.AttachRegisteredImage\(config.ImagePath, config.UserSid\)/);
+    assert.match(preflight,/if \(Exists\("library-enrollment.claim"\)\) return;[\s\S]*?if \(!approvalPresent && !reviewPresent\) return;\s*if \(!approvalPresent \|\| !reviewPresent\)[\s\S]*?Incomplete enrollment review publication[\s\S]*?JsonSerializer.Serialize\(installed\) != System.Text.Json.JsonSerializer.Serialize\(config\)[\s\S]*?ObserveDetached\(config, backend, configFile, configBytes, expected\)/);
+    assert.match(preflight,/ObserveRegisteredImageIdentity\(image.SafeFileHandle, config.ImagePath\)[\s\S]*?observedIdentity != expected[\s\S]*?HashDetachedForAttach\(image, TimeSpan.FromSeconds\(10\)\)[\s\S]*?RequireDetachedImage\(approved, reviewed, store, registered, digest\)/);
+    assert.match(approval,/HashDetachedForAttach\(Stream image, TimeSpan budget\)[\s\S]*?Stopwatch.GetElapsedTime\(started\) >= budget[\s\S]*?while \(total < length\)[\s\S]*?CheckBudget\(\);\s*int count = image.Read[\s\S]*?CheckBudget\(\);[\s\S]*?image.ReadByte\(\) != -1[\s\S]*?CheckBudget\(\);\s*return hash.GetHashAndReset\(\)/);
+    assert.doesNotMatch(preflight,/ClaimInstalled\(|EnrollRegisteredLibraryAsync\(|EnrollLibraryExplicitly\(/);
+});
