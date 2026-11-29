@@ -397,6 +397,46 @@ internal static class Native
             throw new UnauthorizedAccessException("CEF executable is not a canonical single-link file.");
     }
 
+#if VEIL_CEF_RECOVERY_VM || VEIL_CEF_PROFILE_ACCESS_TEST
+    // File ID observation only. A metadata handle permits legitimate VHDX
+    // writes; matching IDs are not proof of unchanged bytes or attachment.
+    internal readonly record struct RegisteredImageIdentity(uint VolumeSerial, ulong FileIndex);
+
+    internal static SafeFileHandle OpenRegisteredImageIdentity(string path)
+    {
+        const uint readAttributes = 0x80, shareReadWrite = 3, openExisting = 3, openReparsePoint = 0x00200000;
+        var handle = OpenIdentityFile(path, readAttributes, shareReadWrite, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
+        try
+        {
+            if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            _ = ObserveRegisteredImageIdentity(handle, path);
+            return handle;
+        }
+        catch { handle.Dispose(); throw; }
+    }
+
+    internal static RegisteredImageIdentity ObserveRegisteredImageIdentity(SafeFileHandle handle, string path)
+    {
+        RequireCanonicalSingleLinkImage(handle, path);
+        if (!GetFileInformationByHandle(handle, out var info))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        ulong index = ((ulong)info.IndexHigh << 32) | info.IndexLow;
+        if (index == 0) throw new UnauthorizedAccessException("Registered image file ID unavailable.");
+        return new(info.VolumeSerial, index);
+    }
+
+    internal static void RequireRegisteredImageIdentity(string path, RegisteredImageIdentity expected)
+    {
+        using var current = OpenRegisteredImageIdentity(path);
+        if (ObserveRegisteredImageIdentity(current, path) != expected)
+            throw new UnauthorizedAccessException("Registered image identity changed.");
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle OpenIdentityFile(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+#endif
+
     [StructLayout(LayoutKind.Sequential)]
     private struct ImageFileInformation
     {
