@@ -12,6 +12,8 @@ internal sealed class TabbedDevelopmentHost
 {
     // One application, engine and external message pump per process. Each
     // window retains its own tab/HWND tree and normal asynchronous close path.
+    private sealed record ChromePreferences(bool CompactTabs = false, bool ShowZoomControls = true);
+
     private sealed class DevelopmentSession
     {
         private const int WindowLimit = 4;
@@ -20,6 +22,7 @@ internal sealed class TabbedDevelopmentHost
         private readonly List<TabbedDevelopmentHost> hosts = new();
         internal readonly CefDevelopmentEngine Engine = new();
         internal bool IsFixture { get; }
+        internal ChromePreferences Preferences { get; private set; } = new();
         internal bool CanAddView => hosts.Sum(host => host.tabs.Count + host.retired.Count) < CefNative.VeilCefViewLimit() &&
             CefNative.VeilCefLiveViewCount() < CefNative.VeilCefViewLimit();
         internal bool CanOpenWindow => hosts.Count < WindowLimit && CanAddView;
@@ -51,6 +54,24 @@ internal sealed class TabbedDevelopmentHost
         }
 
         internal bool Contains(TabbedDevelopmentHost host) => hosts.Contains(host);
+
+        internal bool TrySetChromePreferences(TabbedDevelopmentHost source, Tab tab, object epoch,
+            ChromePreferences requested)
+        {
+            app.Dispatcher.VerifyAccess();
+            if (!hosts.Contains(source) || !source.IsCurrentInternalRender(tab, "veil://settings", epoch) ||
+                !source.CanShowInternalPage(tab)) return false;
+            if (Preferences == requested) return true;
+            Preferences = requested;
+            foreach (var host in hosts.ToArray())
+            {
+                if (host.shuttingDown || host.windowClosed) continue;
+                host.ApplyChromePreferences();
+                if (host.active is { InternalPage: "veil://settings" } selected && host.AcceptTabEvent(selected))
+                    host.RenderInternalPage(selected);
+            }
+            return true;
+        }
 
         internal void CloseFixtureChildren(TabbedDevelopmentHost source)
         {
@@ -367,6 +388,7 @@ internal sealed class TabbedDevelopmentHost
             BeginShutdown();
         };
         window.Closed += (_, _) => windowClosed = true;
+        ApplyChromePreferences();
         if (session.IsFixture)
         {
             window.Left = window.Top = -32000;
@@ -388,7 +410,8 @@ internal sealed class TabbedDevelopmentHost
         CefDevelopmentView view;
         try { view = (CefDevelopmentView)engine.CreateView(); }
         catch (InvalidOperationException) { status.Text = "Development view limit reached; wait for closing views."; return null; }
-        var header = new Button { Content = "New tab", MinWidth = 95, MaxWidth = 240 };
+        var header = new Button { Content = "New tab" };
+        ApplyTabWidth(header);
         var tab = new Tab(view, header, this);
         AttachTabEvents(tab);
         AttachTabMenu(tab);
@@ -1371,6 +1394,55 @@ internal sealed class TabbedDevelopmentHost
         ApplyInternalPage(tab, null);
     }
 
+    private void ApplyTabWidth(Button header)
+    {
+        bool compact = session.Preferences.CompactTabs;
+        // Set minimum first when shrinking, maximum first when expanding.
+        if (compact)
+        {
+            header.MinWidth = 72;
+            header.MaxWidth = 160;
+        }
+        else
+        {
+            header.MaxWidth = 240;
+            header.MinWidth = 95;
+        }
+    }
+
+    private void ApplyChromePreferences()
+    {
+        foreach (var tab in tabs) ApplyTabWidth(tab.Header);
+        var visibility = session.Preferences.ShowZoomControls ? Visibility.Visible : Visibility.Collapsed;
+        zoomOut.Visibility = zoomIn.Visibility = zoomLabel.Visibility = zoomReset.Visibility = visibility;
+    }
+
+    private void RenderChromePreferences(StackPanel details, Tab tab, object epoch)
+    {
+        var preferences = session.Preferences;
+        details.Children.Add(new TextBlock { Text = "Session appearance", FontSize = 18,
+            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 8) });
+        void AddChoice(string label, string key, ChromePreferences next)
+        {
+            var button = new Button { Content = label, Tag = key, Margin = new Thickness(0, 0, 0, 8),
+                HorizontalAlignment = HorizontalAlignment.Left };
+            button.Click += (_, _) => session.TrySetChromePreferences(this, tab, epoch, next);
+            details.Children.Add(button);
+        }
+        AddChoice(preferences.CompactTabs ? "Tab width: Compact (switch to normal)" :
+            "Tab width: Normal (switch to compact)", "compact-tabs",
+            preferences with { CompactTabs = !preferences.CompactTabs });
+        AddChoice(preferences.ShowZoomControls ? "Zoom toolbar: Shown (hide)" :
+            "Zoom toolbar: Hidden (show)", "zoom-toolbar",
+            preferences with { ShowZoomControls = !preferences.ShowZoomControls });
+        AddChoice("Reset appearance defaults", "reset-appearance", new ChromePreferences());
+        details.Children.Add(new TextBlock
+        {
+            Text = "Applies to all development windows until the session ends. Keyboard zoom shortcuts remain available. No product settings are saved.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 12)
+        });
+    }
+
     private static bool IsLibraryRoute(string url) => url is "veil://bookmarks" or "veil://history";
 
     private bool CanUseFixtureLibrary(Tab tab, string url, object epoch) =>
@@ -1518,7 +1590,8 @@ internal sealed class TabbedDevelopmentHost
         internalBody.Children.Add(heading);
         internalBody.Children.Add(new TextBlock
         {
-            Text = IsLibraryRoute(url) ? "Development preview • fixture data only" :
+            Text = url == "veil://settings" ? "Development preview • session appearance and policy descriptions" :
+                IsLibraryRoute(url) ? "Development preview • fixture data only" :
                 "Development preview • read-only policy descriptions",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 16)
         });
@@ -1548,6 +1621,7 @@ internal sealed class TabbedDevelopmentHost
             details.Children.Add(new TextBlock { Text = row.Value, TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 3, 0, 14) });
         }
+        if (url == "veil://settings") RenderChromePreferences(details, tab, epoch);
         if (IsLibraryRoute(url)) RenderFixtureLibrary(details, tab, url, epoch);
         Grid.SetColumn(details, 1);
         columns.Children.Add(navigation);
@@ -2176,6 +2250,39 @@ internal sealed class TabbedDevelopmentHost
                 shuttingDown || fixtureChild.shuttingDown || CefNative.VeilCefLiveViewCount() != 2)
             { Fail(); return; }
             Log("Interactive window shortcuts refused in both fixture windows");
+            if (!TryShowInternalPage(first, "veil://settings")) { Fail(); return; }
+            Button? PreferenceButton(string key) =>
+                internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children.OfType<StackPanel>()
+                    .LastOrDefault()?.Children.OfType<Button>().SingleOrDefault(button => Equals(button.Tag, key));
+            var compactButton = PreferenceButton("compact-tabs");
+            var staleZoom = PreferenceButton("zoom-toolbar");
+            if (compactButton is null || staleZoom is null) { Fail(); return; }
+            compactButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            staleZoom.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!session.Preferences.CompactTabs || !session.Preferences.ShowZoomControls ||
+                first.Header.MinWidth != 72 || first.Header.MaxWidth != 160 ||
+                childTab.Header.MinWidth != 72 || childTab.Header.MaxWidth != 160)
+            { Fail(); return; }
+            var zoomButton = PreferenceButton("zoom-toolbar");
+            if (zoomButton is null) { Fail(); return; }
+            zoomButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (session.Preferences.ShowZoomControls || zoomOut.Visibility != Visibility.Collapsed ||
+                fixtureChild.zoomReset.Visibility != Visibility.Collapsed)
+            { Fail(); return; }
+            var resetButton = PreferenceButton("reset-appearance");
+            if (resetButton is null) { Fail(); return; }
+            resetButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (session.Preferences != new ChromePreferences() || first.Header.MinWidth != 95 ||
+                childTab.Header.MaxWidth != 240 || zoomOut.Visibility != Visibility.Visible ||
+                fixtureChild.zoomReset.Visibility != Visibility.Visible ||
+                first.View.NativeHandle != firstId || childTab.View.NativeHandle != fixtureChildId ||
+                CefNative.VeilCefLiveViewCount() != 2)
+            { Fail(); return; }
+            ReturnFromInternalPage(first);
+            if (active != first || address.Text != Url("/tabs-after-close") ||
+                first.View.Source != Url("/tabs-after-close") || fixtureChild.active != childTab)
+            { Fail(); return; }
+            Log("Session appearance updated both windows and refused stale controls then reset defaults");
             fixtureChildHwnd = childTab.View.Handle;
             if (!childTab.View.HasObservedWindowParent(fixtureChildId, fixtureChildHwnd, fixtureChild.window))
             { Fail(); return; }
