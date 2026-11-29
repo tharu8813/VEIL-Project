@@ -167,6 +167,7 @@ try {
             Copy-Item -Path (Join-Path $source.From '*') -Destination $source.To -Recurse
         }
     }
+    Assert-VeilNotRecoveryVmBroker $binRoot
     Assert-Signed $brokerImage
     Assert-Signed $desktopImage
     $volumeId = [guid]::NewGuid().ToString('N')
