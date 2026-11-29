@@ -157,6 +157,33 @@ internal sealed class CefRegisteredProfileLease : IDisposable
             throw;
         }
     }
+    // Disconnected read-only bridge. Caller supplies independently trusted
+    // root-bound anchor/key and serializes with broker ownership changes.
+    internal CefLibraryRecoveryObservation ObserveLibraryRecovery(
+        CefProcessTokenObserver.LaunchTokenLease token, CefLibraryKeyLease key,
+        CefLibraryAnchorState anchor, ReadOnlySpan<byte> protectedRoot)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        try
+        {
+            ArgumentNullException.ThrowIfNull(token);
+            RequireCurrent();
+            using var inspection = profile.InspectLibraryRecovery(anchor);
+            token.RequireLibraryRecoveryAccess(inspection);
+            RequireCurrent();
+            token.RequireCurrent();
+            var result = inspection.Inspect(key, protectedRoot);
+            RequireCurrent();
+            token.RequireCurrent();
+            return result;
+        }
+        catch
+        {
+            retired = true;
+            key.Revoke();
+            throw;
+        }
+    }
 #endif
 
     public void Dispose()
