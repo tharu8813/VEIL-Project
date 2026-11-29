@@ -92,6 +92,17 @@ function Assert-VeilInternalVersion([string]$Version) {
 }
 
 # Ordinary package paths never accept the VM-only candidate.
+function Assert-VeilNoRecoveryVmPublication {
+    $programFiles = [Environment]::GetFolderPath('ProgramFiles')
+    $data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'VEIL'
+    foreach ($path in @((Join-Path $programFiles 'VEIL.recovery-vm-staging'),
+        (Join-Path $programFiles 'VEIL.recovery-vm-original-broker'),
+        (Join-Path $data 'library-recovery-vm-publication'),
+        (Join-Path $data 'cef-recovery-vm-validation.sha256'))) {
+        if (Test-Path -LiteralPath $path) { throw 'VM recovery publication exists; preserve state and restore disposable snapshot.' }
+    }
+}
+
 function Assert-VeilNotRecoveryVmBroker([string]$Root) {
     $dll = Join-Path $Root 'Broker\Veil.VolumeBroker.dll'
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductName -ceq 'VEIL CEF Recovery VM Validation Only') {
