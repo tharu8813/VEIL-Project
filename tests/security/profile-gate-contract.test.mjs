@@ -1809,7 +1809,8 @@ test('Windows commit fixture uses disposable real files and HKCU anchor without 
     assert.match(fixture, /Windows commit did not preserve interruption evidence[\s\S]*?using var reopened = CefLibraryKeyLease.Open[\s\S]*?Unexpected reopened Windows recovery state[\s\S]*?Second Windows generation append failed/);
     assert.match(fixture, /Directory.Delete\(directory, recursive: false\)/);
     assert.doesNotMatch(fixture, /RegistryHive.LocalMachine|AdvanceExisting\(|EnrollNew\(/);
-    assert.match(program, /CefLibraryCommitWindowsFixture.Run\(fixtureVolume, fixtureStatus\);/);
+    assert.match(program, /if \(args is \["--diagnostic-wire-only"\]\) return 0;[\s\S]*?string fixtureVolume = volumeBuffer.ToString\(\);\s*var fixtureStatus = new BackendStatus\(true, fixtureVolume, true, true, true, true\);\s*CefLibraryCommitWindowsFixture.Run\(fixtureVolume, fixtureStatus\);/);
+    assert.equal(program.split('CefLibraryCommitWindowsFixture.Run(').length - 1, 1);
     assert.doesNotMatch(broker, /CefLibraryCommitWindowsFixture|ICefLibraryCommitStorage/);
 });
 
