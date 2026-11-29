@@ -1277,6 +1277,78 @@ Console.WriteLine("PASS: exact-volume preflight cleanup, command refusal and det
     Console.WriteLine("PASS: library anchor root binding, authenticated successor and ambiguous readback refusal");
 }
 
+// Read-only cross-store recovery inspection with authenticated envelopes.
+{
+    var recoveryStore = Guid.NewGuid();
+    byte[] recoveryRoot = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+    byte[] recoveryBlob = "synthetic-recovery-root"u8.ToArray();
+    bool recoveryCurrent = true;
+    void RejectRecovery(Action action)
+    {
+        bool rejected = false;
+        try { action(); }
+        catch (Exception error) when (error is InvalidDataException or UnauthorizedAccessException) { rejected = true; }
+        Check(rejected, "invalid recovery observation accepted");
+    }
+    try
+    {
+        using var recoveryLease = Veil.VolumeBroker.CefLibraryKeyLease.Open(recoveryStore, recoveryRoot, () => recoveryCurrent);
+        var recoveryGenesis = Veil.VolumeBroker.CefLibraryAnchorState.CreateGenesis(recoveryStore, recoveryBlob);
+        byte[] envelopeOne = recoveryLease.Encode(1, recoveryGenesis.CopyAnchor().Tag, "first"u8);
+        var anchorOne = recoveryLease.ProposeAnchor(recoveryGenesis, envelopeOne);
+        byte[] envelopeTwo = recoveryLease.Encode(2, anchorOne.CopyAnchor().Tag, "second"u8);
+        var anchorTwo = recoveryLease.ProposeAnchor(anchorOne, envelopeTwo);
+        string nameOne = Veil.VolumeBroker.CefLibraryGenerationCatalog.Name(1);
+        string nameTwo = Veil.VolumeBroker.CefLibraryGenerationCatalog.Name(2);
+        string stageTwo = Veil.VolumeBroker.CefLibraryGenerationCatalog.Name(2, staged: true);
+        string stageThree = Veil.VolumeBroker.CefLibraryGenerationCatalog.Name(3, staged: true);
+        byte[]? lastOwned = null;
+        int reads = 0;
+        byte[]? ReadRecovery(int generation)
+        {
+            reads++;
+            return lastOwned = (generation == 1 ? envelopeOne : envelopeTwo).ToArray();
+        }
+        var empty = recoveryLease.InspectRecovery(recoveryGenesis, recoveryBlob, [], ReadRecovery);
+        Check(!empty.RecoveryRequired && reads == 0, "explicit empty enrolled store observation");
+        var clean = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], ReadRecovery);
+        Check(!clean.RecoveryRequired && clean.AuthenticatedThrough == 1 && clean.AnchoredThrough == 1 &&
+            lastOwned is not null && lastOwned.All(b => b == 0), "anchored recovery or owned buffer clearing");
+        reads = 0;
+        var pending = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne, stageTwo], ReadRecovery);
+        Check(pending.RecoveryRequired && pending.PendingGeneration == 2 && reads == 1,
+            "pending stage must require recovery without reading partial bytes");
+        var suffix = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne, nameTwo], ReadRecovery);
+        Check(suffix.RecoveryRequired && suffix.AuthenticatedThrough == 2 && suffix.AnchoredThrough == 1 &&
+            suffix.PendingGeneration is null, "unanchored authenticated suffix must not become committed");
+        var both = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne, nameTwo, stageThree], ReadRecovery);
+        Check(both.RecoveryRequired && both.PendingGeneration == 3 && both.AnchoredThrough == 1,
+            "combined interruption evidence lost");
+        Check(!recoveryLease.InspectRecovery(anchorTwo, recoveryBlob, [nameOne, nameTwo], ReadRecovery).RecoveryRequired,
+            "fully anchored generation chain refused");
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorTwo, recoveryBlob, [nameOne], ReadRecovery));
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, "wrong-root"u8, [nameOne], ReadRecovery));
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], _ => null));
+        var forkEnvelope = recoveryLease.Encode(1, recoveryGenesis.CopyAnchor().Tag, "fork"u8);
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], _ => forkEnvelope.ToArray()));
+        byte[] corrupt = envelopeOne.ToArray();
+        corrupt[0] ^= 1;
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], _ => corrupt));
+        Check(corrupt.All(b => b == 0), "refused owned envelope not cleared");
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], generation =>
+        {
+            recoveryCurrent = false;
+            return ReadRecovery(generation);
+        }));
+        Check(recoveryLease.IsRevoked && lastOwned is not null && lastOwned.All(b => b == 0),
+            "recovery authority loss failed to retire key or clear buffer");
+        recoveryCurrent = true;
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], ReadRecovery));
+    }
+    finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(recoveryRoot); }
+    Console.WriteLine("PASS: authenticated read-only library recovery observation and authority refusal");
+}
+
 file sealed class SyntheticRetainedResource : IDisposable
 {
     internal int Disposals { get; private set; }
