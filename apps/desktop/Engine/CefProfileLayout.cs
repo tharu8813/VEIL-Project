@@ -17,6 +17,7 @@ internal sealed class CefProfileLayout
     // the WebView2 browser-state.json. No file is created by this layout.
     internal string LibraryFile { get; }
     internal string LibraryStageFile { get; }
+    internal string LibraryGenerationRoot { get; }
 
     internal CefProfileLayout(string productRoot)
     {
@@ -30,6 +31,7 @@ internal sealed class CefProfileLayout
         LogFile = Path.Combine(Logs, "cef.log");
         LibraryFile = Path.Combine(EngineRoot, "library-state.json");
         LibraryStageFile = Path.Combine(EngineRoot, "library-state.stage");
+        LibraryGenerationRoot = Path.Combine(EngineRoot, "library-generations");
     }
 
     internal IEnumerable<string> Directories => [EngineRoot, Cache, Scratch, Logs];
