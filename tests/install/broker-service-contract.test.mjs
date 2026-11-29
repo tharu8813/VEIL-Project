@@ -156,3 +156,16 @@ test('legacy uninstall and failed install preserve all recovery data, even unkno
     assert.match(common, /function Assert-VeilNoRetainedLibraryRegistry[\s\S]*?AnchorContainerExists\(\) -or[\s\S]*?JournalContainerExists\(\) -or[\s\S]*?ClaimContainerExists\(\) -or[\s\S]*?TrustContainerExists\(\)/);
     assert.match(source, /if \(\$libraryPreparationAttempted -or \$dataCreated -or \(Test-Path -LiteralPath \$dataRoot\)\) \{ throw \$installError \}/);
 });
+
+
+test('enrollment review inspection is mutually exclusive with signed approval and never issues it', async () => {
+    const issuer = await readFile('scripts/approve-cef-library-enrollment.ps1','utf8');
+    const helper = await readFile('scripts/cef-library-review.ps1','utf8');
+    assert.match(issuer,/DefaultParameterSetName='Approve'[\s\S]*?ParameterSetName='Approve'[\s\S]*?ParameterSetName='Inspect'\)\]\[switch\]\$InspectReviewInputs/);
+    assert.match(issuer,/Global\\VEIL.PackageMaintenance[\s\S]*?WaitOne\(0\)[\s\S]*?AbandonedMutexException[\s\S]*?Assert-VeilApprovalIdle \$image[\s\S]*?ComputeHash\(\$imageStream\)[\s\S]*?Assert-VeilApprovalIdle \$image\s*Assert-VeilUnusedPreparation \$root\s*if \(\$PSCmdlet.ParameterSetName -eq 'Inspect'\) \{\s*Get-VeilLibraryReviewInputs \$registrationBytes \$store \$imageDigest\s*return\s*\}[\s\S]*?New-VeilLibraryApprovalBytes[\s\S]*?ShouldProcess[\s\S]*?FileMode\]::CreateNew/);
+    assert.match(issuer,/ServiceType -ne 'Own Process'[\s\S]*?ProcessId -ne 0[\s\S]*?Get-Process -Name 'Veil.Desktop','Veil.VolumeBroker','veil-vault'/);
+    assert.match(issuer,/finally \{\s*if \(\$held\) \{ \$mutex.ReleaseMutex\(\) \}\s*\$mutex.Dispose\(\)/);
+    const inspection = helper.slice(helper.indexOf('function Get-VeilLibraryReviewInputs'));
+    assert.match(inspection,/ComputeHash\(\$Registration\)[\s\S]*?historicalFreshnessVerified=\$false[\s\S]*?approvalIssued=\$false[\s\S]*?startupEnabled=\$false/);
+    assert.doesNotMatch(inspection,/VEILNEW1|ComputeSignature|FileMode|WriteAllBytes|Start-Service/);
+});
