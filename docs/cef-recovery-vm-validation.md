@@ -1,0 +1,39 @@
+# CEF recovery maintenance: disposable installed VM qualification
+
+Status: NOT RUN. This document and snapshot tooling do not authorize activation.
+
+## Bound trial and prerequisites
+
+Use an offline disposable VirtualBox Windows x64 guest with a known snapshot and no default route. Record the exact candidate commit, signed package inventory, guest UUID and a new trial GUID. The batch manifest and evidence output directory must be administrator-protected. Use the existing guest package and BitLocker procedures; use only synthetic data, a distinct standard user and an independent elevated administrator. Never reuse an actual user's credentials, private signing key or production VHDX. Restore the VM snapshot between destructive scenarios.
+
+The installed listener is hardcoded disabled and CEF startup is disabled. A separately reviewed VM-only candidate and a way to establish the real authenticated owner/library without activating production CEF are still needed for positive maintenance tests. Do not change the installed default or manually forge registry claims to manufacture passing results.
+
+## Preservation observations
+
+With the exact registered service stopped and disabled (or removed), all VEIL processes closed, and the registered VHDX detached, run from elevated Windows PowerShell 5.1 x64 in the guest source tree:
+
+    $trial = [guid]::NewGuid()
+    $guest = [guid](Get-CimInstance Win32_ComputerSystemProduct).UUID
+    $commit = '<exact 40 lowercase hex commit>'
+    .\tests\vm\guest-cef-recovery-preservation.ps1 -Stage Before -Trial $trial -Commit $commit -ExpectedGuest $guest -ConfirmDisposableOfflineVm
+
+After an installer action that is expected to leave recovery data unchanged, stop/disable the service if still installed, confirm detachment, and repeat with `-Stage After`. After an actual reboot with the service kept disabled, use `-Stage AfterReboot` with the same trial. Capture a separate baseline per scenario; never overwrite a failed or partial observation.
+
+The collector writes create-only JSON under C:\VEIL-Batch, records file/ACL digests in the library namespace and four native HKLM64 registry containers, and compares the full encrypted VHDX SHA-256. It can take substantial time for a large image. No mounting/decryption, repair, registry modification or actual maintenance request is performed. Equality shows only observed preservation at quiescent boundaries, not continuous integrity, installed authenticity or a signed approval. An empty/absent namespace must not be counted as coverage of the corresponding populated artifact; inspect inventory before accepting a trial. Full image hashes are for no-write preservation cases only; legitimate recovery mutations require their own expected-change evidence.
+
+## Required installed cases (all NOT RUN)
+
+| ID | Required observation |
+|---|---|
+| VM-R01 | Default installed maintenance pipe unavailable; ordinary WebView2 starts; CEF stays disabled. |
+| VM-R02 | Installed LocalSystem SCM service and exact native pipe identity; independent elevated administrator accepted only for a reviewed VM-only listener candidate. |
+| VM-R03 | Registered standard user, filtered administrator, same account, different session, remote client and fake server denied. |
+| VM-R04 | Real authenticated owner and existing clean library; export returns detached evidence only. |
+| VM-R05 | Forced exit after arm/stage/publish/anchor/clean with fresh process/service observations; quarantine persists. |
+| VM-R06 | Anchored-only review export and independently signed approval; mismatched registration, pin, signature, stale evidence and replay refused. |
+| VM-R07 | Valid approved finalization writes one durable claim, cleans only matching journal, leaves anchor and generation bytes unchanged; fresh authenticated append succeeds. |
+| VM-R08 | Cancellation, client loss and SCM stop during claim/journal transitions; unconfirmed receipt never triggers automatic retry. |
+| VM-R09 | Install/upgrade/interrupted update/rollback/removal preserve populated recovery files, registry claims and reviewer pin; use read-only snapshot tooling where no mutation expected. |
+| VM-R10 | Actual reboot preserves quarantine, claims, trust and encrypted VHDX; no silent reset or CEF activation. |
+
+For each case retain exact candidate SHA, package digest, guest UUID/boot, pre/post state and native command exit/receipt evidence, and label PASS/FAIL/NOT RUN. Independent review must inspect these artifacts and implementation, not merely a self-reported PASS. No result is claimed by CI. No activation until all required cases and independent security review are verified; if any are unavailable leave both gates disabled.
