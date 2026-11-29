@@ -535,7 +535,60 @@ foreach ($mode in @('valid','original-refusal','stage-refusal','installed-refusa
         $oldDigest = Get-VeilOwnerVmDigest $old
         $candidate = [pscustomobject]@{kind='VEIL-CEF-RECOVERY-OWNER-1';files=@([pscustomobject]@{name='Veil.Desktop.exe';sha256=$newPin})}
         $plan = New-VeilOwnerVmClientPinPlan ([Text.Encoding]::UTF8.GetString($old) | ConvertFrom-Json) $client $oldPin $candidate
+        # Exercise both a populated automatic Matches table and the successful
+        # regex path. Neither may replace the retained MatchCollection.
+        Check ('fixture' -match '^(fixture)
+        Check ([Text.Encoding]::UTF8.GetString($next) -ceq [Text.Encoding]::UTF8.GetString($old).Replace($oldPin,$newPin)) 'only client hash bytes replaced'
+        $bad = [Text.Encoding]::UTF8.GetBytes(('{"clientSha256":"'+$oldPin+'","clientSha256":"'+$oldPin+'"}'))
+        Check (Refused { New-VeilOwnerVmRegistrationBytes $bad $plan }) 'ambiguous client hash refused'
+        $verify = {
+            param($root)
+            if ($mode -eq 'stage-refusal' -or ($mode -eq 'installed-refusal' -and $root -eq $desktop)) { throw 'Synthetic candidate refusal.' }
+            if (-not (Test-Path -LiteralPath (Join-Path $root 'new.bin'))) { throw 'Missing candidate.' }
+            return $candidate
+        }
+        $verifyOld = {
+            param($root)
+            if ($mode -eq 'original-refusal' -or -not (Test-Path -LiteralPath (Join-Path $root 'old.bin'))) { throw 'Synthetic original refusal.' }
+        }
+        $idle = {
+            if ($mode -eq 'stale-config' -and (Test-Path -LiteralPath $original)) { [IO.File]::AppendAllText($config,' ') }
+        }
+        $write = {
+            param($path,$bytes)
+            if ($mode -eq 'binding-failure' -and $path.EndsWith('03-binding.bin')) { throw 'Synthetic binding failure.' }
+            $stream = [IO.File]::Open($path,[IO.FileMode]::CreateNew)
+            try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) }
+            finally { $stream.Dispose() }
+        }
+        $invoke = { Publish-VeilOwnerVmDesktop $stage $desktop $original $journal $config $client $oldDigest $oldPin $idle $verify $verifyOld $write }
+        $bindingPath = Join-Path $journal '03-binding.bin'
+        if ($mode -eq 'valid') {
+            & $invoke
+            Check ((Get-VeilOwnerVmDigest ([IO.File]::ReadAllBytes($config))) -ceq (Get-VeilOwnerVmDigest $next)) 'new registration exact'
+            $binding = [IO.File]::ReadAllBytes($bindingPath)
+            Check ($binding.Length -eq 72 -and [Text.Encoding]::ASCII.GetString($binding,0,8) -ceq 'VEILVMO1') 'owner binding exact format'
+            Check (Refused $invoke) 'owner publication replay refused'
+        } else {
+            Check (Refused $invoke) "owner publication refused: $mode"
+            Check (-not (Test-Path -LiteralPath $bindingPath)) 'failed owner publication never records binding'
+        }
+        $oldRoot = if (Test-Path -LiteralPath $original) { $original } else { $desktop }
+        Check ([IO.File]::ReadAllText((Join-Path $oldRoot 'old.bin')) -ceq 'original') 'original desktop preserved'
+        if (Test-Path -LiteralPath $journal) {
+            Check ((Get-VeilOwnerVmDigest ([IO.File]::ReadAllBytes((Join-Path $journal 'broker.previous.json')))) -ceq $oldDigest) 'original registration preserved'
+        }
+    } finally {
+        if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+    }
+}
+) 'automatic Matches fixture seeded'
         $next = New-VeilOwnerVmRegistrationBytes $old $plan
+        $alternatePlan = [ordered]@{previousSha256=$oldPin;candidateSha256=('d'*64)}
+        $alternate = New-VeilOwnerVmRegistrationBytes $old $alternatePlan
+        Check ([Text.Encoding]::UTF8.GetString($alternate) -ceq [Text.Encoding]::UTF8.GetString($old).Replace($oldPin,('d'*64))) 'repeated independent pin replacement preserves exact bytes'
+        $invalidPlan = [ordered]@{previousSha256=$oldPin;candidateSha256='invalid'}
+        Check (Refused { New-VeilOwnerVmRegistrationBytes $old $invalidPlan }) 'malformed new pin refused'
         Check ([Text.Encoding]::UTF8.GetString($next) -ceq [Text.Encoding]::UTF8.GetString($old).Replace($oldPin,$newPin)) 'only client hash bytes replaced'
         $bad = [Text.Encoding]::UTF8.GetBytes(('{"clientSha256":"'+$oldPin+'","clientSha256":"'+$oldPin+'"}'))
         Check (Refused { New-VeilOwnerVmRegistrationBytes $bad $plan }) 'ambiguous client hash refused'
