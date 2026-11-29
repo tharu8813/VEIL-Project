@@ -348,12 +348,21 @@ internal static class Native
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
 
+#if VEIL_CEF_RECOVERY_VM
+    internal static string AttachRegisteredImage(string path, string userSid)
+#else
     internal static void AttachRegisteredImage(string path, string userSid)
+#endif
     {
         // Keep the backing file admin-only while the mounted device grants access to the registered user.
         const uint vhdx = 3, attachReadWrite = 0x00020000, permanentLifetime = 4;
         var storage = new VirtualStorageType { DeviceId = vhdx, VendorId = new Guid("EC984AEC-A0F9-47E9-901F-71415A66345B") };
+#if VEIL_CEF_RECOVERY_VM
+        const uint getInfo = 0x00080000;
+        uint result = OpenVirtualDisk(ref storage, path, attachReadWrite | getInfo, 0, IntPtr.Zero, out var disk);
+#else
         uint result = OpenVirtualDisk(ref storage, path, attachReadWrite, 0, IntPtr.Zero, out var disk);
+#endif
         using (disk)
         {
             if (result != 0) throw new Win32Exception((int)result);
@@ -367,6 +376,18 @@ internal static class Native
                 if (result != 0) throw new Win32Exception((int)result);
             }
             finally { LocalFree(descriptor); }
+#if VEIL_CEF_RECOVERY_VM
+            // Query the very handle that performed the native attachment.
+            var device = new StringBuilder(256);
+            uint size = (uint)(device.Capacity * sizeof(char));
+            result = GetVirtualDiskPhysicalPath(disk, ref size, device);
+            if (result != 0) throw new Win32Exception((int)result);
+            if (size == 0 || size > device.Capacity * sizeof(char))
+                throw new InvalidDataException("Invalid virtual disk device path size.");
+            string observed = device.ToString();
+            _ = ParsePhysicalDiskNumber(observed);
+            return observed;
+#endif
         }
     }
 
@@ -401,6 +422,27 @@ internal static class Native
     // File ID observation only. A metadata handle permits legitimate VHDX
     // writes; matching IDs are not proof of unchanged bytes or attachment.
     internal readonly record struct RegisteredImageIdentity(uint VolumeSerial, ulong FileIndex);
+
+    // Accept only the documented PhysicalDrive decimal device namespace.
+    // No arbitrary path or path-derived fallback is valid.
+    internal static uint ParsePhysicalDiskNumber(string? path)
+    {
+        const string prefix = @"\\.\PhysicalDrive";
+        if (path is null || !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !uint.TryParse(path.AsSpan(prefix.Length), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out uint number) ||
+            !string.Equals(path, prefix + number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid physical disk device path.");
+        return number;
+    }
+
+    internal static void RequirePhysicalDiskMatch(string expected, string? observed, uint? diskNumber)
+    {
+        uint expectedNumber = ParsePhysicalDiskNumber(expected);
+        if (ParsePhysicalDiskNumber(observed) != expectedNumber || diskNumber != expectedNumber)
+            throw new UnauthorizedAccessException("Mounted disk device identity changed.");
+    }
 
     internal static SafeFileHandle OpenRegisteredImageIdentity(string path)
     {
@@ -500,6 +542,11 @@ internal static class Native
     [DllImport("virtdisk.dll", CharSet = CharSet.Unicode)]
     private static extern uint OpenVirtualDisk(ref VirtualStorageType storage, string path, uint access,
         uint flags, IntPtr parameters, out SafeFileHandle disk);
+
+#if VEIL_CEF_RECOVERY_VM
+    [DllImport("virtdisk.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint GetVirtualDiskPhysicalPath(SafeFileHandle disk, ref uint pathSizeInBytes, StringBuilder path);
+#endif
 
     [DllImport("virtdisk.dll")]
     private static extern uint AttachVirtualDisk(SafeFileHandle disk, IntPtr securityDescriptor, uint flags,
