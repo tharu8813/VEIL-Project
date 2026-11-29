@@ -76,7 +76,7 @@ jobs:
             throw 'Recovery VM build marker mismatch.'
           }
           $exe = Join-Path (Split-Path $candidate.Path) 'Veil.VolumeBroker.exe'
-          foreach ($argsText in @('--unknown','--service','--cef-recovery-export --confirm-maintenance','--cef-recovery-finalize --confirm-maintenance')) {
+          foreach ($argsText in @('--unknown','--service','--cef-recovery-export --confirm-maintenance','--cef-recovery-finalize --confirm-maintenance','--cef-recovery-probe-server --confirm-maintenance')) {
             $child = Start-Process -FilePath $exe -ArgumentList $argsText -PassThru
             try {
               if (-not $child.WaitForExit(10000)) { $child.Kill(); throw 'VM candidate refusal timed out.' }
