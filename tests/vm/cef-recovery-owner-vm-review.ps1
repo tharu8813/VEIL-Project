@@ -63,7 +63,7 @@ function Test-VeilOwnerReviewBundle([string]$Root,[string]$FinalSha256,[string]$
     $common = @('state','startupEnabled','recoveryTest','commit','guest','manifestSha256','ownerManifestSha256','machine')
     Assert-VeilOwnerReviewFields $intent.record $common
     Assert-VeilOwnerReviewFields $observed.record ($common + @('brokerPid','ownerPid','exitCode','attachedObserved','detachedObserved',
-        'brokerCreatedFileTime','ownerCreatedFileTime','ownerSessionId','brokerEvidenceSha256','brokerAuthorityCorrelated','independentAuthorityProof'))
+        'brokerCreatedFileTime','ownerCreatedFileTime','ownerSessionId','diskNumber','brokerEvidenceSha256','brokerAuthorityCorrelated','independentAuthorityProof'))
     Assert-VeilOwnerReviewFields $final.record ($common + @('independentAuthorityProof','ownerObservationSha256'))
     foreach ($entry in @($intent.record,$observed.record,$final.record)) {
         if ($entry.commit -cne $Commit -or $entry.guest -cne $Guest.ToString('D') -or
@@ -82,8 +82,8 @@ function Test-VeilOwnerReviewBundle([string]$Root,[string]$FinalSha256,[string]$
         $final.record.independentAuthorityProof -isnot [bool] -or $final.record.independentAuthorityProof -or
         $o.brokerPid -isnot [int] -or $o.ownerPid -isnot [int] -or
         $o.brokerCreatedFileTime -isnot [long] -or $o.ownerCreatedFileTime -isnot [long] -or
-        $o.ownerSessionId -isnot [int]) { throw 'Owner observation chain mismatch.' }
-    Assert-VeilRecoveryOwnerVmEvidence $receipt.record $intent.sha256 $o.brokerPid $o.brokerCreatedFileTime $o.ownerPid $o.ownerCreatedFileTime $o.ownerSessionId
+        $o.ownerSessionId -isnot [int] -or $o.diskNumber -isnot [int] -or $o.diskNumber -lt 0) { throw 'Owner observation chain mismatch.' }
+    Assert-VeilRecoveryOwnerVmEvidence $receipt.record $intent.sha256 $o.brokerPid $o.brokerCreatedFileTime $o.ownerPid $o.ownerCreatedFileTime $o.ownerSessionId $o.diskNumber
     # A second read rejects changes during collection; no live VM claims.
     foreach ($entry in @(@('01-intent.json',$intent.sha256),@('02-owner-observed.json',$observed.sha256),
         @('03-stopped-verified.json',$final.sha256),@('broker-owner-observed.json',$receipt.sha256))) {
