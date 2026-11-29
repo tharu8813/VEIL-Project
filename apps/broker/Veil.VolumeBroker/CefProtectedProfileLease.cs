@@ -432,6 +432,91 @@ internal sealed class CefProtectedProfileLease : IDisposable
         }
     }
 
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    // Test-only lifetime; the caller retains the token, profile and snapshot
+    // until the transaction returns. No installed write entry point.
+    internal LibraryAppendAccessFixture AuthorizeLibraryAppendFixture(
+        SafeAccessTokenHandle access, CefLibraryAnchorState anchor)
+    {
+        CefProtectedDirectoryLease.LibraryRecoverySnapshot? snapshot = null;
+        try
+        {
+            RequireUserAccess(access);
+            snapshot = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(
+                layout.LibraryGenerationRoot, volume, readStatus, authorityCurrent, anchor);
+            var append = new LibraryAppendAccessFixture(this, snapshot, access);
+            append.RequireCurrent();
+            return append;
+        }
+        catch
+        {
+            retired = true;
+            snapshot?.Dispose();
+            throw;
+        }
+    }
+
+    internal sealed class LibraryAppendAccessFixture : IDisposable
+    {
+        private readonly CefProtectedProfileLease owner;
+        private readonly CefProtectedDirectoryLease.LibraryRecoverySnapshot snapshot;
+        private readonly SafeAccessTokenHandle access;
+        private bool disposed;
+
+        internal LibraryAppendAccessFixture(CefProtectedProfileLease owner,
+            CefProtectedDirectoryLease.LibraryRecoverySnapshot snapshot, SafeAccessTokenHandle access)
+        {
+            this.owner = owner;
+            this.snapshot = snapshot;
+            this.access = access;
+        }
+
+        internal string Root => owner.layout.LibraryGenerationRoot;
+
+        // During mutation, do not reopen the exclusive staged file through
+        // the general tree walker. The transaction separately checks the
+        // exact generation namespace and the original stage handle.
+        private void RequireOwner()
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            ObjectDisposedException.ThrowIf(owner.disposed, owner);
+            if (owner.retired || owner.profileLock is null || access.IsClosed || access.IsInvalid)
+                throw new UnauthorizedAccessException("Append fixture lifetime unavailable.");
+            RequireAuthority(owner.volume, owner.readStatus, owner.authorityCurrent);
+            foreach (var directory in owner.directories) directory.RequireCurrent(owner.readStatus);
+            owner.profileLock.RequireCurrent(owner.readStatus);
+            owner.RequireLog();
+        }
+
+        internal bool RequireCurrent()
+        {
+            try
+            {
+                RequireOwner();
+                WindowsIdentity.RunImpersonated(access, () => snapshot.RequireUserAppendAccessFixture());
+                RequireOwner();
+                return true;
+            }
+            catch { owner.retired = true; throw; }
+        }
+
+        internal CefProtectedDirectoryLease.LibraryStageFixture CreateStage(int generation, ReadOnlySpan<byte> encoded,
+            Func<bool> transactionCurrent)
+        {
+            RequireCurrent();
+            return CefProtectedDirectoryLease.LibraryStageFixture.Create(Root, owner.volume,
+                owner.readStatus, () => transactionCurrent() && RequireCurrent(), generation, encoded, access);
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            snapshot.Dispose();
+        }
+    }
+#endif
+
     // Read-only snapshot, not a permit. No native creation path consumes
     // this plan yet; the future caller must retain this lease through drain.
     internal IReadOnlyDictionary<string, string?> VerifiedEnvironment()
