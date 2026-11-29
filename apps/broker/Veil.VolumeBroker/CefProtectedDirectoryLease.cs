@@ -518,9 +518,9 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
                 // FILE_OPEN_REPARSE_POINT. No sharing, no delete-on-close.
                 int status = NtCreateFile(out var file, 0xC0110000, ref attributes,
                     out var io, IntPtr.Zero, 0x80, 0, 2, 0x00200060, IntPtr.Zero, 0);
-                if (status != 0 || file.IsInvalid || io.Information.ToUInt64() != 2)
+                if (status != 0 || file is null || file.IsInvalid || io.Information.ToUInt64() != 2)
                 {
-                    file.Dispose();
+                    file?.Dispose();
                     if (status != 0)
                         throw new Win32Exception(unchecked((int)RtlNtStatusToDosError(status)), "Relative stage creation refused.");
                     throw new UnauthorizedAccessException("Relative stage was not newly created.");
