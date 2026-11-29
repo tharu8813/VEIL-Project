@@ -161,6 +161,26 @@ internal sealed class CefRegisteredProfileLease : IDisposable
             throw;
         }
     }
+    // Not invoked by broker startup or enrollment yet. A future caller
+    // must retain an independently claimed approval across this mutation.
+    internal void ProvisionLibraryGenerationRoot(CefProcessTokenObserver.LaunchTokenLease token, Func<bool> approved)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(approved);
+        RequireCurrent();
+        try
+        {
+            token.ProvisionLibraryGenerationRoot(profile, () =>
+            {
+                RequireCurrent();
+                return approved();
+            });
+            RequireCurrent();
+            token.RequireCurrent();
+        }
+        catch { retired = true; throw; }
+    }
+
     // Disconnected read-only bridge. Caller supplies independently trusted
     // root-bound anchor/key and serializes with broker ownership changes.
     internal CefLibraryRecoveryObservation ObserveLibraryRecovery(
