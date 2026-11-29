@@ -161,7 +161,19 @@ function Observe-Owner([int]$BrokerId) {
     Write-Host ('As the registered standard user, start: "{0}"{1}' -f $client,$arguments)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $owner = $null
+    $serviceProcess = $null
     try {
+        $serviceProcess = Get-Process -Id $BrokerId
+        [void]$serviceProcess.Handle
+        if ($serviceProcess.HasExited -or $serviceProcess.Path -ine $exe -or $serviceProcess.SessionId -ne 0) {
+            throw 'Unexpected retained broker process.'
+        }
+        $brokerCreated = $serviceProcess.StartTime.ToUniversalTime().ToFileTimeUtc()
+        $intentPath = Join-Path $trial '01-intent.json'
+        Assert-VeilAdminPath $intentPath
+        $intentBytes = [IO.File]::ReadAllBytes($intentPath)
+        if ($intentBytes.Length -le 0 -or $intentBytes.Length -gt 65536) { throw 'Invalid trial intent size.' }
+        $intentDigest = Get-VeilOwnerVmDigest $intentBytes
         while ($clock.Elapsed.TotalSeconds -lt 120) {
             if ((Observe-Running) -ne $BrokerId) { throw 'Broker changed.' }
             $items = @(Get-CimInstance Win32_Process -Filter "Name='Veil.Desktop.exe'")
@@ -176,6 +188,8 @@ function Observe-Owner([int]$BrokerId) {
                     $item.CommandLine -ine ('"'+$client+'"'+$arguments)) { throw 'Unexpected owner process.' }
                 $sid = Invoke-CimMethod -InputObject $item -MethodName GetOwnerSid
                 if ($sid.ReturnValue -ne 0 -or $sid.Sid -ne $registeredSid.Value) { throw 'Wrong owner account.' }
+                $ownerCreated = $owner.StartTime.ToUniversalTime().ToFileTimeUtc()
+                $ownerSession = $owner.SessionId
                 break
             }
             Start-Sleep -Seconds 1
@@ -184,7 +198,7 @@ function Observe-Owner([int]$BrokerId) {
         $clock.Restart()
         $attached = $false
         while ($clock.Elapsed.TotalSeconds -lt 600) {
-            if ((Observe-Running) -ne $BrokerId) { throw 'Broker changed.' }
+            if ($serviceProcess.HasExited -or (Observe-Running) -ne $BrokerId) { throw 'Broker changed.' }
             if ($owner.HasExited) { break }
             if (@(Get-Process -Name 'Veil.Desktop' -ErrorAction SilentlyContinue).Count -ne 1) { throw 'Unexpected desktop count.' }
             if ((Get-DiskImage -ImagePath $image).Attached -and -not $attached) {
@@ -198,9 +212,20 @@ function Observe-Owner([int]$BrokerId) {
         }
         Assert-Detached
         Assert-OwnerCandidate
-        return [pscustomobject]@{ownerPid=$owner.Id;exitCode=$owner.ExitCode;attachedObserved=$true;detachedObserved=$true}
+        if ($serviceProcess.HasExited -or (Observe-Running) -ne $BrokerId) { throw 'Broker changed.' }
+        [void](Read-VeilOwnerVmRegistration $intentPath $intentDigest)
+        $receiptPath = Join-Path $trial 'broker-owner-observed.json'
+        Assert-VeilAdminPath $receiptPath
+        if ((Get-Item -LiteralPath $receiptPath).Length -gt 65536) { throw 'Oversized broker evidence.' }
+        $receiptBytes = [IO.File]::ReadAllBytes($receiptPath)
+        if ($receiptBytes.Length -le 0 -or $receiptBytes.Length -gt 65536) { throw 'Invalid broker evidence size.' }
+        $receipt = [Text.UTF8Encoding]::new($false,$true).GetString($receiptBytes) | ConvertFrom-Json
+        Assert-VeilRecoveryOwnerVmEvidence $receipt $intentDigest $BrokerId $brokerCreated $owner.Id $ownerCreated $ownerSession
+        return [pscustomobject]@{ownerPid=$owner.Id;exitCode=$owner.ExitCode;attachedObserved=$true;detachedObserved=$true
+            brokerEvidenceSha256=(Get-VeilOwnerVmDigest $receiptBytes)}
     } finally {
         if ($null -ne $owner) { $owner.Dispose() }
+        if ($null -ne $serviceProcess) { $serviceProcess.Dispose() }
     }
 }
 
@@ -254,7 +279,7 @@ try {
         $record.Add('machine',$ExpectedMachine.ToString('D'))
         Write-VeilRecoveryVmRecord (Join-Path $trial $name) ([Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Depth 5 -Compress)))
     }
-    Write-Host 'Owner lifecycle observed and disabled/stopped state verified. Independent authority and recovery tests NOT RUN.'
+    Write-Host 'Owner lifecycle and broker evidence correlated; disabled/stopped state verified. Independent review and recovery tests NOT RUN.'
 } finally {
     if ($held) { $mutex.ReleaseMutex() }
     $mutex.Dispose()
