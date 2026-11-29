@@ -104,6 +104,11 @@ function Assert-VeilNoRecoveryVmPublication {
 }
 
 function Assert-VeilNotRecoveryVmBroker([string]$Root) {
+    $desktop = Join-Path $Root 'Desktop\Veil.Desktop.dll'
+    if ((Test-Path -LiteralPath $desktop) -and
+        [Diagnostics.FileVersionInfo]::GetVersionInfo($desktop).ProductName -ceq 'VEIL CEF Recovery Owner VM Only') {
+        throw 'Recovery VM-only desktop refused in ordinary package.'
+    }
     $dll = Join-Path $Root 'Broker\Veil.VolumeBroker.dll'
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductName -ceq 'VEIL CEF Recovery VM Validation Only') {
         throw 'Recovery VM-only broker refused in ordinary package.'
