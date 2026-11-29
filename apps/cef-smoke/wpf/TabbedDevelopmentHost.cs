@@ -456,6 +456,126 @@ internal sealed class TabbedDevelopmentHost
         if (fixture is not null) { result = 41; window.Dispatcher.BeginInvoke(new Action(BeginShutdown)); }
     }
 
+    private enum TransferOutcome { Rejected, Moved, RolledBack, RecoveryFailed }
+
+    private bool IsTransferIdle() =>
+        !shuttingDown && !windowClosed && window.IsLoaded && !browserFullscreen &&
+        !pageExitPending && !findInFlight && !nativeShortcutQueued && retired.Count == 0 &&
+        tabs.All(item => !item.Closing && !item.Header.IsMouseCaptured &&
+            item.Header.ContextMenu?.IsOpen != true && item.PendingNavigationId == 0 &&
+            item.View.IsPageFullScreen == false);
+
+    private void RestoreTransferSelection(Tab? selected)
+    {
+        active = null;
+        if (selected is not null && AcceptTabEvent(selected)) Select(selected);
+        else
+        {
+            address.Clear();
+            status.Text = "";
+            RefreshToolbar();
+        }
+    }
+
+    // Only the synthetic root may exercise this transaction until the actual
+    // HWND/browser runtime and interactive transfer are independently verified.
+    private TransferOutcome TryFixtureTabTransfer(TabbedDevelopmentHost source,
+        TabbedDevelopmentHost destination, Tab tab, bool forceRollback = false)
+    {
+        if (fixture is null || !session.IsFixture || !ReferenceEquals(session, source.session) ||
+            !ReferenceEquals(session, destination.session) || ReferenceEquals(source, destination) ||
+            !session.Contains(source) || !session.Contains(destination) ||
+            !source.IsTransferIdle() || !destination.IsTransferIdle() ||
+            !source.AcceptTabEvent(tab) || destination.tabs.Contains(tab) ||
+            !source.pages.Children.Contains(tab.View.Element) ||
+            !source.strip.Children.Contains(tab.Header) ||
+            destination.pages.Children.Contains(tab.View.Element) ||
+            destination.strip.Children.Contains(tab.Header))
+            return TransferOutcome.Rejected;
+
+        ulong id = tab.View.NativeHandle;
+        nint hwnd = tab.View.Handle;
+        if (!tab.View.HasObservedWindowParent(id, hwnd, source.window)) return TransferOutcome.Rejected;
+        var element = tab.View.Element;
+        int tabIndex = source.tabs.IndexOf(tab);
+        int pageIndex = source.pages.Children.IndexOf(element);
+        int headerIndex = source.strip.Children.IndexOf(tab.Header);
+        var sourceSelection = source.active;
+        var destinationSelection = destination.active;
+        var url = tab.View.Source;
+        var title = tab.View.DocumentTitle;
+        ulong navigation = tab.LastNavigationId;
+        uint live = CefNative.VeilCefLiveViewCount();
+
+        bool Preserved(TabbedDevelopmentHost owner) =>
+            tab.View.HasObservedWindowParent(id, hwnd, owner.window) &&
+            tab.View.Source == url && tab.View.DocumentTitle == title &&
+            tab.LastNavigationId == navigation && tab.PendingNavigationId == 0 &&
+            CefNative.VeilCefLiveViewCount() == live;
+
+        source.shortcutEpoch = destination.shortcutEpoch = new();
+        source.InvalidateFindUi();
+        destination.InvalidateFindUi();
+        tab.View.InvalidateFixtureLoginContext();
+        tab.Owner = null;
+        try
+        {
+            element.Visibility = Visibility.Hidden;
+            source.pages.Children.Remove(element);
+            source.strip.Children.Remove(tab.Header);
+            source.tabs.RemoveAt(tabIndex);
+            destination.pages.Children.Add(element);
+            destination.strip.Children.Insert(destination.strip.Children.Count - 2, tab.Header);
+            destination.tabs.Add(tab);
+            if (!Preserved(destination) || forceRollback)
+                throw new InvalidOperationException("Fixture transfer not committed.");
+
+            // Publish exactly one owner only after the existing native view
+            // has been observed beneath the destination window.
+            tab.Owner = destination;
+            var remaining = ReferenceEquals(sourceSelection, tab) ? source.AdjacentTab(tabIndex) : sourceSelection;
+            source.RestoreTransferSelection(remaining);
+            destination.RestoreTransferSelection(tab);
+            if (!Preserved(destination) || CurrentTabOwner(tab) != destination)
+                throw new InvalidOperationException("Fixture transfer publication failed.");
+            return TransferOutcome.Moved;
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
+        {
+            tab.Owner = null;
+            // Restore registry ownership first so failure cleanup still has
+            // one authoritative owner, even if visual restoration throws.
+            destination.tabs.Remove(tab);
+            if (!source.tabs.Contains(tab)) source.tabs.Insert(tabIndex, tab);
+            try
+            {
+                if (destination.pages.Children.Contains(element)) destination.pages.Children.Remove(element);
+                if (destination.strip.Children.Contains(tab.Header)) destination.strip.Children.Remove(tab.Header);
+                if (!source.pages.Children.Contains(element)) source.pages.Children.Insert(pageIndex, element);
+                if (!source.strip.Children.Contains(tab.Header)) source.strip.Children.Insert(headerIndex, tab.Header);
+                tab.Owner = source;
+                source.RestoreTransferSelection(sourceSelection);
+                destination.RestoreTransferSelection(destinationSelection);
+                if (Preserved(source) && CurrentTabOwner(tab) == source &&
+                    source.tabs.IndexOf(tab) == tabIndex &&
+                    source.pages.Children.IndexOf(element) == pageIndex &&
+                    source.strip.Children.IndexOf(tab.Header) == headerIndex)
+                    return TransferOutcome.RolledBack;
+            }
+            catch (Exception restoreError) when (restoreError is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
+            {
+                Log("Fixture transfer restoration failed: " + restoreError.GetType().Name);
+            }
+            finally
+            {
+                tab.Owner = source;
+                tab.View.InvalidateFixtureLoginContext();
+            }
+            Log("Fixture transfer recovery could not prove native identity; stopping fixture.");
+            return TransferOutcome.RecoveryFailed;
+        }
+    }
+
     // Offscreen test only. The source remains the tab/callback owner.
     // No CEF pump or user-facing transfer during this synchronous round trip.
     private bool ProbeFixtureWindowReparent(TabbedDevelopmentHost source, Tab tab)
@@ -1551,6 +1671,48 @@ internal sealed class TabbedDevelopmentHost
                 first!.View.NativeHandle != firstId || address.Text != Url("/tabs-after-close") ||
                 CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
             Log("Offscreen HWND reparent round trip preserved native view and loaded page");
+            if (TryFixtureTabTransfer(fixtureChild, fixtureChild, restoredTab) != TransferOutcome.Rejected ||
+                TryFixtureTabTransfer(fixtureChild, this, restoredTab, forceRollback: true) != TransferOutcome.RolledBack ||
+                CurrentTabOwner(restoredTab) != fixtureChild || fixtureChild.active != restoredTab ||
+                active != first || tabs.Count != 1 || fixtureChild.tabs.Count != 1 ||
+                !restoredTab.View.HasObservedWindowParent(fixtureChildId, fixtureChildHwnd, fixtureChild.window) ||
+                fixtureChild.address.Text != Url("/tabs-window-reparent") || address.Text != Url("/tabs-after-close"))
+            { Fail(); return; }
+            Log("Fixture transfer refusal and forced rollback restored original owner and selection");
+            if (TryFixtureTabTransfer(fixtureChild, this, restoredTab) != TransferOutcome.Moved)
+            { Fail(); return; }
+            phase = 108;
+        }
+        else if (phase == 108 && fixtureChild?.first is { } transferredTab)
+        {
+            if (CurrentTabOwner(transferredTab) != this || fixtureChild.AcceptTabEvent(transferredTab) ||
+                !transferredTab.View.HasObservedWindowParent(fixtureChildId, fixtureChildHwnd, window) ||
+                transferredTab.View.Source != Url("/tabs-window-reparent") ||
+                transferredTab.View.DocumentTitle != "TAB_WINDOW_REPARENT" ||
+                active != transferredTab || address.Text != Url("/tabs-window-reparent") ||
+                tabs.Count != 2 || fixtureChild.tabs.Count != 0 || fixtureChild.active is not null ||
+                CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
+            // The actual header subscription must now select through the new owner.
+            Select(first!);
+            transferredTab.Header.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (active != transferredTab || fixtureChild.active is not null ||
+                first!.View.NativeHandle != firstId || address.Text != Url("/tabs-window-reparent"))
+            { Fail(); return; }
+            Log("Fixture live tab transfer preserved native identity and routed header to destination");
+            if (TryFixtureTabTransfer(this, fixtureChild, transferredTab) != TransferOutcome.Moved)
+            { Fail(); return; }
+            phase = 109;
+        }
+        else if (phase == 109 && fixtureChild?.first is { } returnedTab)
+        {
+            if (CurrentTabOwner(returnedTab) != fixtureChild || AcceptTabEvent(returnedTab) ||
+                !returnedTab.View.HasObservedWindowParent(fixtureChildId, fixtureChildHwnd, fixtureChild.window) ||
+                returnedTab.View.Source != Url("/tabs-window-reparent") ||
+                returnedTab.View.DocumentTitle != "TAB_WINDOW_REPARENT" ||
+                active != first || first!.View.NativeHandle != firstId || address.Text != Url("/tabs-after-close") ||
+                fixtureChild.active != returnedTab || tabs.Count != 1 || fixtureChild.tabs.Count != 1 ||
+                CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
+            Log("Fixture return transfer restored both windows with the same loaded view");
             fixtureChild.window.Close(); // Normal window close, not forced disposal.
             phase = 105;
         }
