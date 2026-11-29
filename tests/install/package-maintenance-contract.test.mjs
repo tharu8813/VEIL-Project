@@ -82,3 +82,24 @@ test('package cleanup cannot target registration or unknown recovery evidence', 
     assert.match(maintenance, /if \(\$RecoverInterruptedUpdate\)[\s\S]*?Assert-VeilUpdateJournalInventory \$journal[\s\S]*?Assert-CommitMarker/);
     assert.match(maintenance, /Existing installation\/registration requires administrator recovery, not a fresh install\.[\s\S]*?Assert-VeilNoRetainedLibraryRegistry[\s\S]*?\$manifest=Copy-StagedPackage/);
 });
+
+
+test('VM preservation observer is offline, read-only and never grants activation', async () => {
+    const guest = await readFile('tests/vm/guest-cef-recovery-preservation.ps1','utf8');
+    const evidence = await readFile('tests/vm/cef-recovery-evidence.ps1','utf8');
+    const registry = await readFile('tests/vm/CefRecoveryRegistrySnapshot.cs','utf8');
+    const lifetime = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceLifetime.cs','utf8');
+    assert.match(guest,/ConfirmDisposableOfflineVm[\s\S]*?!?\$guest\.virtualBox[\s\S]*?\$guest\.noDefaultRoute[\s\S]*?ExpectedGuest[\s\S]*?manifest\.commit -cne \$Commit/);
+    assert.match(guest,/State -ne 'Stopped'[\s\S]*?StartMode -ne 'Disabled'[\s\S]*?Get-DiskImage -ImagePath \$image\)\.Attached/);
+    assert.match(guest,/Get-DetachedImageDigest[\s\S]*?Get-VeilRecoveryFileRows \$data[\s\S]*?RecoveryRegistrySnapshot\]::Capture\(\)[\s\S]*?Assert-VeilRecoveryRowsEqual[\s\S]*?Write-VeilRecoverySnapshot \$output \$snapshot[\s\S]*?Assert-VeilRecoveryPreserved/);
+    assert.match(registry,/RegistryHive.LocalMachine, RegistryView.Registry64/);
+    assert.match(registry,/RegOpenKeyExW\(parent.Handle, name, OpenLink, Read64/);
+    assert.match(registry,/error == 2 && absentAllowed/);
+    assert.match(registry,/RegQueryValueExW[\s\S]*?size > 16384[\s\S]*?Digest\(bytes\)[\s\S]*?Array.Clear/);
+    assert.match(evidence,/ReparsePoint[\s\S]*?FileMode\]::Open,[\s\S]*?FileAccess\]::Read[\s\S]*?ComputeHash\(\$stream\)/);
+    assert.match(evidence,/Before\.boot -ceq \$After\.boot[\s\S]*?Assert-VeilRecoveryRowsEqual @\(\$Before\.files\)[\s\S]*?Assert-VeilRecoveryRowsEqual @\(\$Before\.registry\)/);
+    assert.match(evidence,/FileMode\]::CreateNew[\s\S]*?Flush\(\$true\)/);
+    assert.doesNotMatch(guest + evidence, /Start-Service|Mount-DiskImage|Remove-Item|Set-ItemProperty|CryptUnprotectData/);
+    assert.doesNotMatch(registry,/RegCreateKey|RegSetValue|RegDelete|SetValue\(|DeleteSubKey/);
+    assert.match(lifetime,/InstalledEnabled => false/);
+});
