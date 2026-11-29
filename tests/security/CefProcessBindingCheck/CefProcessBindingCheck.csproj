@@ -38,6 +38,7 @@
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryGenerationEnvelope.cs" Link="CefLibraryGenerationEnvelope.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryKeyLease.cs" Link="CefLibraryKeyLease.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs" Link="CefLibraryProtectedRootLease.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootEnrollment.cs" Link="CefLibraryProtectedRootEnrollment.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRegistrationLease.cs" Link="CefLibraryRegistrationLease.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryAnchorState.cs" Link="CefLibraryAnchorState.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryCommitTransaction.cs" Link="CefLibraryCommitTransaction.cs" />
