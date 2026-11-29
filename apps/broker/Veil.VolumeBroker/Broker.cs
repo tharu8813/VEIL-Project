@@ -746,6 +746,59 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { CryptographicOperations.ZeroMemory(owned); }
     }
 
+    // Dormant explicit recovery entry. A future independently authorized
+    // maintenance caller must supply fresh authority; no IPC/startup/unlock
+    // handler calls this. Never reset the existing commit coordinator.
+    private async Task<CefLibraryRecoveryFinalizationResult> FinalizeRegisteredLibraryRecoveryAsync(
+        object expectedGeneration, Func<bool> independentlyAuthorized, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(independentlyAuthorized);
+        try { await serial.WaitAsync(cancellation).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        { return CefLibraryRecoveryFinalizationResult.Refused; }
+        bool admitted = false;
+        var receipt = CefLibraryRecoveryFinalizationResult.Refused;
+        try
+        {
+            bool IdleOwner() => !cancellation.IsCancellationRequested && !config.Development &&
+                !diagnosticRelock.Pending && !diagnosticSession.Occupied && pendingCefChild is null &&
+                completedPreflight is null && unresolvedCefStops.Count == 0 &&
+                ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration);
+            bool Authorized() => IdleOwner() && independentlyAuthorized() && IdleOwner();
+            if (!Authorized() || authenticatedOwner is not { } owner ||
+                authenticatedOwnerHandle is not { } ownerHandle)
+                return receipt;
+            admitted = true;
+            using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
+            bool Current()
+            {
+                if (!Authorized()) return false;
+                token.RequireCurrent();
+                return Authorized();
+            }
+            using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
+                config.PipeName, backend.Status, Current);
+            receipt = profile.FinalizeLibraryRecovery(token, Current);
+            return receipt;
+        }
+        catch when (receipt is CefLibraryRecoveryFinalizationResult.Finalized or
+            CefLibraryRecoveryFinalizationResult.CompletionUncertain or CefLibraryRecoveryFinalizationResult.RecoveryRequired)
+        {
+            return receipt;
+        }
+        finally
+        {
+            try
+            {
+                // All admitted attempts require a new authenticated owner,
+                // even an exact finalized receipt; no same-session append.
+                if (admitted && ReferenceEquals(unlockOwner, expectedGeneration))
+                    ClearAuthenticatedOwner();
+            }
+            finally { serial.Release(); }
+        }
+    }
+
     private static string? LockCode(LockResult result) => result switch
     {
         LockResult.Locked => null,
