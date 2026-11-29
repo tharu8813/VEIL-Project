@@ -2466,7 +2466,7 @@ test('recovery maintenance admits one independently elevated administrator conne
 });
 
 
-test('maintenance transport is a separate local one-message endpoint with no active caller', async () => {
+test('maintenance transport is a separate local one-message endpoint with disabled service lifecycle', async () => {
     const transport = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceTransport.cs', 'utf8');
     const reply = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceReply.cs', 'utf8');
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
@@ -2479,11 +2479,11 @@ test('maintenance transport is a separate local one-message endpoint with no act
     assert.match(transport, /CreateInstalled\(\)[\s\S]*?WindowsIdentity.GetCurrent\(true\)[\s\S]*?!identity.IsSystem[\s\S]*?Environment.ProcessPath, installed[\s\S]*?return Create\(PipeName, Descriptor\)/);
     assert.match(transport, /CreateNamedPipeW\([\s\S]*?Duplex \| First \| Overlapped,\s*Message \| ReadMessage \| RejectRemote, 1, 4096, 4096/);
     assert.match(transport, /ReadRequestAsync[\s\S]*?CancelAfter\(TimeSpan.FromSeconds\(5\)\)[\s\S]*?PipeTransmissionMode.Message[\s\S]*?new byte\[CefRecoveryMaintenanceRequest.Size \+ 1\][\s\S]*?ReadAsync[\s\S]*?count != CefRecoveryMaintenanceRequest.Size \|\| !pipe.IsMessageComplete[\s\S]*?CefRecoveryMaintenanceRequest.Parse\(exact\)/);
-    assert.equal([...transport.matchAll(/pipe\.ReadAsync\(/g)].length, 1);
+    assert.equal([...transport.matchAll(/pipe\.ReadAsync\(/g)].length, 2);
     assert.match(reply, /HeaderSize = 9[\s\S]*?MaximumSize = HeaderSize \+ CefLibraryRecoveryReviewExport.Size[\s\S]*?VEILMNR1/);
     const endpoint = broker.slice(broker.indexOf('private async Task ServeRecoveryMaintenanceOnceAsync('), broker.indexOf('private static string? LockCode'));
-    assert.match(endpoint, /CreateInstalled\(\)[\s\S]*?WaitForConnectionAsync\(stop\)[\s\S]*?ReadRequestAsync\(pipe, stop\)[\s\S]*?CefRecoveryMaintenanceConnection.Open\(pipe, request\)[\s\S]*?DispatchRecoveryMaintenanceAsync\(connection, stop\)[\s\S]*?FromResult\(operation, result.Export, result.Finalization\)[\s\S]*?CompletionUncertain[\s\S]*?WriteReplyAsync\(pipe, reply\)/);
-    assert.equal([...broker.matchAll(/\bServeRecoveryMaintenanceOnceAsync\(/g)].length, 1);
+    assert.match(endpoint, /ReadRequestAsync\(pipe, stop\)[\s\S]*?CefRecoveryMaintenanceConnection.Open\(pipe, request\)[\s\S]*?DispatchRecoveryMaintenanceAsync\(connection, stop\)[\s\S]*?FromResult\(operation, result.Export, result.Finalization\)[\s\S]*?CompletionUncertain[\s\S]*?WriteReplyAsync\(pipe, reply\)/);
+    assert.equal([...broker.matchAll(/\bServeRecoveryMaintenanceOnceAsync\(/g)].length, 2);
     assert.doesNotMatch(native + service + protocol, /CefRecoveryMaintenanceTransport|ServeRecoveryMaintenanceOnceAsync|VEILMNR1/);
     assert.match(fixture, /duplicate server was admitted[\s\S]*?two-messages[\s\S]*?Malformed maintenance message admitted[\s\S]*?Maintenance response framing mismatch/);
 });
@@ -2510,4 +2510,27 @@ test('maintenance client authenticates installed service before one send and pre
     assert.match(command, /library-registration.json[\s\S]*?library-review-[\s\S]*?FileMode.CreateNew[\s\S]*?file.Flush\(true\)[\s\S]*?file.ReadExactly\(readback\)/);
     assert.doesNotMatch(command, /File.Delete\(|FileMode.Create,|FileMode.OpenOrCreate|StartService\(/);
     assert.match(fixture, /before-send[\s\S]*?after-send[\s\S]*?lost-response[\s\S]*?Client exchange did not preserve send boundary[\s\S]*?Fake maintenance service was admitted[\s\S]*?Review evidence overwritten/);
+});
+
+
+test('SCM owns disabled maintenance listener and drains it before securing the volume', async () => {
+    const lifetime = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceLifetime.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const service = await readFile('apps/broker/Veil.VolumeBroker/BrokerService.cs', 'utf8');
+    const transport = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceTransport.cs', 'utf8');
+    const config = await readFile('apps/broker/Veil.VolumeBroker/BrokerConfig.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefRecoveryMaintenanceTransportTests.cs', 'utf8');
+    assert.match(lifetime, /InstalledEnabled => false;[\s\S]*?CreateLinkedTokenSource\(serviceStop\)[\s\S]*?enabled \? RunWorker\(run, stop.Token\) : Task.CompletedTask/);
+    assert.match(lifetime, /try \{ await stop.CancelAsync\(\).ConfigureAwait\(false\); \}\s*finally \{ await worker.ConfigureAwait\(false\); \}/);
+    assert.match(lifetime, /if \(!worker.IsCompleted\)\s*throw new InvalidOperationException/);
+    assert.match(service, /broker.SecureVolumeAsync\(\).GetAwaiter\(\).GetResult\(\);[\s\S]*?CefRecoveryMaintenanceLifetime.Start\(CefRecoveryMaintenanceLifetime.InstalledEnabled,\s*broker.RunRecoveryMaintenanceAsync, stop.Token\);[\s\S]*?Report\(Running\)/);
+    assert.match(service, /maintenance.DrainAsync\(\).GetAwaiter\(\).GetResult\(\);[\s\S]*?maintenance.Dispose\(\);[\s\S]*?sessionWorker.GetAwaiter\(\).GetResult\(\);[\s\S]*?broker.SecureVolumeAsync\(\).GetAwaiter\(\).GetResult\(\)/);
+    const loop = broker.slice(broker.indexOf('internal async Task RunRecoveryMaintenanceAsync('), broker.indexOf('private async Task ServeRecoveryMaintenanceOnceAsync('));
+    assert.match(loop, /using var pipe = CefRecoveryMaintenanceTransport.CreateInstalled\(\);\s*while \(!stop.IsCancellationRequested\)[\s\S]*?WaitForConnectionAsync\(stop\)[\s\S]*?ServeRecoveryMaintenanceOnceAsync\(pipe, stop\)[\s\S]*?finally[\s\S]*?pipe.Disconnect\(\)/);
+    assert.equal([...broker.matchAll(/\bRunRecoveryMaintenanceAsync\(/g)].length, 1);
+    assert.equal([...service.matchAll(/broker\.RunRecoveryMaintenanceAsync/g)].length, 1);
+    assert.doesNotMatch(config, /MaintenanceEnabled|RecoveryMaintenance|InstalledEnabled/);
+    assert.match(transport, /AwaitClientCloseAsync\([\s\S]*?CancelAfter\(TimeSpan.FromSeconds\(5\)\)[\s\S]*?new byte\[1\][\s\S]*?ReadAsync\(ignored.AsMemory\(\), timeout.Token\)/);
+    assert.match(broker, /WriteReplyAsync\(pipe, reply\)[\s\S]*?AwaitClientCloseAsync\(pipe, stop\)/);
+    assert.match(fixture, /Server released identity before client check[\s\S]*?Retained maintenance reply identity unavailable[\s\S]*?server.Disconnect\(\)/);
 });
