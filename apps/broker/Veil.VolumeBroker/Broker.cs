@@ -671,7 +671,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                 using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
                     config.PipeName, backend.Status, Current);
                 _ = profile.GetEnvironmentSnapshot(token);
-                return profile.EnrollLibraryExplicitly(Current);
+                return profile.EnrollLibraryExplicitly(token, Current);
             }, cancellation);
             if (result == CefLibraryEnrollmentResult.RecoveryRequired &&
                 ReferenceEquals(unlockOwner, expectedGeneration))
