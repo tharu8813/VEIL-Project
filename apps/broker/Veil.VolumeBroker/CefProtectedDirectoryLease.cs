@@ -376,15 +376,6 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             catch { retired = true; throw; }
         }
 
-#if VEIL_CEF_PROFILE_ACCESS_TEST
-        internal void RequireUserAppendAccessFixture()
-        {
-            RequireUserReadAccess();
-            try { directory.RequireLibraryDirectoryAccess(); }
-            catch { retired = true; throw; }
-        }
-#endif
-
         internal void RequireSnapshotCurrent()
         {
             try { RequireAllCurrent(); }
@@ -419,6 +410,12 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
+        internal void RequireUserAppendAccessFixture()
+        {
+            RequireUserReadAccess();
+            try { directory.RequireLibraryDirectoryAccess(); }
+            catch { retired = true; throw; }
+        }
         // Test-only append adapter: keep the original authenticated prefix
         // pinned, while allowing exactly the one expected namespace change.
         // Neither this method nor the returned names authorize publication.
