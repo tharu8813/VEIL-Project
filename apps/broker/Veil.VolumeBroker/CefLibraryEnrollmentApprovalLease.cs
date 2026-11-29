@@ -12,19 +12,22 @@ namespace Veil.VolumeBroker;
 // Administrators/SYSTEM are trusted; no hardware anti-rollback claim.
 internal sealed class CefLibraryEnrollmentApprovalLease : IDisposable
 {
-    private readonly FileStream approval, claim;
-    private readonly string approvalPath, claimPath;
-    private readonly byte[] approved, claimed;
+    private readonly FileStream approval, claim, review;
+    private readonly string approvalPath, claimPath, reviewPath;
+    private readonly byte[] approved, claimed, reviewed;
     private readonly Action identity;
     private readonly SecurityIdentifier? fixtureSid;
     private bool retired, disposed;
 
     private CefLibraryEnrollmentApprovalLease(FileStream approval, FileStream claim,
         string approvalPath, string claimPath, byte[] approved, byte[] claimed,
-        Action identity, SecurityIdentifier? fixtureSid)
+        Action identity, SecurityIdentifier? fixtureSid, FileStream review, string reviewPath, byte[] reviewed)
     {
         this.approval = approval;
         this.claim = claim;
+        this.review = review;
+        this.reviewPath = reviewPath;
+        this.reviewed = reviewed;
         this.approvalPath = approvalPath;
         this.claimPath = claimPath;
         this.approved = approved;
@@ -82,17 +85,24 @@ internal sealed class CefLibraryEnrollmentApprovalLease : IDisposable
         string approvalPath = Path.Combine(directory, "library-enrollment.approval");
         string claimPath = Path.Combine(directory, "library-enrollment.claim");
         if (sid is null) AdminOnlyFile.RequireProtectedExecutable(approvalPath);
-        FileStream? approval = null, claim = null;
+        string reviewPath = Path.Combine(directory, "library-enrollment.review");
+        if (sid is null) AdminOnlyFile.RequireProtectedExecutable(reviewPath);
+        FileStream? approval = null, claim = null, review = null;
         try
         {
             approval = new FileStream(approvalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             byte[] approved = ReadExact(approval, approvalPath, CefLibraryEnrollmentApproval.Size, sid);
             CefLibraryEnrollmentApproval.Require(approved, store, registration);
+            review = new FileStream(reviewPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] reviewed = ReadExact(review, reviewPath, CefLibraryEnrollmentApproval.ReviewSize, sid);
+            CefLibraryEnrollmentApproval.RequireReview(approved, reviewed, store, registration);
             byte[] claimed = CefLibraryEnrollmentApproval.Claim(approved);
             if (!fresh()) throw new UnauthorizedAccessException("Enrollment approval authority changed.");
             identity();
             if (!ReadExact(approval, approvalPath, approved.Length, sid).AsSpan().SequenceEqual(approved))
                 throw new UnauthorizedAccessException("Enrollment approval changed.");
+            if (!ReadExact(review, reviewPath, reviewed.Length, sid).AsSpan().SequenceEqual(reviewed))
+                throw new UnauthorizedAccessException("Enrollment review changed.");
             var security = new FileSecurity();
             string owner = sid?.Value ?? "BA";
             string extra = sid is null || sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid.Value + ")";
@@ -105,7 +115,7 @@ internal sealed class CefLibraryEnrollmentApprovalLease : IDisposable
             claim.Write(claimed);
             claim.Flush(flushToDisk: true);
             var lease = new CefLibraryEnrollmentApprovalLease(approval, claim, approvalPath, claimPath,
-                approved, claimed, identity, sid);
+                approved, claimed, identity, sid, review, reviewPath, reviewed);
             lease.RequireCurrent();
             if (!fresh()) throw new UnauthorizedAccessException("Enrollment authority lost after claim.");
             lease.RequireCurrent();
@@ -114,7 +124,7 @@ internal sealed class CefLibraryEnrollmentApprovalLease : IDisposable
         catch
         {
             try { claim?.Dispose(); }
-            finally { approval?.Dispose(); }
+            finally { try { approval?.Dispose(); } finally { review?.Dispose(); } }
             throw;
         }
     }
@@ -157,7 +167,8 @@ internal sealed class CefLibraryEnrollmentApprovalLease : IDisposable
         {
             identity();
             if (!ReadExact(approval, approvalPath, approved.Length, fixtureSid).AsSpan().SequenceEqual(approved) ||
-                !ReadExact(claim, claimPath, claimed.Length, fixtureSid).AsSpan().SequenceEqual(claimed))
+                !ReadExact(claim, claimPath, claimed.Length, fixtureSid).AsSpan().SequenceEqual(claimed) ||
+                !ReadExact(review, reviewPath, reviewed.Length, fixtureSid).AsSpan().SequenceEqual(reviewed))
                 throw new UnauthorizedAccessException("Enrollment approval or claim changed.");
             identity();
         }
@@ -169,6 +180,6 @@ internal sealed class CefLibraryEnrollmentApprovalLease : IDisposable
         if (disposed) return;
         disposed = retired = true;
         try { claim.Dispose(); }
-        finally { approval.Dispose(); }
+        finally { try { approval.Dispose(); } finally { review.Dispose(); } }
     }
 }
