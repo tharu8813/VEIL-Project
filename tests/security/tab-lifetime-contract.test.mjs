@@ -1119,7 +1119,7 @@ test('CEF development window shortcuts use the shared session and normal close p
 
 
 test('CEF host internal pages are exact local chrome routes, never CEF URLs', () => {
-    assert.match(cefTabbed, /private static string\? InternalTitle\(string url\) => url switch\s*\{\s*"veil:\/\/settings" => "Settings",\s*"veil:\/\/about" => "About VEIL",\s*_ => null\s*\};/);
+    assert.match(cefTabbed, /private static string\? InternalTitle\(string url\) => url switch\s*\{\s*"veil:\/\/settings" => "Settings",[\s\S]*?"veil:\/\/about" => "About VEIL",\s*_ => null\s*\};/);
     assert.match(cefTabbed, /private bool CanShowInternalPage\(Tab tab\) =>[\s\S]*?tab.PendingNavigationId == 0 && !pageExitPending && !findInFlight[\s\S]*?tab.View.IsPageFullScreen == false;/);
     assert.match(cefTabbed, /request.Cancel = !AcceptTabEvent\(tab\) \|\| tab.InternalPage is not null;/);
     assert.match(cefTabbed, /private bool TryShowInternalPage\(Tab tab, string url\)[\s\S]*?InternalTitle\(url\) is not \{ \} title \|\| !CanShowInternalPage\(tab\)[\s\S]*?tab.InternalPage = url;\s*tab.Header.Content = title;\s*Select\(tab\);/);
@@ -1131,4 +1131,17 @@ test('CEF host internal pages are exact local chrome routes, never CEF URLs', ()
     assert.match(cefTabbed, /if \(!tab.Closing && tab.InternalPage is null && tab.View.DocumentTitle is \{ Length: > 0 \} title\)/);
     assert.match(cefTabbed, /item.PendingNavigationId == 0 && item.InternalPage is null &&/);
     assert.match(cefTabbed, /Host internal pages isolated per tab and returned without replacing native view/);
+});
+
+
+test('CEF development settings categories are host-only read-only pages with render-bound controls', () => {
+    assert.match(cefTabbed, /private static readonly string\[\] InternalRoutes =\s*\[\s*"veil:\/\/settings", "veil:\/\/settings\/security", "veil:\/\/settings\/network",\s*"veil:\/\/settings\/search", "veil:\/\/settings\/site-data", "veil:\/\/settings\/permissions", "veil:\/\/about"\s*\];/);
+    assert.match(cefTabbed, /private static \(string Label, string Value\)\[\] InternalRows\(string url\) => url switch[\s\S]*?\("Protected profile", "Not connected"\)[\s\S]*?\("Navigation", "Local HTTP test URLs only"\)[\s\S]*?\("Search provider", "Not connected; no external search requests"\)[\s\S]*?\("Site-data operations", "Restricted to authorized synthetic fixtures"\)[\s\S]*?\("Permission exceptions", "Not connected; no changes permitted here"\)[\s\S]*?_ => \[\]/);
+    assert.match(cefTabbed, /private bool IsCurrentInternalRender\(Tab tab, string url, object epoch\) =>\s*ReferenceEquals\(internalRenderEpoch, epoch\) && AcceptTabEvent\(tab\) &&\s*ReferenceEquals\(active, tab\) && tab.InternalPage == url &&\s*internalPanel.Visibility == Visibility.Visible;/);
+    assert.match(cefTabbed, /var epoch = internalRenderEpoch = new\(\);\s*internalBody.Children.Clear\(\);/);
+    assert.match(cefTabbed, /foreach \(string route in InternalRoutes\)[\s\S]*?IsEnabled = route != url[\s\S]*?if \(IsCurrentInternalRender\(tab, url, epoch\)\) TryShowInternalPage\(tab, route\);/);
+    assert.match(cefTabbed, /if \(IsCurrentInternalRender\(tab, url, epoch\)\) ReturnFromInternalPage\(tab\);/);
+    const render = cefTabbed.slice(cefTabbed.indexOf('private static (string Label, string Value)[] InternalRows'), cefTabbed.indexOf('private void NavigateAddress()'));
+    assert.doesNotMatch(render, /CefNative\.|\.Navigate\(|ShowInternalHtml\(|File\.|Directory\.|new CheckBox|new TextBox|new ComboBox/);
+    assert.match(cefTabbed, /staleLink.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*if \(second.InternalPage != route\)[\s\S]*?Settings categories used exact read-only routes and refused stale controls/);
 });
