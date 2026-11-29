@@ -85,6 +85,7 @@ function Remove-VeilTree([string]$Path, [string]$ExpectedParent) {
     Remove-Item -LiteralPath $resolved -Recurse -Force
 }
 
+Assert-VeilNoRecoveryVmPublication
 $existing = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
 if ($VerifyRecovery) {
     if (-not $existing -or $existing.PathName -ne $serviceCommand -or $existing.State -ne 'Stopped') {
