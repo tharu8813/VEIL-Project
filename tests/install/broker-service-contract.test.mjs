@@ -192,3 +192,10 @@ test('enrollment approval requires retained historical summary and independent d
     assert.match(binding,/Review.Length -ne 120[\s\S]*?VEILREV1[\s\S]*?Read-VeilLibraryReviewBytes \$Evidence 16777216[\s\S]*?ComputeHash\(\$bytes\)[\s\S]*?ToString\(\$Review,88,32\)[\s\S]*?\$digest -cne \$IndependentSha256 -or \$signedDigest -cne \$digest/);
     assert.doesNotMatch(binding,/ComputeSignature|FileMode\]::Create|Start-Service|Mount-DiskImage/);
 });
+
+
+test('enrollment approval publishes retained review first and refuses partial evidence', async () => {
+    const issuer = await readFile('scripts/approve-cef-library-enrollment.ps1','utf8');
+    assert.match(issuer, /library-enrollment.approval','library-enrollment.claim','library-enrollment.review/);
+    assert.match(issuer, /Assert-VeilLibraryHistoricalEvidence \$reviewBytes \$history \$IndependentlyVerifiedEvidenceSha256[\s\S]*?\$retainedReview = \[IO.FileStream\]::new\(\$reviewTarget,\[IO.FileMode\]::CreateNew[\s\S]*?\$streams.Add\(\$retainedReview\)[\s\S]*?\$retainedReview.Write\(\$reviewBytes[\s\S]*?\$retainedReview.Flush\(\$true\)[\s\S]*?ValidateDescriptor[\s\S]*?Read-VeilLibraryReviewBytes \$retainedReview 120[\s\S]*?Assert-VeilApprovalIdle \$image[\s\S]*?\$stream = \[IO.FileStream\]::new\(\$target,\[IO.FileMode\]::CreateNew/);
+});
