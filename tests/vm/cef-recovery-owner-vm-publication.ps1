@@ -19,12 +19,12 @@ function New-VeilOwnerVmRegistrationBytes([byte[]]$Bytes,$Plan) {
     $utf8 = [Text.UTF8Encoding]::new($false,$true)
     $text = $utf8.GetString($Bytes)
     $regex = [regex]::new('("clientSha256"\s*:\s*")([0-9a-fA-F]{64})(")')
-    $matches = $regex.Matches($text)
-    if ($matches.Count -ne 1 -or $matches[0].Groups[2].Value -ine $Plan.previousSha256 -or
+    $pinMatches = $regex.Matches($text)
+    if ($pinMatches.Count -ne 1 -or $pinMatches[0].Groups[2].Value -ine $Plan.previousSha256 -or
         $Plan.candidateSha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Ambiguous client pin.' }
     $old = $text | ConvertFrom-Json
     if ($old.clientSha256 -ine $Plan.previousSha256) { throw 'Registration pin mismatch.' }
-    $group = $matches[0].Groups[2]
+    $group = $pinMatches[0].Groups[2]
     $next = $text.Substring(0,$group.Index) + $Plan.candidateSha256 + $text.Substring($group.Index+$group.Length)
     $parsed = $next | ConvertFrom-Json
     if ($parsed.clientSha256 -cne $Plan.candidateSha256) { throw 'Replacement pin mismatch.' }
