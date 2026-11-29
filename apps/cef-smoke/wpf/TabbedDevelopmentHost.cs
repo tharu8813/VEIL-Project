@@ -115,7 +115,8 @@ internal sealed class TabbedDevelopmentHost
     private static readonly string[] InternalRoutes =
     [
         "veil://settings", "veil://settings/security", "veil://settings/network",
-        "veil://settings/search", "veil://settings/site-data", "veil://settings/permissions", "veil://about"
+        "veil://settings/search", "veil://settings/site-data", "veil://bookmarks", "veil://history",
+        "veil://settings/permissions", "veil://about"
     ];
     private readonly Button settingsOpen = new() { Content = "Settings", ToolTip = "veil://settings" };
     // Development fixture metadata only. Never write to a product profile,
@@ -1030,6 +1031,7 @@ internal sealed class TabbedDevelopmentHost
         bookmarkList.Items.Add(entry);
         bookmarkList.SelectedItem = entry;
         RefreshBookmarkControls();
+        RefreshVisibleLibrary();
     }
 
     private void OpenSelectedBookmark()
@@ -1048,6 +1050,7 @@ internal sealed class TabbedDevelopmentHost
             () => bookmarks.Remove(entry), () => !bookmarks.Contains(entry))) return;
         bookmarkList.Items.Remove(entry);
         RefreshBookmarkControls();
+        RefreshVisibleLibrary();
     }
 
     private void RecordFixtureVisit(Tab tab, EngineNavigationCompletedEventArgs completed, string expectedUrl)
@@ -1076,6 +1079,7 @@ internal sealed class TabbedDevelopmentHost
         if (visitList.Items.Count > FixtureHistoryLimit)
             visitList.Items.RemoveAt(visitList.Items.Count - 1);
         RefreshHistoryControls();
+        RefreshVisibleLibrary();
     }
 
     private void RefreshHistoryControls()
@@ -1104,6 +1108,7 @@ internal sealed class TabbedDevelopmentHost
             () => visits.Remove(entry), () => !visits.Contains(entry))) return;
         visitList.Items.Remove(entry);
         RefreshHistoryControls();
+        RefreshVisibleLibrary();
     }
 
     private void ClearFixtureHistory()
@@ -1113,6 +1118,7 @@ internal sealed class TabbedDevelopmentHost
         else if (!CommitFixtureEdit(visits, () => true, visits.Clear, () => visits.Count == 0)) return;
         visitList.Items.Clear();
         RefreshHistoryControls();
+        RefreshVisibleLibrary();
     }
 
     // WPF-routed keyboard commands only. Native HWND focus routing remains
@@ -1264,6 +1270,8 @@ internal sealed class TabbedDevelopmentHost
         "veil://settings/network" => "Network",
         "veil://settings/search" => "Search and address bar",
         "veil://settings/site-data" => "Cookies and site data",
+        "veil://bookmarks" => "Bookmarks",
+        "veil://history" => "History",
         "veil://settings/permissions" => "Site permissions",
         "veil://about" => "About VEIL",
         _ => null
@@ -1363,6 +1371,84 @@ internal sealed class TabbedDevelopmentHost
         ApplyInternalPage(tab, null);
     }
 
+    private static bool IsLibraryRoute(string url) => url is "veil://bookmarks" or "veil://history";
+
+    private bool CanUseFixtureLibrary(Tab tab, string url, object epoch) =>
+        fixture is not null && engine.IsReady && IsLibraryRoute(url) &&
+        IsCurrentInternalRender(tab, url, epoch) && CanShowInternalPage(tab);
+
+    private void RefreshVisibleLibrary()
+    {
+        if (active is { InternalPage: { } url } tab && IsLibraryRoute(url) && AcceptTabEvent(tab))
+            RenderInternalPage(tab);
+    }
+
+    private void RenderFixtureLibrary(StackPanel details, Tab tab, string url, object epoch)
+    {
+        if (fixture is null || !engine.IsReady)
+        {
+            details.Children.Add(new TextBlock { Text = "Library unavailable outside the authorized synthetic fixture.",
+                TextWrapping = TextWrapping.Wrap });
+            return;
+        }
+        bool Authorized() => CanUseFixtureLibrary(tab, url, epoch);
+        if (url == "veil://bookmarks")
+            RenderFixtureEntries(details, bookmarks, bookmarkList, entry => entry.Label, entry => entry.Url, Authorized);
+        else
+        {
+            RenderFixtureEntries(details, visits, visitList, entry => entry.Label, entry => entry.Url, Authorized);
+            var clear = new Button { Content = "Clear fixture history", Tag = "clear-fixture-history",
+                IsEnabled = visits.Count != 0, HorizontalAlignment = HorizontalAlignment.Left };
+            clear.Click += (_, _) =>
+            {
+                if (!Authorized() || visits.Count == 0 ||
+                    !CommitFixtureEdit(visits, Authorized, visits.Clear, () => visits.Count == 0)) return;
+                visitList.Items.Clear();
+                RefreshHistoryControls();
+                RefreshVisibleLibrary();
+            };
+            details.Children.Add(clear);
+        }
+    }
+
+    private void RenderFixtureEntries<T>(StackPanel details, List<T> entries, ItemsControl mirror,
+        Func<T, string> label, Func<T, string> source, Func<bool> authorized) where T : class
+    {
+        if (entries.Count == 0)
+            details.Children.Add(new TextBlock { Text = "No fixture entries." });
+        foreach (T entry in entries.ToArray())
+        {
+            string target = source(entry);
+            if (!IsFixtureBookmarkUrl(target)) continue;
+            var row = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+            row.Children.Add(new TextBlock { Text = label(entry), TextWrapping = TextWrapping.Wrap });
+            var actions = new StackPanel { Orientation = Orientation.Horizontal };
+            var open = new Button { Content = "Open", Tag = (Entry: (object)entry, Action: "open"), Margin = new Thickness(0, 4, 8, 0) };
+            var remove = new Button { Content = "Remove", Tag = (Entry: (object)entry, Action: "remove"), Margin = new Thickness(0, 4, 0, 0) };
+            open.Click += (_, _) =>
+            {
+                if (!authorized() || !entries.Any(item => ReferenceEquals(item, entry)) ||
+                    !IsFixtureBookmarkUrl(target)) return;
+                address.Text = target;
+                NavigateAddress();
+            };
+            remove.Click += (_, _) =>
+            {
+                if (!authorized() || !entries.Any(item => ReferenceEquals(item, entry)) ||
+                    !CommitFixtureEdit(entries, authorized, () => entries.Remove(entry),
+                        () => !entries.Any(item => ReferenceEquals(item, entry)))) return;
+                mirror.Items.Remove(entry);
+                RefreshBookmarkControls();
+                RefreshHistoryControls();
+                RefreshVisibleLibrary();
+            };
+            actions.Children.Add(open);
+            actions.Children.Add(remove);
+            row.Children.Add(actions);
+            details.Children.Add(row);
+        }
+    }
+
     // Static descriptions of implemented development boundaries, not
     // live product policy readback or editable protected settings.
     private static (string Label, string Value)[] InternalRows(string url) => url switch
@@ -1398,6 +1484,8 @@ internal sealed class TabbedDevelopmentHost
             ("Site-data operations", "Restricted to authorized synthetic fixtures"),
             ("Protected profile data", "Not connected; no data listed or modified here")
         ],
+        "veil://bookmarks" => [("Storage", "Synthetic fixture bookmarks; memory only")],
+        "veil://history" => [("Storage", "Synthetic fixture visits; memory only")],
         "veil://settings/permissions" =>
         [
             ("Site permission prompts", "Denied by development policy"),
@@ -1430,7 +1518,8 @@ internal sealed class TabbedDevelopmentHost
         internalBody.Children.Add(heading);
         internalBody.Children.Add(new TextBlock
         {
-            Text = "Development preview • read-only policy descriptions",
+            Text = IsLibraryRoute(url) ? "Development preview • fixture data only" :
+                "Development preview • read-only policy descriptions",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 16)
         });
         var columns = new Grid();
@@ -1459,6 +1548,7 @@ internal sealed class TabbedDevelopmentHost
             details.Children.Add(new TextBlock { Text = row.Value, TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 3, 0, 14) });
         }
+        if (IsLibraryRoute(url)) RenderFixtureLibrary(details, tab, url, epoch);
         Grid.SetColumn(details, 1);
         columns.Children.Add(navigation);
         columns.Children.Add(details);
@@ -1722,7 +1812,7 @@ internal sealed class TabbedDevelopmentHost
             if (internalPanel.Visibility != Visibility.Collapsed || address.Text != Url("/tabs-first") ||
                 first.View.Element.Visibility != Visibility.Visible) { Fail(); return; }
             Select(second);
-            if (address.Text != "veil://settings" || InternalRoutes.Distinct().Count() != 7 ||
+            if (address.Text != "veil://settings" || InternalRoutes.Distinct().Count() != 9 ||
                 InternalRoutes.Any(route => InternalTitle(route) is null || InternalRows(route).Length == 0))
             { Fail(); return; }
             Button? CategoryButton(string route) =>
@@ -1927,9 +2017,31 @@ internal sealed class TabbedDevelopmentHost
             Select(second);
             AddActiveBookmark();
             if (bookmarks.Count != 2 || bookmarks[1].Url != Url("/tabs-second")) { Fail(); return; }
-            bookmarkList.SelectedItem = bookmarks[0];
-            RemoveSelectedBookmark();
-            if (bookmarks.Count != 1 || bookmarks[0].Url != Url("/tabs-second")) { Fail(); return; }
+            if (!TryShowInternalPage(second, "veil://bookmarks")) { Fail(); return; }
+            Button? LibraryAction(object entry, string action)
+            {
+                var details = internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                    .OfType<StackPanel>().LastOrDefault();
+                return details?.Children.OfType<StackPanel>().SelectMany(row => row.Children.OfType<StackPanel>())
+                    .SelectMany(row => row.Children.OfType<Button>())
+                    .SingleOrDefault(button => button.Tag is ValueTuple<object, string> tag &&
+                        ReferenceEquals(tag.Item1, entry) && tag.Item2 == action);
+            }
+            var removeBookmark = LibraryAction(bookmarks[0], "remove");
+            var staleOpen = LibraryAction(bookmarks[1], "open");
+            var staleRemove = LibraryAction(bookmarks[1], "remove");
+            if (removeBookmark is null || staleOpen is null || staleRemove is null)
+            { Fail(); return; }
+            removeBookmark.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            staleOpen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            staleRemove.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (bookmarks.Count != 1 || bookmarks[0].Url != Url("/tabs-second") ||
+                bookmarkList.Items.Count != 1 || second.InternalPage != "veil://bookmarks" ||
+                second.PendingNavigationId != 0 || second.View.NativeHandle != secondId ||
+                LibraryAction(bookmarks[0], "remove") is null)
+            { Fail(); return; }
+            ReturnFromInternalPage(second);
+            Log("Fixture bookmark page removed exact entry and refused stale open and remove controls");
             bookmarkList.SelectedItem = bookmarks[0];
             RemoveSelectedBookmark();
             if (bookmarks.Count != 0 || bookmarkList.Items.Count != 0) { Fail(); return; }
@@ -1937,11 +2049,22 @@ internal sealed class TabbedDevelopmentHost
             if (visits.Count != 2 || visits.Count(v => v.ViewId == firstId && v.Url == Url("/tabs-first")) != 1 ||
                 visits.Count(v => v.ViewId == secondId && v.Url == Url("/tabs-second")) != 1 ||
                 visitList.Items.Count != 2) { Fail(); return; }
-            visitList.SelectedItem = visits.Single(v => v.ViewId == secondId);
-            RemoveSelectedVisit();
+            if (!TryShowInternalPage(second, "veil://history")) { Fail(); return; }
+            var removeVisit = LibraryAction(visits.Single(v => v.ViewId == secondId), "remove");
+            if (removeVisit is null) { Fail(); return; }
+            removeVisit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             if (visits.Count != 1 || visits[0].ViewId != firstId || visitList.Items.Count != 1)
             { Fail(); return; }
-            ClearFixtureHistory();
+            var clearHistory = internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                .OfType<StackPanel>().LastOrDefault()?.Children.OfType<Button>()
+                .SingleOrDefault(button => Equals(button.Tag, "clear-fixture-history"));
+            if (clearHistory is null || !clearHistory.IsEnabled) { Fail(); return; }
+            clearHistory.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (second.InternalPage != "veil://history" || second.View.NativeHandle != secondId ||
+                second.View.Source != Url("/tabs-second") || second.PendingNavigationId != 0)
+            { Fail(); return; }
+            ReturnFromInternalPage(second);
+            Log("Fixture history page removed exact visit and cleared the shared fixture list");
             if (visits.Count != 0 || visitList.Items.Count != 0 || visitClear.IsEnabled) { Fail(); return; }
             Log("Fixture history recorded both live completions and removed exact selected visit then cleared");
             firstDomains = ((IEngineSiteDataReader)first.View).GetCookieDomainsAsync();
