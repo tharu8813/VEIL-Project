@@ -45,7 +45,12 @@ internal static class CefLibraryInitializationWindowsFixture
             "VEILNEW1"u8.CopyTo(approvalBytes);
             Check(store.TryWriteBytes(approvalBytes.AsSpan(8, 16)), "Fixture store encoding failed.");
             SHA256.HashData(registration, approvalBytes.AsSpan(24, 32));
-            SHA256.HashData("synthetic historical review"u8, approvalBytes.AsSpan(56, 32));
+            byte[] enrollmentReview = new byte[CefLibraryEnrollmentApproval.ReviewSize];
+            "VEILREV1"u8.CopyTo(enrollmentReview);
+            approvalBytes.AsSpan(8, 48).CopyTo(enrollmentReview.AsSpan(8, 48));
+            SHA256.HashData("synthetic detached image"u8, enrollmentReview.AsSpan(56, 32));
+            SHA256.HashData("synthetic historical review"u8, enrollmentReview.AsSpan(88, 32));
+            SHA256.HashData(enrollmentReview, approvalBytes.AsSpan(56, 32));
             byte[] sentinel = "existing initialization evidence"u8.ToArray();
             try
             {
@@ -65,6 +70,7 @@ internal static class CefLibraryInitializationWindowsFixture
                     stream.Write(bytes);
                     stream.Flush(true);
                 }
+                WritePrivate(Path.Combine(approvalDir, "library-enrollment.review"), enrollmentReview);
                 WritePrivate(Path.Combine(approvalDir, "library-enrollment.approval"), approvalBytes);
                 using var container = CefLibraryAnchorAclFixture.CreateNew(software, name, registrySddl);
                 using var journalContainer = withJournal && fault != "journal-missing" ?
