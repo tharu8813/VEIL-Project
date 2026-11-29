@@ -804,7 +804,18 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.match(lease, /catch \{ copy\.Dispose\(\); throw; \}/);
     assert.match(lease, /ObjectDisposedException\.ThrowIf\(disposed, this\);[\s\S]*?RequireSame\(sourceSnapshot, ObserveLaunchToken[\s\S]*?RequireSame\(duplicateSnapshot,/);
     assert.doesNotMatch(lease, /CreateProcessAsUser|AdjustTokenPrivileges|SetTokenInformation|WindowsIdentity\.GetCurrent|GetLinkedToken/);
-    assert.doesNotMatch(broker, /LaunchTokenLease|DuplicateTokenEx/);
+    // The sole exception is the dormant, gate-bound enrollment entry.
+    // Keep raw duplication forbidden throughout Broker.cs and the lease
+    // reference forbidden everywhere else, including active request paths.
+    const start = broker.indexOf('private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync(');
+    const end = broker.indexOf('private static string? LockCode', start);
+    assert.ok(start >= 0 && end > start);
+    const enrollment = broker.slice(start, end);
+    const permitted = 'using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);';
+    assert.equal(enrollment.split(permitted).length, 2);
+    assert.doesNotMatch(enrollment.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
+    assert.doesNotMatch(broker.slice(0, start) + broker.slice(end), /LaunchTokenLease|DuplicateTokenEx/);
+    assert.equal([...broker.matchAll(/\bEnrollRegisteredLibraryAsync\(/g)].length, 1);
 });
 
 
