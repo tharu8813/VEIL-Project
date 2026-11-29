@@ -166,6 +166,21 @@ try {
         [Array]::Copy($reviewHash.ComputeHash($registrationBytes),0,$reviewRecord,24,32)
         [Array]::Copy($imageDigest,0,$reviewRecord,56,32)
         [Array]::Copy($reviewHash.ComputeHash([Text.Encoding]::ASCII.GetBytes('synthetic review record')),0,$reviewRecord,88,32)
+        $registrationPin = [BitConverter]::ToString($reviewHash.ComputeHash($registrationBytes)).Replace('-','').ToLowerInvariant()
+        $imagePin = [BitConverter]::ToString($imageDigest).Replace('-','').ToLowerInvariant()
+        $evidencePin = [BitConverter]::ToString($reviewHash.ComputeHash([Text.Encoding]::ASCII.GetBytes('synthetic review record'))).Replace('-','').ToLowerInvariant()
+        $unsigned = New-VeilUnsignedLibraryReview $libraryId $registrationPin $imagePin $evidencePin
+        if ($unsigned.Length -ne 120 -or [Convert]::ToBase64String($unsigned) -cne [Convert]::ToBase64String($reviewRecord)) {
+            throw 'Unsigned review layout differs from existing verifier.'
+        }
+        Reject { New-VeilUnsignedLibraryReview ([guid]::Empty) $registrationPin $imagePin $evidencePin }
+        Reject { New-VeilUnsignedLibraryReview $libraryId ('0'*64) $imagePin $evidencePin }
+        Reject { New-VeilUnsignedLibraryReview $libraryId $registrationPin ('0'*64) $evidencePin }
+        Reject { New-VeilUnsignedLibraryReview $libraryId $registrationPin $imagePin ('0'*64) }
+        Reject { New-VeilUnsignedLibraryReview $libraryId ('A'*64) $imagePin $evidencePin }
+        Reject { New-VeilUnsignedLibraryReview $libraryId $registrationPin ('a'*63) $evidencePin }
+        Reject { New-VeilUnsignedLibraryReview $libraryId $registrationPin $imagePin ('g'*64) }
+        $reviewRecord = $unsigned
         $reviewCms = [Security.Cryptography.Pkcs.SignedCms]::new([Security.Cryptography.Pkcs.ContentInfo]::new($reviewRecord),$true)
         $reviewSigner = [Security.Cryptography.Pkcs.CmsSigner]::new($cert)
         $reviewSigner.DigestAlgorithm = [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.2.1')
