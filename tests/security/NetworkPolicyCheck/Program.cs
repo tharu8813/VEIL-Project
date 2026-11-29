@@ -1315,8 +1315,8 @@ Console.WriteLine("PASS: exact-volume preflight cleanup, command refusal and det
         Check(!clean.RecoveryRequired && clean.AuthenticatedThrough == 1 && clean.AnchoredThrough == 1 &&
             lastOwned is not null && lastOwned.All(b => b == 0), "anchored recovery or owned buffer clearing");
         reads = 0;
-        var pending = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne, stageTwo], ReadRecovery);
-        Check(pending.RecoveryRequired && pending.PendingGeneration == 2 && reads == 1,
+        var pendingRecovery = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne, stageTwo], ReadRecovery);
+        Check(pendingRecovery.RecoveryRequired && pendingRecovery.PendingGeneration == 2 && reads == 1,
             "pending stage must require recovery without reading partial bytes");
         var suffix = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne, nameTwo], ReadRecovery);
         Check(suffix.RecoveryRequired && suffix.AuthenticatedThrough == 2 && suffix.AnchoredThrough == 1 &&
