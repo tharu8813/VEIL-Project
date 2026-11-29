@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MPL-2.0
+# Pure format and signature verification. Never sign or infer historical freshness.
+function New-VeilLibraryApprovalBytes([byte[]]$Registration,[guid]$StoreId,[byte[]]$ImageDigest,
+    [byte[]]$Review,[byte[]]$Signature,[string]$ReviewerThumbprint) {
+    if ($StoreId -eq [guid]::Empty -or $Registration.Length -lt 1 -or $Registration.Length -gt 16384 -or
+        $ImageDigest.Length -ne 32 -or $Review.Length -ne 120 -or $Signature.Length -lt 1 -or
+        $Signature.Length -gt 65536 -or $ReviewerThumbprint -notmatch '\A[0-9a-fA-F]{40}\z') {
+        throw 'Invalid independent review inputs.'
+    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $registrationDigest = $sha.ComputeHash($Registration)
+        $expected = New-Object byte[] 88
+        [Array]::Copy([Text.Encoding]::ASCII.GetBytes('VEILREV1'),0,$expected,0,8)
+        [Array]::Copy($StoreId.ToByteArray(),0,$expected,8,16)
+        [Array]::Copy($registrationDigest,0,$expected,24,32)
+        [Array]::Copy($ImageDigest,0,$expected,56,32)
+        if ([Convert]::ToBase64String($Review,0,88) -cne [Convert]::ToBase64String($expected) -or
+            @($Review[88..119] | Where-Object { $_ -ne 0 }).Count -eq 0) {
+            throw 'Reviewed store, registration, image or evidence digest does not match.'
+        }
+        $cms = [Security.Cryptography.Pkcs.SignedCms]::new([Security.Cryptography.Pkcs.ContentInfo]::new($Review),$true)
+        $cms.Decode($Signature)
+        if ($cms.SignerInfos.Count -ne 1 -or $null -eq $cms.SignerInfos[0].Certificate -or
+            $cms.SignerInfos[0].Certificate.Thumbprint -ne $ReviewerThumbprint -or
+            $cms.SignerInfos[0].DigestAlgorithm.Value -ne '2.16.840.1.101.3.4.2.1') {
+            throw 'Expected independent review signer and SHA-256.'
+        }
+        $cms.CheckSignature($false)
+        $approval = New-Object byte[] 88
+        [Array]::Copy([Text.Encoding]::ASCII.GetBytes('VEILNEW1'),0,$approval,0,8)
+        [Array]::Copy($StoreId.ToByteArray(),0,$approval,8,16)
+        [Array]::Copy($registrationDigest,0,$approval,24,32)
+        [Array]::Copy($sha.ComputeHash($Review),0,$approval,56,32)
+        return ,$approval
+    }
+    finally { $sha.Dispose() }
+}
+
+function Read-VeilLibraryReviewBytes([IO.FileStream]$Stream,[int]$Limit) {
+    if ($Stream.Length -le 0 -or $Stream.Length -gt $Limit) { throw 'Invalid review input size.' }
+    $bytes = New-Object byte[] ([int]$Stream.Length)
+    $Stream.Position = 0
+    $offset = 0
+    while ($offset -lt $bytes.Length) {
+        $read = $Stream.Read($bytes,$offset,$bytes.Length-$offset)
+        if ($read -eq 0) { throw 'Review input truncated.' }
+        $offset += $read
+    }
+    if ($Stream.ReadByte() -ne -1 -or $Stream.Length -ne $bytes.Length) { throw 'Review input changed.' }
+    return ,$bytes
+}
