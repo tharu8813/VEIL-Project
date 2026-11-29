@@ -197,32 +197,44 @@ function Observe-Owner([int]$BrokerId) {
         if ($null -eq $owner) { throw 'Owner launch not observed.' }
         $clock.Restart()
         $attached = $false
+        $diskNumber = $null
+        $receiptPath = Join-Path $trial 'broker-owner-observed.json'
         while ($clock.Elapsed.TotalSeconds -lt 600) {
             if ($serviceProcess.HasExited -or (Observe-Running) -ne $BrokerId) { throw 'Broker changed.' }
             if ($owner.HasExited) { break }
             if (@(Get-Process -Name 'Veil.Desktop' -ErrorAction SilentlyContinue).Count -ne 1) { throw 'Unexpected desktop count.' }
-            if ((Get-DiskImage -ImagePath $image).Attached -and -not $attached) {
+            $images = @(Get-DiskImage -ImagePath $image)
+            if ($images.Count -ne 1) { throw 'Ambiguous disk image observation.' }
+            if ($images[0].Attached) {
                 $attached = $true
-                Write-Host 'Registered image attached. Close the owner window normally after its authenticated status appears.'
+                $disks = @($images[0] | Get-Disk)
+                $paths = @(($disks | Get-Partition).AccessPaths)
+                $sample = Get-VeilOwnerTrialDiskNumber $images[0] $disks $paths $registered.volumeGuid
+                if ($null -ne $diskNumber -and $sample -ne $diskNumber) { throw 'Observed disk number changed.' }
+                # Require a live mounted-device sample after the broker
+                # has emitted its authenticated-owner receipt.
+                if ($null -eq $diskNumber -and (Test-Path -LiteralPath $receiptPath -PathType Leaf)) {
+                    $diskNumber = $sample
+                    Write-Host 'Authenticated owner and mounted device observed. Close the owner window normally now.'
+                }
             }
             Start-Sleep -Seconds 2
         }
-        if (-not $owner.HasExited -or $owner.ExitCode -ne 0 -or -not $attached) {
+        if (-not $owner.HasExited -or $owner.ExitCode -ne 0 -or -not $attached -or $null -eq $diskNumber) {
             throw 'Owner exit or attachment observation incomplete; do not force-kill owner.'
         }
         Assert-Detached
         Assert-OwnerCandidate
         if ($serviceProcess.HasExited -or (Observe-Running) -ne $BrokerId) { throw 'Broker changed.' }
         [void](Read-VeilOwnerVmRegistration $intentPath $intentDigest)
-        $receiptPath = Join-Path $trial 'broker-owner-observed.json'
         Assert-VeilAdminPath $receiptPath
         if ((Get-Item -LiteralPath $receiptPath).Length -gt 65536) { throw 'Oversized broker evidence.' }
         $receiptBytes = [IO.File]::ReadAllBytes($receiptPath)
         if ($receiptBytes.Length -le 0 -or $receiptBytes.Length -gt 65536) { throw 'Invalid broker evidence size.' }
         $receipt = [Text.UTF8Encoding]::new($false,$true).GetString($receiptBytes) | ConvertFrom-Json
-        Assert-VeilRecoveryOwnerVmEvidence $receipt $intentDigest $BrokerId $brokerCreated $owner.Id $ownerCreated $ownerSession
+        Assert-VeilRecoveryOwnerVmEvidence $receipt $intentDigest $BrokerId $brokerCreated $owner.Id $ownerCreated $ownerSession $diskNumber
         return [pscustomobject]@{ownerPid=$owner.Id;exitCode=$owner.ExitCode;attachedObserved=$true;detachedObserved=$true
-            brokerCreatedFileTime=$brokerCreated;ownerCreatedFileTime=$ownerCreated;ownerSessionId=$ownerSession
+            brokerCreatedFileTime=$brokerCreated;ownerCreatedFileTime=$ownerCreated;ownerSessionId=$ownerSession;diskNumber=$diskNumber
             brokerEvidenceSha256=(Get-VeilOwnerVmDigest $receiptBytes)}
     } finally {
         if ($null -ne $owner) { $owner.Dispose() }
