@@ -16,6 +16,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Install')][guid]$VolumeGuid,
     [Parameter(Mandatory,ParameterSetName='Install')][guid]$ProtectorId,
     [Parameter(ParameterSetName='Install')][guid]$RecoveryProtectorId = [guid]::Empty,
+    [Parameter(ParameterSetName='Install')][switch]$PrepareCefLibrary,
     [Parameter(Mandatory,ParameterSetName='Install')][string]$UserSid
 )
 $ErrorActionPreference='Stop'
@@ -304,7 +305,7 @@ try {
         # The broker installer authenticates the entire installed tree before creating
         # or starting the service. Preserve partial registration for administrator review.
         try {
-            & (Join-Path $PSScriptRoot 'broker-service.ps1') -PackageRoot $stage -BrokerSource (Join-Path $stage 'Broker') -DesktopSource (Join-Path $stage 'Desktop') -ImagePath $ImagePath -ProfilePath $ProfilePath -VolumeGuid $VolumeGuid -ProtectorId $ProtectorId -RecoveryProtectorId $RecoveryProtectorId -UserSid $UserSid -SignerThumbprint $SignerThumbprint
+            & (Join-Path $PSScriptRoot 'broker-service.ps1') -PackageRoot $stage -BrokerSource (Join-Path $stage 'Broker') -DesktopSource (Join-Path $stage 'Desktop') -ImagePath $ImagePath -ProfilePath $ProfilePath -VolumeGuid $VolumeGuid -ProtectorId $ProtectorId -RecoveryProtectorId $RecoveryProtectorId -UserSid $UserSid -SignerThumbprint $SignerThumbprint -PrepareCefLibrary:$PrepareCefLibrary
             [void](Read-VeilPackage $bin $SignerThumbprint)
         } catch {
             $installError=$_
