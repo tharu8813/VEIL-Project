@@ -1139,6 +1139,98 @@ try
         File.Delete(libraryPath);
         File.Delete(libraryStage);
         Console.WriteLine("PASS: CEF library user-token data and directory ACL refusal (synthetic protection)");
+        // Existing fixed namespace only: no product provisioning in this test.
+        string recoveryRoot = profileLayout.LibraryGenerationRoot;
+        var recoveryStore = Guid.NewGuid();
+        byte[] recoveryRootKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        byte[] recoveryBlob = "synthetic-profile-recovery-root"u8.ToArray();
+        var recoveryGenesis = CefLibraryAnchorState.CreateGenesis(recoveryStore, recoveryBlob);
+        using (var missing = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+            fixtureWindows, () => fixtureStatus, () => authority))
+            Reject(() => missing.InspectLibraryRecovery(recoveryGenesis));
+        Check(!Directory.Exists(recoveryRoot), "Missing recovery namespace was created.");
+        Directory.CreateDirectory(recoveryRoot);
+        string recoveryFile = Path.Combine(recoveryRoot, CefLibraryGenerationCatalog.Name(1));
+        try
+        {
+            using var seed = CefLibraryKeyLease.Open(recoveryStore, recoveryRootKey, () => true);
+            byte[] encodedRecovery = seed.Encode(1, recoveryGenesis.CopyAnchor().Tag, "profile recovery fixture"u8);
+            var recoveryAnchor = seed.ProposeAnchor(recoveryGenesis, encodedRecovery);
+            File.WriteAllBytes(recoveryFile, encodedRecovery);
+            using (var unowned = CefProtectedProfileLease.Open(profileFixture, fixtureVolume,
+                fixtureWindows, () => fixtureStatus, () => authority))
+                Reject(() => unowned.InspectLibraryRecovery(recoveryAnchor));
+            using (var recoveryProfile = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+                fixtureWindows, () => fixtureStatus, () => authority))
+            using (var inspection = recoveryProfile.InspectLibraryRecovery(recoveryAnchor))
+            using (var recoveryKey = CefLibraryKeyLease.Open(recoveryStore, recoveryRootKey, () => true))
+            {
+                inspection.RequireUserAccess(fixtureUser.AccessToken);
+                Check(!inspection.Inspect(recoveryKey, recoveryBlob).RecoveryRequired,
+                    "Profile-bound authenticated recovery failed.");
+                Reject(() => inspection.Inspect(recoveryKey, recoveryBlob));
+                Check(recoveryKey.IsRevoked, "Unverified repeated observation did not retire key.");
+            }
+            foreach (bool denyDirectory in new[] { false, true })
+            {
+                FileSystemInfo target = denyDirectory ? new DirectoryInfo(recoveryRoot) : new FileInfo(recoveryFile);
+                FileSystemSecurity ReadAcl() => target is DirectoryInfo dir
+                    ? dir.GetAccessControl(AccessControlSections.Access)
+                    : ((FileInfo)target).GetAccessControl(AccessControlSections.Access);
+                void WriteAcl(FileSystemSecurity acl)
+                {
+                    if (target is DirectoryInfo dir) dir.SetAccessControl((DirectorySecurity)acl);
+                    else ((FileInfo)target).SetAccessControl((FileSecurity)acl);
+                }
+                var originalAcl = ReadAcl();
+                var changedAcl = ReadAcl();
+                var deny = DenyRule(originalAcl, denyDirectory ? FileSystemRights.ListDirectory : FileSystemRights.ReadData);
+                changedAcl.AddAccessRule(deny);
+                using var recoveryProfile = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+                    fixtureWindows, () => fixtureStatus, () => authority);
+                using var inspection = recoveryProfile.InspectLibraryRecovery(recoveryAnchor);
+                try
+                {
+                    WriteAcl(changedAcl);
+                    Reject(() => inspection.RequireUserAccess(fixtureUser.AccessToken));
+                }
+                finally
+                {
+                    var live = ReadAcl();
+                    live.RemoveAccessRuleSpecific(deny);
+                    WriteAcl(live);
+                    RequireRestored(originalAcl, ReadAcl());
+                }
+                Reject(() => inspection.RequireCurrent());
+            }
+            using (var freshProfile = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+                fixtureWindows, () => fixtureStatus, () => authority))
+            using (var inspection = freshProfile.InspectLibraryRecovery(recoveryAnchor))
+            using (var freshKey = CefLibraryKeyLease.Open(recoveryStore, recoveryRootKey, () => true))
+            {
+                inspection.RequireUserAccess(fixtureUser.AccessToken);
+                Check(!inspection.Inspect(freshKey, recoveryBlob).RecoveryRequired,
+                    "Restored generation access failed.");
+                if (Environment.GetEnvironmentVariable("VEIL_TEST_STANDARD_USER_PROFILE_ACCESS") == "1")
+                {
+                    using var process = Process.GetCurrentProcess();
+                    using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(process.SafeHandle,
+                        Native.ObserveProcess(process.SafeHandle));
+                    token.RequireLibraryRecoveryAccess(inspection);
+                    Check(!inspection.Inspect(freshKey, recoveryBlob).RecoveryRequired,
+                        "Retained launch token recovery failed.");
+                }
+            }
+            Check(File.ReadAllBytes(recoveryFile).SequenceEqual(encodedRecovery), "Recovery access probes changed data.");
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(recoveryRootKey);
+            File.Delete(recoveryFile);
+            Directory.Delete(recoveryRoot);
+        }
+        Console.WriteLine("PASS: fixed profile recovery namespace, exclusive lock and user ACL checks");
+
         var scratch = new DirectoryInfo(profileLayout.Scratch);
         var originalAcl = scratch.GetAccessControl(AccessControlSections.Access);
         var deniedAcl = scratch.GetAccessControl(AccessControlSections.Access);
