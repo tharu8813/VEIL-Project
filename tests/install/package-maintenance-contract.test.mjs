@@ -118,7 +118,7 @@ test('VM-only recovery candidate is isolated from ordinary package and activatio
     assert.match(lifetime, /#if VEIL_CEF_RECOVERY_VM\s*internal static bool InstalledEnabled => CefRecoveryVmGate.Current\(\);\s*#else\s*internal static bool InstalledEnabled => false;/);
     assert.match(gate, /#if VEIL_CEF_RECOVERY_VM[\s\S]*?Volatile.Read\(ref retired\)[\s\S]*?Interlocked.Exchange\(ref retired, 1\)/);
     assert.match(gate, /SystemProductName[\s\S]*?"VirtualBox"[\s\S]*?RequireOffline\(\);[\s\S]*?Environment.ProcessPath[\s\S]*?Assembly.Location/);
-    assert.match(gate, /AdminOnlyFile.RequireProtectedExecutable\(marker\)[\s\S]*?FileShare.Read[\s\S]*?Native.RequireCanonicalSingleLinkImage\(approval.SafeFileHandle, marker\)[\s\S]*?approval.Length != 32[\s\S]*?FixedTimeEquals\(expected, SHA256.HashData\(image\)\)[\s\S]*?RequireOffline\(\);/);
+    assert.match(gate, /AdminOnlyFile.RequireProtectedExecutable\(marker\)[\s\S]*?FileShare.Read[\s\S]*?Native.RequireCanonicalSingleLinkImage\(approval.SafeFileHandle, marker\)[\s\S]*?approval.Length != 88[\s\S]*?VEILVMR1[\s\S]*?new Guid\(expected.AsSpan\(8, 16\)\) != guest[\s\S]*?FixedTimeEquals\(expected.AsSpan\(24, 32\), SHA256.HashData\(executable\)\)[\s\S]*?FixedTimeEquals\(expected.AsSpan\(56, 32\), SHA256.HashData\(image\)\)[\s\S]*?RequireOffline\(\);/);
     assert.match(gate, /NetworkInterface.GetAllNetworkInterfaces\(\)[\s\S]*?NetworkInterfaceType.Loopback[\s\S]*?OperationalStatus.Down or OperationalStatus.NotPresent/);
     assert.match(broker, /bool Authorized\(\) => admission.Current\(operation, generation, owner\) &&\s*CefRecoveryMaintenanceLifetime.InstalledEnabled/);
     assert.match(program, /#if VEIL_CEF_RECOVERY_VM[\s\S]*?args is not \["--service"\][\s\S]*?CefRecoveryVmGate.RequireEnvironment\(\)[\s\S]*?return 2;[\s\S]*?#endif[\s\S]*?if \(args is \["--cef-recovery-export"/);
@@ -128,4 +128,22 @@ test('VM-only recovery candidate is isolated from ordinary package and activatio
     assert.match(legacy, /Assert-VeilNotRecoveryVmBroker \$binRoot[\s\S]*?Assert-Signed \$brokerImage/);
     assert.match(preflight, /VEIL CEF Recovery VM Validation Only[\s\S]*?throw 'Recovery VM-only broker refused/);
     assert.match(workflow, /-c CefRecoveryVm --no-restore[\s\S]*?Expected VM refusal exit 2[\s\S]*?Ordinary package accepted VM candidate/);
+});
+
+
+test('VM-only publication retains old broker and writes instance binding only after revalidation', async () => {
+    const guest = await readFile('tests/vm/guest-cef-recovery-vm-publication.ps1','utf8');
+    const helper = await readFile('tests/vm/cef-recovery-vm-publication.ps1','utf8');
+    const legacy = await readFile('scripts/broker-service.ps1','utf8');
+    assert.match(guest,/SupportsShouldProcess[\s\S]*?IndependentlyVerifiedManifestSha256[\s\S]*?ExpectedGuest[\s\S]*?ExpectedMachine/);
+    assert.match(guest,/guest\.uuid -ne \$ExpectedGuest -or \$machine -ne \$ExpectedMachine[\s\S]*?NetworkInterfaceType -ne 'Loopback'[\s\S]*?State -ne 'Stopped'[\s\S]*?StartMode -ne 'Disabled'[\s\S]*?Get-DiskImage -ImagePath \$image\)\.Attached/);
+    assert.match(guest,/Global\\VEIL.PackageMaintenance[\s\S]*?AbandonedMutexException[\s\S]*?Read-VeilPackage \$bin[\s\S]*?ShouldProcess[\s\S]*?New-VeilRestrictedDirectory \$stage[\s\S]*?Publish-VeilRecoveryVmCandidate/);
+    assert.match(helper,/Independently supplied manifest digest mismatch[\s\S]*?SignerInfos.Count -ne 1[\s\S]*?CheckSignature\(\$false\)[\s\S]*?VM candidate file binding mismatch[\s\S]*?Assert-VeilSignedImage/);
+    assert.match(helper,/VEILVMR1[\s\S]*?Machine.ToByteArray\(\)[\s\S]*?bytes.Length -ne 88/);
+    assert.match(helper,/FileMode\]::CreateNew[\s\S]*?Flush\(\$true\)[\s\S]*?readback mismatch/);
+    assert.match(helper,/01-intent.json[\s\S]*?Directory\]::Move\(\$Broker,\$Original\)[\s\S]*?Directory\]::Move\(\$Stage,\$Broker\)[\s\S]*?VerifyStage \$Broker[\s\S]*?02-candidate-verified.json[\s\S]*?WriteRecord \$Marker \$binding/);
+    assert.doesNotMatch(guest+helper,/Start-Service|Set-Service|Mount-DiskImage|Remove-Item|File\]::Delete|RegDelete/);
+    assert.match(common,/function Assert-VeilNoRecoveryVmPublication[\s\S]*?VEIL.recovery-vm-staging[\s\S]*?VEIL.recovery-vm-original-broker[\s\S]*?library-recovery-vm-publication[\s\S]*?cef-recovery-vm-validation.sha256/);
+    assert.match(maintenance,/Assert-VeilNoRecoveryVmPublication[\s\S]*?if \(\$RecoverInterruptedUpdate\)/);
+    assert.match(legacy,/Assert-VeilNoRecoveryVmPublication[\s\S]*?\$existing = Get-CimInstance/);
 });
