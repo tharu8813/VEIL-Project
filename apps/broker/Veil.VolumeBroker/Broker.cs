@@ -711,18 +711,27 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
 
                 var result = coordinator.CommitOwnedUnderGate(IdleOwner, current =>
                 {
-                    using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
-                    bool Current()
+                    var receipt = CefLibraryCommitResult.RecoveryRequired;
+                    try
                     {
-                        if (!current()) return false;
-                        token.RequireCurrent();
-                        return current();
+                        using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
+                        bool Current()
+                        {
+                            if (!current()) return false;
+                            token.RequireCurrent();
+                            return current();
+                        }
+                        using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
+                            config.PipeName, backend.Status, Current);
+                        receipt = profile.CommitLibrary(token, owned, Current);
+                        return receipt;
                     }
-                    using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
-                        config.PipeName, backend.Status, Current);
-                    return profile.CommitLibrary(token, owned, Current);
+                    catch when (receipt is CefLibraryCommitResult.Committed or CefLibraryCommitResult.CommittedRecoveryRequired)
+                    {
+                        return CefLibraryCommitResult.CommittedRecoveryRequired;
+                    }
                 }, cancellation);
-                if (result == CefLibraryCommitResult.RecoveryRequired &&
+                if ((result is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired) &&
                     ReferenceEquals(unlockOwner, expectedGeneration))
                     ClearAuthenticatedOwner();
                 return result;
