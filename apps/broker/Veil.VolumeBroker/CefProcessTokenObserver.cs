@@ -151,6 +151,7 @@ internal static class CefProcessTokenObserver
             after.AuthenticationId, after.TokenId, after.ModifiedId, administratorGroup, standardPrivileges);
     }
 
+#if VEIL_CEF_BROKER || VEIL_CEF_PROFILE_ACCESS_TEST
     // Observe the live primary token and the actual impersonated pipe
     // caller. Both must be elevated enabled administrators of the same
     // logon. PID or a claimed SID alone is never administrator authority.
@@ -181,6 +182,8 @@ internal static class CefProcessTokenObserver
             before.Token.IntegrityRid, before.Token.Elevated, before.Token.ElevationType,
             before.Token.Restricted, before.Token.AppContainer, administrator);
     }
+
+#endif
 
     // Inspect raw TokenGroups, including disabled and deny-only SIDs.
     // WindowsIdentity.Groups alone may omit groups that are not enabled.
