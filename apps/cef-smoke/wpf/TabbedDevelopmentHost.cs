@@ -137,7 +137,7 @@ internal sealed class TabbedDevelopmentHost
     private readonly TextBox address = new() { VerticalContentAlignment = VerticalAlignment.Center };
     private readonly TextBlock status = new() { Margin = new Thickness(6) };
     private readonly TextBlock popupNotice = new() { Margin = new Thickness(6), TextWrapping = TextWrapping.Wrap };
-    private readonly Button newWindow = new() { Content = "New window" };
+    private readonly Button newWindow = new() { Content = "New window", ToolTip = "New window (Ctrl+N)" };
     private readonly Button add = new() { Content = "+" };
     private readonly Button close = new() { Content = "Close tab" };
     private readonly Button back = new() { Content = "Back" };
@@ -251,10 +251,7 @@ internal sealed class TabbedDevelopmentHost
         layout.Children.Add(pages);
         window.Content = layout;
 
-        newWindow.Click += (_, _) =>
-        {
-            if (session.OpenWindow(this) is null) status.Text = "Development window or view limit reached.";
-        };
+        newWindow.Click += (_, _) => OpenWindowFromUser();
         add.Click += (_, _) => AddTab();
         close.Click += (_, _) => { if (active is { } tab) RequestClose(tab); };
         back.Click += (_, _) => WithActive(view => view.GoBack());
@@ -1090,10 +1087,29 @@ internal sealed class TabbedDevelopmentHost
 
     // WPF-routed keyboard commands only. Native HWND focus routing remains
     // a separate integration task; visible toolbar controls work without it.
+    private bool CanUseWindowShortcut => !session.IsFixture && !shuttingDown && !windowClosed;
+
+    private void OpenWindowFromUser()
+    {
+        if (!CanUseWindowShortcut) return;
+        if (session.OpenWindow(this) is null)
+            status.Text = "Development window or view limit reached.";
+    }
+
+    private void CloseWindowFromUser()
+    {
+        if (!CanUseWindowShortcut) return;
+        // The normal Closing handler cancels until this window's native views
+        // have drained; the shared session keeps the other windows alive.
+        window.Close();
+    }
+
     private bool QueueNativeShortcut(Tab tab, CefDevelopmentShortcut command)
     {
         if (!window.IsActive || !AcceptTabEvent(tab) || !ReferenceEquals(active, tab) ||
             tab.View.NativeHandle == 0 || CefNative.VeilCefClosed(tab.View.NativeHandle) != 0) return false;
+        if (command is CefDevelopmentShortcut.NewWindow or CefDevelopmentShortcut.CloseWindow &&
+            !CanUseWindowShortcut) return false;
         if (command == CefDevelopmentShortcut.Find && (fixture is null || browserFullscreen)) return false;
         if (command == CefDevelopmentShortcut.Escape && tab.View.IsPageFullScreen != true &&
             !browserFullscreen && findBar.Visibility != Visibility.Visible && !CanStopNavigation(tab)) return false;
@@ -1113,6 +1129,8 @@ internal sealed class TabbedDevelopmentHost
                 {
                     case CefDevelopmentShortcut.Address: HandleNavigationShortcut(Key.L, ModifierKeys.Control); break;
                     case CefDevelopmentShortcut.NewTab: HandleNavigationShortcut(Key.T, ModifierKeys.Control); break;
+                    case CefDevelopmentShortcut.NewWindow: HandleNavigationShortcut(Key.N, ModifierKeys.Control); break;
+                    case CefDevelopmentShortcut.CloseWindow: HandleNavigationShortcut(Key.W, ModifierKeys.Control | ModifierKeys.Shift); break;
                     case CefDevelopmentShortcut.CloseTab: HandleNavigationShortcut(Key.W, ModifierKeys.Control); break;
                     case CefDevelopmentShortcut.NextTab: SelectRelativeTab(1); break;
                     case CefDevelopmentShortcut.PreviousTab: SelectRelativeTab(-1); break;
@@ -1148,12 +1166,22 @@ internal sealed class TabbedDevelopmentHost
                     if (address.IsEnabled) { address.Focus(); address.SelectAll(); }
                     return true;
                 case Key.T: AddTab(); return true;
+                case Key.N:
+                    if (!CanUseWindowShortcut) return false;
+                    OpenWindowFromUser();
+                    return true;
                 case Key.W:
                     if (active is { Closing: false } tab) RequestClose(tab);
                     return true;
                 case Key.Tab: SelectRelativeTab(1); return true;
                 case Key.R: WithActive(view => view.Reload()); return true;
             }
+        }
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.W)
+        {
+            if (!CanUseWindowShortcut) return false;
+            CloseWindowFromUser();
+            return true;
         }
         if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.Tab)
         {
@@ -1256,7 +1284,7 @@ internal sealed class TabbedDevelopmentHost
         RefreshBookmarkControls();
         RefreshHistoryControls();
         add.IsEnabled = !shuttingDown && session.CanAddView;
-        newWindow.IsEnabled = !shuttingDown && session.CanOpenWindow;
+        newWindow.IsEnabled = CanUseWindowShortcut && session.CanOpenWindow;
         // Read the selected live view only. A denial is informational, not
         // a deferred popup request or a permission to replay the target URL.
         uint blocked = live && !shuttingDown ? CefNative.VeilCefPopupsBlocked(active!.View.NativeHandle) : 0;
@@ -1641,6 +1669,14 @@ internal sealed class TabbedDevelopmentHost
                 fixtureChild.tabs.Count != 1 || tabs.Count != 1 || active != first ||
                 first!.View.NativeHandle != firstId || first.View.Source != Url("/tabs-after-close") ||
                 CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
+            // Fixture shortcuts must not create or close interactive windows.
+            if (HandleNavigationShortcut(Key.N, ModifierKeys.Control) ||
+                HandleNavigationShortcut(Key.W, ModifierKeys.Control | ModifierKeys.Shift) ||
+                fixtureChild.HandleNavigationShortcut(Key.N, ModifierKeys.Control) ||
+                fixtureChild.HandleNavigationShortcut(Key.W, ModifierKeys.Control | ModifierKeys.Shift) ||
+                shuttingDown || fixtureChild.shuttingDown || CefNative.VeilCefLiveViewCount() != 2)
+            { Fail(); return; }
+            Log("Interactive window shortcuts refused in both fixture windows");
             fixtureChildHwnd = childTab.View.Handle;
             if (!childTab.View.HasObservedWindowParent(fixtureChildId, fixtureChildHwnd, fixtureChild.window))
             { Fail(); return; }
