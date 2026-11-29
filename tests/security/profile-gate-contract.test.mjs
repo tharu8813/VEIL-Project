@@ -2559,3 +2559,13 @@ test('VM-only owner entry holds real unlock without opening profile state or eit
     assert.match(notifications, /#if VEIL_CEF_PREFLIGHT_ONLY \|\| VEIL_CEF_RECOVERY_OWNER_VM/);
     assert.match(common, /function Assert-VeilNotRecoveryVmBroker[\s\S]*?VEIL CEF Recovery Owner VM Only[\s\S]*?throw 'Recovery VM-only desktop refused/);
 });
+
+
+test('enrollment claim retains the exact reviewed bytes before consumption', async () => {
+    const approval = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentApproval.cs','utf8');
+    const lease = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentApprovalLease.cs','utf8');
+    assert.match(approval,/RequireReview\([\s\S]*?Require\(approval, store, registration\)[\s\S]*?review.Length != ReviewSize[\s\S]*?VEILREV1[\s\S]*?review.Slice\(8, 48\).SequenceEqual\(approval.Slice\(8, 48\)\)[\s\S]*?FixedTimeEquals\(approval\[56\.\.\], SHA256.HashData\(review\)\)/);
+    assert.match(lease,/library-enrollment.review[\s\S]*?new FileStream\(reviewPath, FileMode.Open, FileAccess.Read, FileShare.Read\)[\s\S]*?RequireReview\(approved, reviewed, store, registration\)[\s\S]*?ReadExact\(review, reviewPath, reviewed.Length, sid\)[\s\S]*?FileMode.CreateNew/);
+    assert.match(lease,/ReadExact\(review, reviewPath, reviewed.Length, fixtureSid\).AsSpan\(\).SequenceEqual\(reviewed\)/);
+    assert.match(lease,/finally \{ try \{ approval.Dispose\(\); \} finally \{ review.Dispose\(\); \} \}/);
+});
