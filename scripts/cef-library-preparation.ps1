@@ -32,7 +32,7 @@ function Initialize-VeilLibraryPreparation([string]$DataRoot,[string]$VolumeId,[
     # Presence is checked using enumerated names, including links, rather
     # than Test-Path (which can hide some inaccessible or broken objects).
     $items = @(Get-ChildItem -LiteralPath $DataRoot -Force)
-    if (@($items | Where-Object { $_.Name -iin @('library-registration.json','library-roots','library-enrollment.approval','library-enrollment.claim') }).Count -ne 0 -or
+    if (@($items | Where-Object { $_.Name -iin @('library-registration.json','library-roots','library-enrollment.approval','library-enrollment.claim') -or $_.Name -ilike 'library-*' }).Count -ne 0 -or
         [Veil.Install.LibraryPreparation]::AnchorContainerExists() -or
         [Veil.Install.LibraryPreparation]::JournalContainerExists() -or
         [Veil.Install.LibraryPreparation]::ClaimContainerExists() -or
