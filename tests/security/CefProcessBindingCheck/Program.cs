@@ -661,6 +661,7 @@ var fixtureStatus = new BackendStatus(true, fixtureVolume, true, true, true, tru
 CefLibraryCommitWindowsFixture.Run(fixtureVolume, fixtureStatus);
 CefLibraryEnrollmentWindowsFixture.Run();
 CefLibraryEnrollmentApprovalTests.Run();
+CefLibraryRecoveryJournalRegistryTests.Run();
 string fixtureWindows = Path.Combine(driveRoot, "veil-synthetic-system-" + Guid.NewGuid().ToString("N"));
 CefLibraryInitializationWindowsFixture.Run(fixtureVolume, fixtureStatus, fixtureWindows);
 var profileLayout = new CefProfileLayout(profileFixture);
