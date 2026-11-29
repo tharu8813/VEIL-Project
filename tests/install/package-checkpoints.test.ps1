@@ -253,3 +253,77 @@ try {
 } finally {
     if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
 }
+
+
+# VM publication transaction tests use only temporary directories and mocked
+# verified-state callbacks. Never install a service, sign or write a live marker.
+. (Join-Path $PSScriptRoot '..\vm\cef-recovery-vm-publication.ps1')
+$guestSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\vm\guest-cef-recovery-vm-publication.ps1'))
+$tokens = $null; $errors = $null
+$null = [Management.Automation.Language.Parser]::ParseInput($guestSource,[ref]$tokens,[ref]$errors)
+Check ($errors.Count -eq 0) 'VM publication entry parses'
+$machine = [guid]'01234567-89ab-cdef-0123-456789abcdef'
+$binding = New-VeilRecoveryVmBinding $machine ('a'*64) ('b'*64)
+Check ($binding.Length -eq 88 -and [Text.Encoding]::ASCII.GetString($binding,0,8) -ceq 'VEILVMR1') 'VM binding exact header'
+Check ([Convert]::ToBase64String($binding[8..23]) -ceq [Convert]::ToBase64String($machine.ToByteArray())) 'VM binding exact machine identity'
+Check ($binding[24] -eq 170 -and $binding[55] -eq 170 -and $binding[56] -eq 187 -and $binding[87] -eq 187) 'VM binding exact image digests'
+Check (Refused { New-VeilRecoveryVmBinding ([guid]::Empty) ('a'*64) ('b'*64) }) 'empty machine refused'
+Check (Refused { New-VeilRecoveryVmBinding $machine ('a'*63) ('b'*64) }) 'short digest refused'
+function New-VeilRestrictedDirectory([string]$Path) {
+    if (Test-Path -LiteralPath $Path) { throw 'Existing test directory.' }
+    [void][IO.Directory]::CreateDirectory($Path)
+}
+foreach ($mode in @('valid','pre-move-failure','post-move-failure','marker-failure','existing-marker')) {
+    $lab = Join-Path ([IO.Path]::GetTempPath()) ('veil-vm-publish-'+[guid]::NewGuid().ToString('N'))
+    try {
+        $stage = Join-Path $lab 'stage'
+        $broker = Join-Path $lab 'broker'
+        $original = Join-Path $lab 'original'
+        $journal = Join-Path $lab 'journal'
+        $marker = Join-Path $lab 'marker'
+        [void][IO.Directory]::CreateDirectory($stage)
+        [void][IO.Directory]::CreateDirectory($broker)
+        [IO.File]::WriteAllText((Join-Path $broker 'original.bin'),'original')
+        [IO.File]::WriteAllText((Join-Path $stage 'candidate.bin'),'candidate')
+        if ($mode -eq 'existing-marker') { [IO.File]::WriteAllText($marker,'existing') }
+        $script:vmChecks = 0
+        $idle = {
+            if ($mode -eq 'pre-move-failure' -and (Test-Path -LiteralPath $journal)) { throw 'Synthetic idle failure.' }
+        }
+        $verify = {
+            param($path)
+            $script:vmChecks++
+            if ($mode -eq 'post-move-failure' -and $path -eq $broker) { throw 'Synthetic installed verification failure.' }
+            if (-not (Test-Path -LiteralPath (Join-Path $path 'candidate.bin'))) { throw 'Missing synthetic candidate.' }
+            [ordered]@{'Veil.VolumeBroker.exe'=('a'*64);'Veil.VolumeBroker.dll'=('b'*64)}
+        }
+        $old = {
+            if (-not (Test-Path -LiteralPath (Join-Path $broker 'original.bin'))) { throw 'Missing original.' }
+        }
+        $write = {
+            param($path,$bytes)
+            if ($mode -eq 'marker-failure' -and $path -eq $marker) { throw 'Synthetic marker failure.' }
+            if (Test-Path -LiteralPath $path) { throw 'Existing synthetic record.' }
+            [IO.File]::WriteAllBytes($path,$bytes)
+        }
+        $invoke = { Publish-VeilRecoveryVmCandidate $stage $broker $original $journal $marker $machine ('a'*40) $machine ('b'*64) $idle $verify $old $write }
+        if ($mode -eq 'valid') {
+            & $invoke
+            Check ((Test-Path -LiteralPath (Join-Path $original 'original.bin')) -and (Test-Path -LiteralPath (Join-Path $broker 'candidate.bin'))) 'original preserved and candidate published'
+            Check ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq [Convert]::ToBase64String($binding)) 'published VM binding exact'
+            Check (Refused $invoke) 'publication replay refused'
+        } else {
+            Check (Refused $invoke) "publication failure refused: $mode"
+            if ($mode -eq 'existing-marker') {
+                Check ([IO.File]::ReadAllText($marker) -ceq 'existing') 'existing marker preserved'
+            } else {
+                Check (-not (Test-Path -LiteralPath $marker)) 'failed verification never publishes marker'
+                Check (Test-Path -LiteralPath (Join-Path $journal '01-intent.json')) 'failed publication preserves intent'
+            }
+            $oldRoot = if ($mode -in @('post-move-failure','marker-failure')) { $original } else { $broker }
+            Check (Test-Path -LiteralPath (Join-Path $oldRoot 'original.bin')) 'failed publication preserves original'
+        }
+    } finally {
+        if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+    }
+}
