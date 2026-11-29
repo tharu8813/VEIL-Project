@@ -83,3 +83,18 @@ test('installer preserves durable enrollment claim evidence', async () => {
     }
     assert.doesNotMatch(helper, /File.Delete|Remove-Item/);
 });
+
+
+test('review-bound enrollment approval is explicit create-only and never starts the broker', async () => {
+    const issuer = await readFile('scripts/approve-cef-library-enrollment.ps1', 'utf8');
+    const review = await readFile('scripts/cef-library-review.ps1', 'utf8');
+    const native = await readFile('scripts/CefLibraryPreparation.cs', 'utf8');
+    assert.match(review, /VEILREV1[\s\S]*?StoreId.ToByteArray\(\)[\s\S]*?registrationDigest[\s\S]*?ImageDigest[\s\S]*?SignerInfos.Count -ne 1[\s\S]*?Certificate.Thumbprint -ne \$ReviewerThumbprint[\s\S]*?CheckSignature\(\$false\)[\s\S]*?VEILNEW1[\s\S]*?ComputeHash\(\$Review\)/);
+    assert.match(issuer, /#requires -RunAsAdministrator[\s\S]*?SupportsShouldProcess/);
+    assert.match(issuer, /State -ne 'Stopped'[\s\S]*?StartMode -ne 'Disabled'[\s\S]*?Get-DiskImage -ImagePath \$Image/);
+    assert.match(issuer, /RequireEmptyAnchorContainer\(\)/);
+    assert.match(issuer, /Assert-VeilApprovalIdle \$image\s*Assert-VeilUnusedPreparation \$root[\s\S]*?ComputeHash\(\$imageStream\)[\s\S]*?New-VeilLibraryApprovalBytes[\s\S]*?ShouldProcess[\s\S]*?Assert-VeilApprovalIdle \$image\s*Assert-VeilUnusedPreparation \$root[\s\S]*?FileMode\]::CreateNew[\s\S]*?Flush\(\$true\)/);
+    assert.match(native, /RequireEmptyAnchorContainer\(\)[\s\S]*?RegOpenKeyEx\(software.Handle, Container, OpenLink, Read64,[\s\S]*?ValidateDescriptor[\s\S]*?key.SubKeyCount != 0 \|\| key.ValueCount != 0/);
+    assert.doesNotMatch(issuer + review, /ComputeSignature|CheckSignature\(\$true\)|Start-Service|Mount-DiskImage|CryptProtectData|Remove-Item|FileMode\]::OpenOrCreate/);
+    assert.doesNotMatch(source, /approve-cef-library-enrollment/);
+});
