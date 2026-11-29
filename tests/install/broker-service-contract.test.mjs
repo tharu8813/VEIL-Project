@@ -31,7 +31,7 @@ test('installed browser must require a registered Windows service', () => {
 test('uninstall must preserve the user VHDX and refuse an attached image', () => {
     assert.match(source, /Assert-Detached\s+\$registered\.imagePath/);
     assert.match(source, /Remove-VeilTree\s+\$binRoot/);
-    assert.match(source, /Remove-VeilTree\s+\$dataRoot/);
+    assert.doesNotMatch(source, /Remove-VeilTree\s+\$dataRoot/);
     assert.doesNotMatch(source, /Remove-Item[^\r\n]*\$ImagePath/i);
 });
 
@@ -64,8 +64,8 @@ test('explicit fresh library preparation preserves existing and interrupted evid
     const maintenance = await readFile('scripts/package-maintenance.ps1', 'utf8');
     assert.match(source, /\[Parameter\(ParameterSetName = 'Install'\)\]\[switch\]\$PrepareCefLibrary/);
     assert.match(source, /if \(\$PrepareCefLibrary\) \{[\s\S]*?\$libraryPreparationAttempted = \$true[\s\S]*?Initialize-VeilLibraryPreparation \$dataRoot \$volumeId \$volumePath \$ProfilePath[\s\S]*?New-Service/);
-    assert.match(source, /if \(\$libraryPreparationAttempted\) \{ throw \$installError \}[\s\S]*?if \(\$dataCreated\) \{ Remove-VeilTree/);
-    assert.match(source, /if \(@\(Get-ChildItem -LiteralPath \$dataRoot -Force \| Where-Object \{[\s\S]*?library-registration.json','library-roots','library-enrollment.approval','library-enrollment.claim[\s\S]*?\}\).Count -eq 0\) \{[\s\S]*?Remove-VeilTree \$dataRoot/);
+    assert.match(source, /if \(\$libraryPreparationAttempted -or \$dataCreated -or \(Test-Path -LiteralPath \$dataRoot\)\) \{ throw \$installError \}[\s\S]*?Assert-VeilNoRetainedLibraryRegistry[\s\S]*?if \(\$binCreated\) \{ Remove-VeilTree/);
+    assert.match(source, /Remove-VeilTree \$binRoot \$env:ProgramFiles[\s\S]*?Encrypted volume, registration and all ProgramData evidence retained/);
     assert.match(maintenance, /-PrepareCefLibrary:\$PrepareCefLibrary/);
     assert.match(helper, /version=1;storeId=\$StoreId.ToString\('N'\);volumeId=\$VolumeId;volumeGuid=\$VolumeGuid;profilePath=\$ProfilePath/);
     assert.match(helper, /AnchorContainerExists\(\)[\s\S]*?CreatePrivateDirectory\(\$parent\)[\s\S]*?CreatePrivateDirectory\(\$root\)[\s\S]*?CreateAnchorContainer\(\)[\s\S]*?FileMode\]::CreateNew[\s\S]*?Flush\(\$true\)/);
@@ -78,9 +78,8 @@ test('explicit fresh library preparation preserves existing and interrupted evid
 
 test('installer preserves durable enrollment claim evidence', async () => {
     const helper = await readFile('scripts/cef-library-preparation.ps1', 'utf8');
-    for (const text of [source, helper]) {
-        assert.match(text, /library-registration.json','library-roots','library-enrollment.approval','library-enrollment.claim/);
-    }
+    assert.match(helper, /library-registration.json','library-roots','library-enrollment.approval','library-enrollment.claim/);
+    assert.doesNotMatch(source, /Remove-VeilTree\s+\$dataRoot/);
     assert.doesNotMatch(helper, /File.Delete|Remove-Item/);
 });
 
@@ -146,4 +145,14 @@ test('detached recovery package publication is explicit, pinned and create-only'
     assert.match(verifier, /byte\[\] pin = ReadPin\(\);[\s\S]*?AssembleVerified\([\s\S]*?Same\(pin, ReadPin\(\)\)/);
     assert.doesNotMatch(source + preparation, /publish-cef-recovery-approval|CefLibraryRecoveryPackageIssuer/);
     assert.doesNotMatch(publisher + verifier, /Start-Service|Mount-DiskImage|Remove-Item|SignData\(|RegDelete|SetValue\(/);
+});
+
+
+test('legacy uninstall and failed install preserve all recovery data, even unknown names', async () => {
+    const common = await readFile('scripts/package-common.ps1','utf8');
+    assert.match(source, /if \(\$ExpectedParent -ne \$env:ProgramFiles -or \$resolved -ne \$binRoot\)/);
+    assert.doesNotMatch(source, /Remove-VeilTree\s+\$dataRoot/);
+    assert.match(source, /existing VEIL installation or registration is present[\s\S]*?Assert-VeilNoRetainedLibraryRegistry[\s\S]*?\$ImagePath = Resolve-VeilImagePath/);
+    assert.match(common, /function Assert-VeilNoRetainedLibraryRegistry[\s\S]*?AnchorContainerExists\(\) -or[\s\S]*?JournalContainerExists\(\) -or[\s\S]*?ClaimContainerExists\(\) -or[\s\S]*?TrustContainerExists\(\)/);
+    assert.match(source, /if \(\$libraryPreparationAttempted -or \$dataCreated -or \(Test-Path -LiteralPath \$dataRoot\)\) \{ throw \$installError \}/);
 });
