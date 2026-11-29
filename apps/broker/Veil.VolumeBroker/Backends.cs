@@ -69,6 +69,20 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
 
     private string Image => Quote(config.ImagePath);
 
+#if VEIL_CEF_RECOVERY_VM
+    // Only this service process's successful attach may establish the
+    // sampled file identity. Never promote it to enrollment freshness.
+    private Native.RegisteredImageIdentity? attachedImage;
+    private Native.RegisteredImageIdentity RequireAttachedImage()
+    {
+        if (!CefRecoveryVmGate.Current() || attachedImage is not { } expected)
+            throw new UnauthorizedAccessException("VM attachment identity unavailable.");
+        Veil.Shared.AdminOnlyFile.RequireProtectedExecutable(config.ImagePath);
+        Native.RequireRegisteredImageIdentity(config.ImagePath, expected);
+        return expected;
+    }
+#endif
+
     public BackendStatus Status()
     {
         string json = Run($$"""
@@ -137,13 +151,41 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
         if (config.Development)
             Run($"$ErrorActionPreference = 'Stop'; Mount-DiskImage -ImagePath {Image} | Out-Null", null);
         else
+        {
+#if VEIL_CEF_RECOVERY_VM
+            attachedImage = null;
+            if (!CefRecoveryVmGate.Current())
+                throw new UnauthorizedAccessException("VM attachment gate unavailable.");
+            Veil.Shared.AdminOnlyFile.RequireProtectedExecutable(config.ImagePath);
+            using var pin = Native.OpenRegisteredImageIdentity(config.ImagePath);
+            var expected = Native.ObserveRegisteredImageIdentity(pin, config.ImagePath);
             Native.AttachRegisteredImage(config.ImagePath, config.UserSid);
+            if (Native.ObserveRegisteredImageIdentity(pin, config.ImagePath) != expected)
+                throw new UnauthorizedAccessException("VM attachment image changed.");
+            Native.RequireRegisteredImageIdentity(config.ImagePath, expected);
+            Veil.Shared.AdminOnlyFile.RequireProtectedExecutable(config.ImagePath);
+            if (!CefRecoveryVmGate.Current())
+                throw new UnauthorizedAccessException("VM attachment gate lost.");
+            attachedImage = expected;
+#else
+            Native.AttachRegisteredImage(config.ImagePath, config.UserSid);
+#endif
+        }
     }
 
-    public void Detach() => Run($"$ErrorActionPreference = 'Stop'; Dismount-DiskImage -ImagePath {Image} | Out-Null", null);
+    public void Detach()
+    {
+#if VEIL_CEF_RECOVERY_VM
+        attachedImage = null;
+#endif
+        Run($"$ErrorActionPreference = 'Stop'; Dismount-DiskImage -ImagePath {Image} | Out-Null", null);
+    }
 
     public bool Unlock(ReadOnlySpan<char> secret)
     {
+#if VEIL_CEF_RECOVERY_VM
+        _ = RequireAttachedImage();
+#endif
         string result = Run($$"""
             $ErrorActionPreference = 'Stop'
             $secret = [Console]::In.ReadLine()
@@ -151,6 +193,9 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
             finally { $secret = $null }
             $r.ReturnValue
             """, secret);
+#if VEIL_CEF_RECOVERY_VM
+        _ = RequireAttachedImage();
+#endif
         return result.Trim() == "0";
     }
 
