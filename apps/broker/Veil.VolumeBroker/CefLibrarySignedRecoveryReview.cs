@@ -102,6 +102,12 @@ internal sealed class CefLibraryRecoveryClaimTransaction
         if (Interlocked.Exchange(ref attempted, 1) != 0)
             return CefLibraryRecoveryClaimResult.Refused;
 
+        if (approval.Length != CefLibraryRecoveryApproval.Size ||
+            signature.Length != CefLibrarySignedRecoveryReview.SignatureSize ||
+            reviewer.Length != CefLibrarySignedRecoveryReview.PublicKeySize ||
+            trustedReviewerDigest.Length != 32 || registration.Length is <= 0 or > 16384)
+            return CefLibraryRecoveryClaimResult.Refused;
+
         // Own detached bytes; authority callbacks cannot swap the signed
         // approval or trust digest midway through verification.
         byte[] approved = approval.ToArray(), signed = signature.ToArray(), key = reviewer.ToArray(),
