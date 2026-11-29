@@ -55,6 +55,7 @@ internal sealed class BrokerService
             var config = BrokerConfig.Load(BrokerConfig.DefaultPath, development: false);
             var broker = new Broker(config, new WindowsBitLockerBackend(config), new BrokerLog(null, console: false));
             bool ownsVolume = false;
+            CefRecoveryMaintenanceLifetime? maintenance = null;
             var sessionWorker = RevokeSessionsAsync(broker);
             try
             {
@@ -63,14 +64,27 @@ internal sealed class BrokerService
                     // Claim the pipe first, then clean up a registered mount left by a previous run.
                     broker.SecureVolumeAsync().GetAwaiter().GetResult();
                     ownsVolume = true;
+                    maintenance = CefRecoveryMaintenanceLifetime.Start(CefRecoveryMaintenanceLifetime.InstalledEnabled,
+                        broker.RunRecoveryMaintenanceAsync, stop.Token);
                     Report(Running);
                 }).GetAwaiter().GetResult();
             }
             finally
             {
                 sessionNotifications.Writer.TryComplete();
-                try { sessionWorker.GetAwaiter().GetResult(); }
-                finally { if (ownsVolume) broker.SecureVolumeAsync().GetAwaiter().GetResult(); }
+                try
+                {
+                    if (maintenance is not null)
+                    {
+                        try { maintenance.DrainAsync().GetAwaiter().GetResult(); }
+                        finally { maintenance.Dispose(); }
+                    }
+                }
+                finally
+                {
+                    try { sessionWorker.GetAwaiter().GetResult(); }
+                    finally { if (ownsVolume) broker.SecureVolumeAsync().GetAwaiter().GetResult(); }
+                }
             }
         }
         catch (Exception)
