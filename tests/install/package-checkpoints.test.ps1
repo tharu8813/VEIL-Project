@@ -592,7 +592,7 @@ foreach ($mode in @('valid','original-refusal','stage-refusal','installed-refusa
 
 # Owner lifecycle orchestration tests: no real processes or volume changes.
 . (Join-Path $PSScriptRoot '..\vm\cef-recovery-owner-vm-trial.ps1')
-foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure','no-attach','no-detach','exit-failure','broker-change','disable-failure','stop-failure','final-idle-failure','missing-evidence','invalid-evidence')) {
+foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure','no-attach','no-detach','exit-failure','broker-change','disable-failure','stop-failure','final-idle-failure','missing-evidence','invalid-evidence','missing-disk','negative-disk')) {
     $script:ownerTrialEvents = [Collections.Generic.List[string]]::new()
     $script:ownerTrialBrokerReads = 0
     $invoke = {
@@ -618,6 +618,7 @@ foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure
             return [pscustomobject]@{ownerPid=321;exitCode=[int]($mode -eq 'exit-failure');
                 attachedObserved=($mode -ne 'no-attach');detachedObserved=($mode -ne 'no-detach');
                 brokerCreatedFileTime=[long]133900000000000000;ownerCreatedFileTime=[long]133900000010000000;ownerSessionId=2;
+                diskNumber=$(if ($mode -eq 'missing-disk') { $null } elseif ($mode -eq 'negative-disk') { -1 } else { 12 });
                 brokerEvidenceSha256=$(if ($mode -eq 'missing-evidence') { $null } elseif ($mode -eq 'invalid-evidence') { 'invalid' } else { 'e'*64 })}
         } {
             $script:ownerTrialEvents.Add('disable')
@@ -652,14 +653,26 @@ foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure
 }
 
 
+# Synthetic storage observations: no mount, unlock or disk modification.
+$sampleVolume = '\\?\Volume{11111111-2222-3333-4444-555555555555}\'
+$sampleImage = [pscustomobject]@{Attached=$true;DevicePath='\\.\PhysicalDrive12'}
+$sampleDisks = @([pscustomobject]@{Number=[uint32]12})
+Check ((Get-VeilOwnerTrialDiskNumber $sampleImage $sampleDisks @($sampleVolume) $sampleVolume) -eq 12) 'matching mounted disk accepted'
+Check (Refused { Get-VeilOwnerTrialDiskNumber $sampleImage @() @($sampleVolume) $sampleVolume }) 'missing disk refused'
+Check (Refused { Get-VeilOwnerTrialDiskNumber $sampleImage @($sampleDisks[0],$sampleDisks[0]) @($sampleVolume) $sampleVolume }) 'ambiguous disk refused'
+Check (Refused { Get-VeilOwnerTrialDiskNumber $sampleImage $sampleDisks @($sampleVolume,$sampleVolume) $sampleVolume }) 'ambiguous volume refused'
+Check (Refused { Get-VeilOwnerTrialDiskNumber $sampleImage $sampleDisks @('wrong') $sampleVolume }) 'wrong volume refused'
+$sampleImage.DevicePath = '\\.\PhysicalDrive13'
+Check (Refused { Get-VeilOwnerTrialDiskNumber $sampleImage $sampleDisks @($sampleVolume) $sampleVolume }) 'wrong device path refused'
+
 # Correlate a separate broker observation with retained process identities.
 $intentSha = 'a'*64
 $brokerTime = [long]133900000000000000
 $ownerTime = $brokerTime + [long]10000000
-$expectedReceipt = [ordered]@{kind='VEIL-CEF-VM-OWNER-OBSERVATION-1';intentSha256=$intentSha;
+$expectedReceipt = [ordered]@{kind='VEIL-CEF-VM-OWNER-OBSERVATION-2';intentSha256=$intentSha;
     brokerPid=123;brokerCreatedFileTime=$brokerTime;ownerPid=321;ownerCreatedFileTime=$ownerTime;
-    ownerSessionId=2;result='authenticated-owner-observed';startupEnabled=$false;recoveryTest='NOT RUN'}
-$validate = { param($receipt) Assert-VeilRecoveryOwnerVmEvidence $receipt $intentSha 123 $brokerTime 321 $ownerTime 2 }
+    ownerSessionId=2;diskNumber=12;result='authenticated-owner-observed';startupEnabled=$false;recoveryTest='NOT RUN'}
+$validate = { param($receipt) Assert-VeilRecoveryOwnerVmEvidence $receipt $intentSha 123 $brokerTime 321 $ownerTime 2 12 }
 & $validate ([pscustomobject]$expectedReceipt)
 Check (Refused { & $validate $null }) 'missing broker receipt refused'
 foreach ($field in $expectedReceipt.Keys) {
@@ -672,6 +685,7 @@ foreach ($field in $expectedReceipt.Keys) {
         'brokerCreatedFileTime' { $brokerTime + [long]1 }
         'ownerCreatedFileTime' { $ownerTime + [long]1 }
         'ownerSessionId' { 3 }
+        'diskNumber' { 13 }
         default { 'wrong' }
     }
     Check (Refused { & $validate ([pscustomobject]$copy) }) "wrong receipt field refused: $field"
@@ -704,12 +718,12 @@ try {
     }
     $reviewIntent = New-OwnerReviewFixture 'intent'
     $reviewIntentHash = Write-OwnerReviewFixture '01-intent.json' $reviewIntent
-    $reviewReceipt = [ordered]@{kind='VEIL-CEF-VM-OWNER-OBSERVATION-1';intentSha256=$reviewIntentHash;
+    $reviewReceipt = [ordered]@{kind='VEIL-CEF-VM-OWNER-OBSERVATION-2';intentSha256=$reviewIntentHash;
         brokerPid=123;brokerCreatedFileTime=[long]133900000000000000;ownerPid=321;ownerCreatedFileTime=[long]133900000010000000;
-        ownerSessionId=2;result='authenticated-owner-observed';startupEnabled=$false;recoveryTest='NOT RUN'}
+        ownerSessionId=2;diskNumber=12;result='authenticated-owner-observed';startupEnabled=$false;recoveryTest='NOT RUN'}
     $reviewReceiptHash = Write-OwnerReviewFixture 'broker-owner-observed.json' $reviewReceipt
     $reviewObserved = New-OwnerReviewFixture 'owner-lifecycle-observed'
-    foreach ($field in @('brokerPid','brokerCreatedFileTime','ownerPid','ownerCreatedFileTime','ownerSessionId')) {
+    foreach ($field in @('brokerPid','brokerCreatedFileTime','ownerPid','ownerCreatedFileTime','ownerSessionId','diskNumber')) {
         $reviewObserved.Add($field,$reviewReceipt[$field])
     }
     $reviewObserved.Add('exitCode',0)
@@ -746,6 +760,11 @@ try {
     $reviewFinal.ownerObservationSha256 = Write-OwnerReviewFixture '02-owner-observed.json' $reviewObserved
     $reviewFinalHash = Write-OwnerReviewFixture '03-stopped-verified.json' $reviewFinal
     Check (Refused $review) 'rehashed mismatched process session refused'
+    $reviewObserved.ownerSessionId = 2
+    $reviewObserved.diskNumber = 13
+    $reviewFinal.ownerObservationSha256 = Write-OwnerReviewFixture '02-owner-observed.json' $reviewObserved
+    $reviewFinalHash = Write-OwnerReviewFixture '03-stopped-verified.json' $reviewFinal
+    Check (Refused $review) 'rehashed mismatched disk number refused'
 } finally {
     if (Test-Path -LiteralPath $reviewRoot) { Remove-Item -LiteralPath $reviewRoot -Recurse -Force }
 }
