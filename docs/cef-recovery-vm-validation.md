@@ -37,3 +37,11 @@ The collector writes create-only JSON under C:\VEIL-Batch, records file/ACL dige
 | VM-R10 | Actual reboot preserves quarantine, claims, trust and encrypted VHDX; no silent reset or CEF activation. |
 
 For each case retain exact candidate SHA, package digest, guest UUID/boot, pre/post state and native command exit/receipt evidence, and label PASS/FAIL/NOT RUN. Independent review must inspect these artifacts and implementation, not merely a self-reported PASS. No result is claimed by CI. No activation until all required cases and independent security review are verified; if any are unavailable leave both gates disabled.
+
+## Isolated candidate build boundary
+
+The `CefRecoveryVm` broker configuration is distinct from Release, Debug and CefDiagnostic. Build with `dotnet build apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj -c CefRecoveryVm`; output has the product marker `VEIL CEF Recovery VM Validation Only`. Do not distribute or use it in ordinary package paths, which now explicitly reject that marker. CI only compiles it and exercises refusal from an uninstalled path. It never starts the SCM service.
+
+Candidate execution is limited to the existing service and explicit maintenance CLI modes. It requires VirtualBox BIOS identification, every non-loopback network adapter down or not present, native x64, the fixed installed image paths, and an administrator-protected 32-byte SHA-256 marker `ProgramData\VEIL\cef-recovery-vm-validation.sha256` matching the installed managed broker DLL. This marker is a lab containment check, not independent review or recovery approval. The service additionally requires LocalSystem and rechecks the gate on maintenance authorization; gate failure retires it for the process lifetime. VM model and interface observations are not hardware attestation or proof of continuous isolation.
+
+No marker publisher, candidate installer, owner setup or actual VM trial is included in this change. A dedicated independently reviewed VM-only publication procedure must bind the candidate package, guest and expected digest before creating this marker; do not manually bypass ordinary installer rejection. The production configuration remains hardcoded disabled; no CEF startup changes. All ten VM cases remain NOT RUN.
