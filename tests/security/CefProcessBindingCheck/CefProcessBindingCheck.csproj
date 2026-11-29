@@ -49,6 +49,8 @@
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibrarySignedRecoveryReview.cs" Link="CefLibrarySignedRecoveryReview.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryClaimRegistry.cs" Link="CefLibraryRecoveryClaimRegistry.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryReviewerTrust.cs" Link="CefLibraryRecoveryReviewerTrust.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryApprovalPackage.cs" Link="CefLibraryRecoveryApprovalPackage.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryPackageLease.cs" Link="CefLibraryRecoveryPackageLease.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournalRegistry.cs" Link="CefLibraryRecoveryJournalRegistry.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournalEnrollment.cs" Link="CefLibraryRecoveryJournalEnrollment.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefBrokerOperationGate.cs" Link="CefBrokerOperationGate.cs" />
