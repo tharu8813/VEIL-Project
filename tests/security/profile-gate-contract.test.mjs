@@ -1500,8 +1500,14 @@ test('legacy replacement experiment distinguishes retained target refusal from i
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
     const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
     const start = pin.indexOf('internal static bool ProbeLibraryReplacementFixture');
-    const end = pin.indexOf('[StructLayout(LayoutKind.Sequential)]', start);
-    assert.ok(pin.lastIndexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST', start) > pin.lastIndexOf('#endif', start) && end > start && end < pin.indexOf('#endif', start));
+    const guardStart = pin.lastIndexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST', start);
+    const end = pin.indexOf('#endif', start);
+    // Interop declarations are shared; the unsafe legacy overwrite probe
+    // itself must remain entirely excluded from the product build.
+    assert.ok(start >= 0 && guardStart >= 0 && guardStart > pin.lastIndexOf('#endif', start) && end > start);
+    assert.equal(pin.slice(guardStart, end).match(/\bProbeLibraryReplacementFixture\(/g)?.length, 1);
+    assert.doesNotMatch(pin.slice(0, guardStart) + pin.slice(end), /\bProbeLibraryReplacementFixture\b/);
+    assert.match(pin.slice(start, end), /\n    \}\s*$/);
     const probe = pin.slice(start, end);
     assert.match(probe, /using var target = OpenAccess\(destinationPath, 0x81\);\s*RequireRegularFile\(target, destinationPath, volume\);/);
     assert.match(probe, /if \(!current\(\)\) return false;\s*RequireRegularFile\(source, stagedPath, volume\);\s*RequireRegularFile\(target, destinationPath, volume\);/);
