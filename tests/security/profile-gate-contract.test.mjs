@@ -2534,3 +2534,28 @@ test('SCM owns disabled maintenance listener and drains it before securing the v
     assert.match(broker, /WriteReplyAsync\(pipe, reply\)[\s\S]*?AwaitClientCloseAsync\(pipe, stop\)/);
     assert.match(fixture, /Server released identity before client check[\s\S]*?Retained maintenance reply identity unavailable[\s\S]*?server.Disconnect\(\)/);
 });
+
+
+test('VM-only owner entry holds real unlock without opening profile state or either engine', async () => {
+    const project = await readFile('apps/desktop/Veil.Desktop.csproj','utf8');
+    const program = await readFile('apps/desktop/Program.cs','utf8');
+    const entry = await readFile('apps/desktop/Engine/CefRecoveryVmOwnerEntry.cs','utf8');
+    const session = await readFile('apps/desktop/ProtectedProfileSession.cs','utf8');
+    const pump = await readFile('apps/desktop/Engine/CefPreflightNotificationPump.cs','utf8');
+    const notifications = await readFile('apps/desktop/ProtectedSessionNotifications.cs','utf8');
+    const common = await readFile('scripts/package-common.ps1','utf8');
+    assert.match(project, /Condition="'\$\(Configuration\)' == 'CefRecoveryOwnerVm'">[\s\S]*?VEIL_CEF_RECOVERY_OWNER_VM[\s\S]*?VEIL CEF Recovery Owner VM Only/);
+    assert.match(program, /#if VEIL_CEF_RECOVERY_OWNER_VM\s*return CefRecoveryVmOwnerEntry.Run\(args\);\s*#else/);
+    assert.match(entry, /#if VEIL_CEF_RECOVERY_OWNER_VM[\s\S]*?args is not \["--cef-recovery-hold-owner", "--confirm-disposable-vm"\]/);
+    assert.match(entry, /BrowserActivation\(\)[\s\S]*?!activation.Primary[\s\S]*?BrokerClientConfig.Load\(BrokerClientConfig.ProductPath, development: false\)[\s\S]*?CefPreflightNotificationPump[\s\S]*?broker.QueryRegisteredVolume\(\) is not null/);
+    assert.match(entry, /ProtectedProfileSession.TryOpen\(broker, notifications, out password\);\s*ProtectedProfileSession.ClearPassword\(password\);\s*password = null;[\s\S]*?session.RequireRecoveryVmOwner\(\)/);
+    assert.match(entry, /HoldLimit = TimeSpan.FromMinutes\(10\)/);
+    assert.match(entry, /clock.Elapsed >= HoldLimit \|\| notifications.LockRequested[\s\S]*?RequireEnvironment\(\);\s*session.RequireRecoveryVmOwner\(\);[\s\S]*?ownerLost = true;[\s\S]*?application.Shutdown\(\)/);
+    assert.match(entry, /finally \{ timer.Stop\(\); \}[\s\S]*?session.CompleteRecoveryVmCleanup\(\);[\s\S]*?return ownerLost \|\| notifications.LockRequested \? 1 : 0;[\s\S]*?ProtectedProfileSession.ClearPassword\(password\);[\s\S]*?session\?\.Dispose\(\)/);
+    assert.match(entry, /ProfileGate.RejectElevated\(\)[\s\S]*?identity.IsSystem[\s\S]*?process.SessionId <= 0[\s\S]*?S-1-5-32-544[\s\S]*?SystemProductName[\s\S]*?VirtualBox[\s\S]*?OperationalStatus.Down or OperationalStatus.NotPresent[\s\S]*?AdminOnlyFile.RequireProtectedExecutable\(brokerDll\)[\s\S]*?VEIL CEF Recovery VM Validation Only/);
+    assert.doesNotMatch(entry,/new BrowserWindow|new DownloadVault|CreateEngine\(|AcquireCefPreparationLease\(|FileStream|\.Forward\(|activation.Start\(|\.Unlock\(|--cef-recovery-finalize|--cef-recovery-export/);
+    assert.match(session, /#if VEIL_CEF_RECOVERY_OWNER_VM[\s\S]*?internal void RequireRecoveryVmOwner\(\)[\s\S]*?!attachedHere[\s\S]*?RequireBrokerOwner\(\);[\s\S]*?notifications.LockRequested[\s\S]*?internal void CompleteRecoveryVmCleanup\(\)[\s\S]*?CefPreflightCleanup.RequireClosed\(guid, attachedHere, broker.QueryRegisteredVolume,\s*broker.Lock, broker.Detach\);[\s\S]*?disposed = true;[\s\S]*?#endif/);
+    assert.match(pump, /#if VEIL_CEF_PREFLIGHT_ONLY \|\| VEIL_CEF_RECOVERY_OWNER_VM/);
+    assert.match(notifications, /#if VEIL_CEF_PREFLIGHT_ONLY \|\| VEIL_CEF_RECOVERY_OWNER_VM/);
+    assert.match(common, /function Assert-VeilNotRecoveryVmBroker[\s\S]*?VEIL CEF Recovery Owner VM Only[\s\S]*?throw 'Recovery VM-only desktop refused/);
+});
