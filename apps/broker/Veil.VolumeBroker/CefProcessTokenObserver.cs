@@ -151,6 +151,37 @@ internal static class CefProcessTokenObserver
             after.AuthenticationId, after.TokenId, after.ModifiedId, administratorGroup, standardPrivileges);
     }
 
+    // Observe the live primary token and the actual impersonated pipe
+    // caller. Both must be elevated enabled administrators of the same
+    // logon. PID or a claimed SID alone is never administrator authority.
+    internal static CefRecoveryAdministratorObservation ObserveRecoveryAdministrator(
+        System.IO.Pipes.NamedPipeServerStream pipe, SafeProcessHandle process, ClientIdentity expected)
+    {
+        if (!Native.MatchesPipeClient(pipe, process, expected))
+            throw new UnauthorizedAccessException("Maintenance pipe identity changed.");
+        using var primary = OpenQueryToken(process);
+        var before = ReadTokenSnapshot(primary, expected, false);
+        using var identity = new WindowsIdentity(primary.DangerousGetHandle());
+        bool administrator = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        pipe.RunAsClient(() =>
+        {
+            using var caller = WindowsIdentity.GetCurrent(true) ??
+                throw new UnauthorizedAccessException("Maintenance impersonation unavailable.");
+            var actual = ReadTokenSnapshot(caller.AccessToken, expected, false, impersonation: true);
+            if (actual.AuthenticationId != before.AuthenticationId || actual.Token != before.Token ||
+                !new WindowsPrincipal(caller).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Maintenance pipe token mismatch.");
+        });
+        using var fresh = OpenQueryToken(process);
+        var after = ReadTokenSnapshot(fresh, expected, false);
+        if (before != after || before != ReadTokenSnapshot(primary, expected, false) ||
+            !Native.MatchesPipeClient(pipe, process, expected))
+            throw new UnauthorizedAccessException("Maintenance primary token changed.");
+        return new(expected, before.AuthenticationId, before.TokenId, before.ModifiedId,
+            before.Token.IntegrityRid, before.Token.Elevated, before.Token.ElevationType,
+            before.Token.Restricted, before.Token.AppContainer, administrator);
+    }
+
     // Inspect raw TokenGroups, including disabled and deny-only SIDs.
     // WindowsIdentity.Groups alone may omit groups that are not enabled.
     private static bool HasAdministratorGroup(SafeAccessTokenHandle token)
