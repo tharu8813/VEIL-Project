@@ -1866,3 +1866,25 @@ test('retained append prefix pins old generations through new publication and an
     assert.match(fixture, /nextStorage.RetainPrefix\(observed\);[\s\S]*?Second Windows generation append failed[\s\S]*?nextStorage.Dispose\(\);[\s\S]*?Unexpected append namespace did not require recovery[\s\S]*?changed.AnchorCalls == 0[\s\S]*?Namespace failure advanced anchor or lost append evidence/);
     assert.doesNotMatch(broker, /ObserveAppendFixture|ReadAppendPrefixFixture|RetainPrefix/);
 });
+
+
+test('fixed generation recovery is bound to exclusive profile and retained user token without product activation', async () => {
+    const layout = await readFile('apps/desktop/Engine/CefProfileLayout.cs', 'utf8');
+    const pin = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedDirectoryLease.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const token = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(layout, /LibraryGenerationRoot = Path.Combine\(EngineRoot, "library-generations"\)/);
+    assert.match(profile, /InspectLibraryRecovery\(CefLibraryAnchorState anchor\)[\s\S]*?if \(profileLock is null\)[\s\S]*?LibraryRecoverySnapshot.Open\(\s*layout.LibraryGenerationRoot, volume, readStatus, authorityCurrent, anchor\)/);
+    const probe = pin.slice(pin.indexOf('internal void RequireUserReadAccess()'), pin.indexOf('internal void RequireSnapshotCurrent()'));
+    assert.match(probe, /OpenAccess\(directory.path, 0xA1\)[\s\S]*?RequireSameIdentity\(directory.handle, access\)[\s\S]*?OpenAccess\(filePath, 0x81\)[\s\S]*?RequireSameIdentity\(file.SafeFileHandle, observed\)/);
+    assert.doesNotMatch(probe, /readStatus|current\(\)|FileMode.Create|RandomAccess.Write/);
+    assert.match(profile, /owner.RequireUserAccess\(access\);\s*WindowsIdentity.RunImpersonated\(access, \(\) => snapshot.RequireUserReadAccess\(\)\);\s*RequireCurrent\(\);\s*accessVerified = true/);
+    assert.match(profile, /if \(!accessVerified\)[\s\S]*?accessVerified = false;\s*var result = snapshot.Inspect\(key, anchor, protectedRoot\);[\s\S]*?owner.retired = true;\s*key.Revoke\(\)/);
+    assert.match(token, /RequireLibraryRecoveryAccess\(CefProtectedProfileLease.LibraryRecoveryInspection inspection\)[\s\S]*?DuplicateTokenEx\(duplicate, 0x000C, IntPtr.Zero, 2, 2,[\s\S]*?CefLaunchTokenPolicy.RequireDuplicate[\s\S]*?inspection.RequireUserAccess\(access\);[\s\S]*?CefLaunchTokenPolicy.RequireSame/);
+    assert.match(registered, /ObserveLibraryRecovery\([\s\S]*?profile.InspectLibraryRecovery\(anchor\);[\s\S]*?token.RequireLibraryRecoveryAccess\(inspection\);[\s\S]*?token.RequireCurrent\(\);\s*var result = inspection.Inspect\(key, protectedRoot\);\s*RequireCurrent\(\);\s*token.RequireCurrent\(\)/);
+    assert.match(fixture, /Missing recovery namespace was created[\s\S]*?Profile-bound authenticated recovery failed[\s\S]*?Unverified repeated observation did not retire key[\s\S]*?FileSystemRights.ListDirectory : FileSystemRights.ReadData[\s\S]*?Restored generation access failed[\s\S]*?Recovery access probes changed data/);
+    assert.doesNotMatch(broker, /ObserveLibraryRecovery|InspectLibraryRecovery|RequireLibraryRecoveryAccess/);
+});
