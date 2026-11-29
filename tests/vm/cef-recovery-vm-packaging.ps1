@@ -28,11 +28,12 @@ function Get-VeilRecoveryVmUnsigned([string]$Root,[string]$Commit,[string]$Expec
     }).Count) { throw 'Unexpected unsigned candidate inventory.' }
     $manifest = Join-Path $Root 'unsigned.json'
     Assert-VeilAdminPath $manifest
-    if ((Get-Item -LiteralPath $manifest).Length -gt 65536 -or
-        (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -ine $ExpectedSha256) {
-        throw 'Unsigned manifest digest mismatch.'
-    }
+    if ((Get-Item -LiteralPath $manifest).Length -gt 65536) { throw 'Oversized unsigned manifest.' }
     $actual = [IO.File]::ReadAllBytes($manifest)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $observed = [BitConverter]::ToString($sha.ComputeHash($actual)).Replace('-','') }
+    finally { $sha.Dispose() }
+    if ($actual.Length -gt 65536 -or $observed -ine $ExpectedSha256) { throw 'Unsigned manifest digest mismatch.' }
     $expected = Get-VeilRecoveryVmManifestBytes $Root $Commit -Unsigned -Restricted
     if ([Convert]::ToBase64String($actual) -cne [Convert]::ToBase64String($expected)) {
         throw 'Unsigned candidate source or file digest mismatch.'
@@ -72,7 +73,12 @@ function New-VeilRecoveryVmSignedCandidate([string]$Source,[string]$Destination,
     }
     & $RequireGuest
     $bytes = Get-VeilRecoveryVmManifestBytes $Destination $Commit -Restricted
+    Assert-VeilAdminPath $sidecar
     $unsigned = [IO.File]::ReadAllBytes($sidecar)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $observed = [BitConverter]::ToString($sha.ComputeHash($unsigned)).Replace('-','') }
+    finally { $sha.Dispose() }
+    if ($unsigned.Length -gt 65536 -or $observed -ine $UnsignedSha256) { throw 'Retained unsigned manifest changed.' }
     $unsignedRecord = [Text.UTF8Encoding]::new($false,$true).GetString($unsigned) | ConvertFrom-Json
     $signedRecord = [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json
     foreach ($name in @('Veil.VolumeBroker.deps.json','Veil.VolumeBroker.runtimeconfig.json')) {
