@@ -133,3 +133,17 @@ test('recovery claim and trust preparation is create-only and reviewer pin is in
     assert.match(issuer, /RequireEmptyClaimContainer\(\)/);
     assert.doesNotMatch(enrollment, /Start-Service|New-Service|Mount-DiskImage|Remove-Item|ECDsa.*Create/);
 });
+
+
+test('detached recovery package publication is explicit, pinned and create-only', async () => {
+    const publisher = await readFile('scripts/publish-cef-recovery-approval.ps1', 'utf8');
+    const verifier = await readFile('scripts/CefLibraryRecoveryPackageIssuer.cs', 'utf8');
+    const preparation = await readFile('scripts/cef-library-preparation.ps1', 'utf8');
+    assert.match(publisher, /#requires -RunAsAdministrator[\s\S]*?SupportsShouldProcess[\s\S]*?State -ne 'Stopped'[\s\S]*?StartMode -ne 'Disabled'/);
+    assert.match(publisher, /AssembleInstalled\([\s\S]*?ShouldProcess[\s\S]*?Assert-VeilRecoveryPublicationIdle[\s\S]*?AssembleInstalled\([\s\S]*?FileMode\]::CreateNew[\s\S]*?Flush\(\$true\)[\s\S]*?ValidateDescriptor[\s\S]*?independent readback/);
+    assert.match(verifier, /Open\(software, "VEIL.CefLibraryRecoveryTrust"\)[\s\S]*?Open\(root, "Reviewer"\)[\s\S]*?RegQueryValueExW\(leaf.Handle, "SpkiSha256"/);
+    assert.match(verifier, /Same\(Hash\(spki\), independentPin\)[\s\S]*?VEIL-CEF-RECOVERY-REVIEW-SIGNATURE-v1[\s\S]*?VerifyData\(message, signature\)[\s\S]*?VEILRPK1/);
+    assert.match(verifier, /byte\[\] pin = ReadPin\(\);[\s\S]*?AssembleVerified\([\s\S]*?Same\(pin, ReadPin\(\)\)/);
+    assert.doesNotMatch(source + preparation, /publish-cef-recovery-approval|CefLibraryRecoveryPackageIssuer/);
+    assert.doesNotMatch(publisher + verifier, /Start-Service|Mount-DiskImage|Remove-Item|SignData\(|RegDelete|SetValue\(/);
+});
