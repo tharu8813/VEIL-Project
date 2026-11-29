@@ -1907,3 +1907,20 @@ test('profile append fixture checks actual user access and retains exclusive pro
     assert.match(fixture, /FileSystemRights.CreateFiles, AccessControlType.Deny[\s\S]*?Profile append accepted denied create access[\s\S]*?Denied profile append lifetime revived[\s\S]*?Denied profile append changed storage or anchor[\s\S]*?storage.CurrentForCommit[\s\S]*?User-authorized profile append failed[\s\S]*?Profile append did not authenticate on independent reopen/);
     assert.doesNotMatch(broker, /AuthorizeLibraryAppendFixture|LibraryAppendAccessFixture/);
 });
+
+
+test('library commit coordinator uses shared gate and quarantines uncertain receipts', async () => {
+    const transaction = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryCommitTransaction.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefLibraryCommitTests.cs', 'utf8');
+    const program = await readFile('tests/security/NetworkPolicyCheck/Program.cs', 'utf8');
+    const windows = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const coordinator = transaction.slice(transaction.indexOf('internal sealed class CefLibraryCommitCoordinator'));
+    assert.match(coordinator, /CefLibraryCommitCoordinator\(CefBrokerOperationGate gate\)[\s\S]*?await gate.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?catch \(OperationCanceledException\) when \(cancellation.IsCancellationRequested\)[\s\S]*?return CefLibraryCommitResult.Refused/);
+    assert.match(coordinator, /if \(recoveryRequired\)\s*\{\s*key.Revoke\(\);\s*return CefLibraryCommitResult.RecoveryRequired;\s*\}[\s\S]*?if \(!Current\(\)\) return CefLibraryCommitResult.Refused;[\s\S]*?var result = commit\(Current\);[\s\S]*?if \(result == CefLibraryCommitResult.RecoveryRequired\)[\s\S]*?recoveryRequired = true;\s*key.Revoke\(\);[\s\S]*?return result;[\s\S]*?finally \{ gate.Release\(\); \}/);
+    assert.doesNotMatch(coordinator, /TryPublishAsync|recoveryRequired\s*=\s*false|new CefBrokerOperationGate/);
+    assert.match(fixture, /Commit bypassed broker gate[\s\S]*?Canceled waiter entered commit[\s\S]*?Queued commit ignored revoked authority[\s\S]*?Concurrent commit entered active storage[\s\S]*?Serialized appends failed[\s\S]*?Cancellation after exact commit changed receipt[\s\S]*?Cancellation after stage did not preserve evidence[\s\S]*?Quarantined coordinator admitted fresh key/);
+    assert.match(program, /await CefLibraryCommitTests.RunSerializedAsync\(\);/);
+    assert.match(windows, /coordinator.CommitAsync\(key, \(\) => true, current =>\s*\{\s*using var profile = CefProtectedProfileLease.OpenExclusive[\s\S]*?using var access = profile.AuthorizeLibraryAppendFixture[\s\S]*?using var storage = new Storage[\s\S]*?storage, \(\) => current\(\) && storage.CurrentForCommit\(\)\)/);
+    assert.doesNotMatch(broker, /CefLibraryCommitCoordinator/);
+});
