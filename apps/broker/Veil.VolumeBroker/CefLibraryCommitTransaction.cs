@@ -59,7 +59,8 @@ internal sealed class CefLibraryCommitTransaction
                 storage.ReadNames(), storage.ReadOwnedGeneration);
             if (observation.RecoveryRequired)
                 return RequireRecovery();
-            if (expected.Generation == CefLibraryGenerationCatalog.MaximumGenerations || !Current())
+            if (expected.Generation == CefLibraryGenerationCatalog.MaximumGenerations ||
+                observation.AuthenticatedBytes + payload.Length > CefLibraryGenerationChain.MaximumChainBytes || !Current())
                 return CefLibraryCommitResult.Refused;
             int generation = expected.Generation + 1;
             encoded = key.Encode(generation, expected.CopyAnchor().Tag, payload);
