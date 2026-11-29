@@ -14,6 +14,7 @@ namespace Veil.Install
         private const string RegistryDescriptor = "O:BAG:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)";
         private const string DirectoryDescriptor = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
         private const string Container = "VEIL.CefLibraryAnchors";
+        private const string JournalContainer = "VEIL.CefLibraryRecoveryJournals";
         private const int Read64 = 0x20119, Full64 = 0xf013f, OpenLink = 8;
 
         private static void WithDescriptor(string sddl, Action<IntPtr> action)
@@ -121,6 +122,81 @@ namespace Veil.Install
                             .GetSecurityDescriptorBinaryForm(), true);
                         if (key.SubKeyCount != 0 || key.ValueCount != 0)
                             throw new InvalidOperationException("New anchor container is not empty.");
+                        error = RegFlushKey(key.Handle);
+                        if (error != 0) throw new Win32Exception(error);
+                    }
+                });
+            }
+        }
+
+        public static bool JournalContainerExists()
+        {
+            if (!Environment.Is64BitProcess) throw new PlatformNotSupportedException("Native x64 installer required.");
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64))
+            {
+                Ordinary(software);
+                SafeRegistryHandle handle;
+                int error = RegOpenKeyEx(software.Handle, JournalContainer, OpenLink, Read64, out handle);
+                if (handle != null) handle.Dispose();
+                if (error == 2) return false;
+                if (error != 0) throw new Win32Exception(error);
+                return true;
+            }
+        }
+
+        public static void RequireEmptyJournalContainer()
+        {
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64))
+            {
+                Ordinary(software);
+                SafeRegistryHandle handle;
+                int error = RegOpenKeyEx(software.Handle, JournalContainer, OpenLink, Read64, out handle);
+                if (error != 0)
+                {
+                    if (handle != null) handle.Dispose();
+                    throw new Win32Exception(error);
+                }
+                using (handle)
+                using (var key = RegistryKey.FromHandle(handle, RegistryView.Registry64))
+                {
+                    Ordinary(key);
+                    ValidateDescriptor(key.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                        .GetSecurityDescriptorBinaryForm(), true);
+                    if (key.SubKeyCount != 0 || key.ValueCount != 0)
+                        throw new InvalidOperationException("Existing journal evidence prevents approval issuance.");
+                }
+            }
+        }
+
+        public static void CreateJournalContainer()
+        {
+            if (JournalContainerExists()) throw new InvalidOperationException("Existing journal container refused.");
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var software = OpenSoftware(machine, Read64 | 4))
+            {
+                Ordinary(software);
+                WithDescriptor(RegistryDescriptor, pointer =>
+                {
+                    var attributes = new SecurityAttributes { Length = Marshal.SizeOf(typeof(SecurityAttributes)), Descriptor = pointer };
+                    SafeRegistryHandle handle;
+                    int disposition;
+                    int error = RegCreateKeyEx(software.Handle, JournalContainer, 0, null, 0, Full64, ref attributes, out handle, out disposition);
+                    if (error != 0 || disposition != 1)
+                    {
+                        if (handle != null) handle.Dispose();
+                        if (error != 0) throw new Win32Exception(error);
+                        throw new InvalidOperationException("Existing journal container refused.");
+                    }
+                    using (handle)
+                    using (var key = RegistryKey.FromHandle(handle, RegistryView.Registry64))
+                    {
+                        Ordinary(key);
+                        ValidateDescriptor(key.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                            .GetSecurityDescriptorBinaryForm(), true);
+                        if (key.SubKeyCount != 0 || key.ValueCount != 0)
+                            throw new InvalidOperationException("New journal container is not empty.");
                         error = RegFlushKey(key.Handle);
                         if (error != 0) throw new Win32Exception(error);
                     }
