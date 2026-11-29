@@ -617,6 +617,7 @@ foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure
             if ($mode -eq 'observe-failure') { throw 'Synthetic observer refusal.' }
             return [pscustomobject]@{ownerPid=321;exitCode=[int]($mode -eq 'exit-failure');
                 attachedObserved=($mode -ne 'no-attach');detachedObserved=($mode -ne 'no-detach');
+                brokerCreatedFileTime=[long]133900000000000000;ownerCreatedFileTime=[long]133900000010000000;ownerSessionId=2;
                 brokerEvidenceSha256=$(if ($mode -eq 'missing-evidence') { $null } elseif ($mode -eq 'invalid-evidence') { 'invalid' } else { 'e'*64 })}
         } {
             $script:ownerTrialEvents.Add('disable')
@@ -679,3 +680,72 @@ $extraReceipt = [ordered]@{}
 foreach ($name in $expectedReceipt.Keys) { $extraReceipt[$name] = $expectedReceipt[$name] }
 $extraReceipt['extra'] = $true
 Check (Refused { & $validate ([pscustomobject]$extraReceipt) }) 'unexpected receipt field refused'
+
+
+# Offline owner review uses synthetic copies, never a real VM or service.
+. (Join-Path $PSScriptRoot '..\vm\cef-recovery-owner-vm-review.ps1')
+$reviewRoot = Join-Path ([IO.Path]::GetTempPath()) ('veil-owner-review-'+[guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory($reviewRoot)
+    $reviewCommit = 'a'*40
+    $reviewGuest = [guid]::NewGuid()
+    $reviewMachine = [guid]::NewGuid()
+    $reviewBroker = 'b'*64
+    $reviewOwner = 'c'*64
+    function Write-OwnerReviewFixture([string]$Name,$Value) {
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($Value | ConvertTo-Json -Compress -Depth 5))
+        [IO.File]::WriteAllBytes((Join-Path $reviewRoot $Name),$bytes)
+        return (Get-VeilOwnerReviewDigest $bytes)
+    }
+    function New-OwnerReviewFixture([string]$State) {
+        return [ordered]@{state=$State;startupEnabled=$false;recoveryTest='NOT RUN';commit=$reviewCommit;
+            guest=$reviewGuest.ToString('D');machine=$reviewMachine.ToString('D');
+            manifestSha256=$reviewBroker;ownerManifestSha256=$reviewOwner}
+    }
+    $reviewIntent = New-OwnerReviewFixture 'intent'
+    $reviewIntentHash = Write-OwnerReviewFixture '01-intent.json' $reviewIntent
+    $reviewReceipt = [ordered]@{kind='VEIL-CEF-VM-OWNER-OBSERVATION-1';intentSha256=$reviewIntentHash;
+        brokerPid=123;brokerCreatedFileTime=[long]133900000000000000;ownerPid=321;ownerCreatedFileTime=[long]133900000010000000;
+        ownerSessionId=2;result='authenticated-owner-observed';startupEnabled=$false;recoveryTest='NOT RUN'}
+    $reviewReceiptHash = Write-OwnerReviewFixture 'broker-owner-observed.json' $reviewReceipt
+    $reviewObserved = New-OwnerReviewFixture 'owner-lifecycle-observed'
+    foreach ($field in @('brokerPid','brokerCreatedFileTime','ownerPid','ownerCreatedFileTime','ownerSessionId')) {
+        $reviewObserved.Add($field,$reviewReceipt[$field])
+    }
+    $reviewObserved.Add('exitCode',0)
+    $reviewObserved.Add('attachedObserved',$true)
+    $reviewObserved.Add('detachedObserved',$true)
+    $reviewObserved.Add('brokerEvidenceSha256',$reviewReceiptHash)
+    $reviewObserved.Add('brokerAuthorityCorrelated',$true)
+    $reviewObserved.Add('independentAuthorityProof',$false)
+    $reviewObservedHash = Write-OwnerReviewFixture '02-owner-observed.json' $reviewObserved
+    $reviewFinal = New-OwnerReviewFixture 'stopped-verified'
+    $reviewFinal.Add('independentAuthorityProof',$false)
+    $reviewFinal.Add('ownerObservationSha256',$reviewObservedHash)
+    $reviewFinalHash = Write-OwnerReviewFixture '03-stopped-verified.json' $reviewFinal
+    $review = { Test-VeilOwnerReviewBundle $reviewRoot $reviewFinalHash $reviewCommit $reviewGuest $reviewMachine $reviewBroker $reviewOwner }
+    $result = & $review
+    Check ($result.consistent -and -not $result.independentAuthorityProof -and $result.recoveryTest -ceq 'NOT RUN') 'valid offline review remains observational'
+    Check (Refused { Test-VeilOwnerReviewBundle $reviewRoot ('f'*64) $reviewCommit $reviewGuest $reviewMachine $reviewBroker $reviewOwner }) 'wrong independent final digest refused'
+    Check (Refused { Test-VeilOwnerReviewBundle $reviewRoot $reviewFinalHash $reviewCommit ([guid]::NewGuid()) $reviewMachine $reviewBroker $reviewOwner }) 'wrong review guest refused'
+    foreach ($name in @('01-intent.json','broker-owner-observed.json','02-owner-observed.json','03-stopped-verified.json')) {
+        $reviewPath = Join-Path $reviewRoot $name
+        $originalBytes = [IO.File]::ReadAllBytes($reviewPath)
+        [IO.File]::AppendAllText($reviewPath,' ')
+        Check (Refused $review) "tampered owner review record refused: $name"
+        [IO.File]::WriteAllBytes($reviewPath,$originalBytes)
+        Remove-Item -LiteralPath $reviewPath
+        Check (Refused $review) "missing owner review record refused: $name"
+        [IO.File]::WriteAllBytes($reviewPath,$originalBytes)
+    }
+    [IO.File]::WriteAllText((Join-Path $reviewRoot 'extra.json'),'{}')
+    Check (Refused $review) 'extra review record refused'
+    Remove-Item -LiteralPath (Join-Path $reviewRoot 'extra.json')
+    # Recompute the outer digests but leave the independent process observations inconsistent.
+    $reviewObserved.ownerSessionId = 3
+    $reviewFinal.ownerObservationSha256 = Write-OwnerReviewFixture '02-owner-observed.json' $reviewObserved
+    $reviewFinalHash = Write-OwnerReviewFixture '03-stopped-verified.json' $reviewFinal
+    Check (Refused $review) 'rehashed mismatched process session refused'
+} finally {
+    if (Test-Path -LiteralPath $reviewRoot) { Remove-Item -LiteralPath $reviewRoot -Recurse -Force }
+}
