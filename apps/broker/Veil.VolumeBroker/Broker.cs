@@ -370,6 +370,10 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                         unlockOwner is null || authenticatedOwner != client ||
                         authenticatedOwnerHandle is not { } liveHandle || !Native.SameLiveProcess(liveHandle, pipeClient))
                         code = "NotAuthenticatedOwner";
+#if VEIL_CEF_RECOVERY_VM
+                    else if (authenticatedGeneration is not null)
+                        CefRecoveryVmOwnerEvidence.Observe(client);
+#endif
                     break;
 #if VEIL_CEF_DIAGNOSTIC_IPC
                 case BrokerCommand.ProbeCefSuspended:
