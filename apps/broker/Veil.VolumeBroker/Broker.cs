@@ -11,6 +11,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
     private object? unlockOwner;
     private ClientIdentity? authenticatedOwner;
     private CefAuthenticatedGeneration? authenticatedGeneration;
+    // Dormant until an installed, independently verified storage adapter exists.
+    private CefLibraryCommitCoordinator? libraryCommitCoordinator;
     private SafeProcessHandle? authenticatedOwnerHandle;
     private CefPendingChild? pendingCefChild;
     private readonly CefDiagnosticSessionSlot<ICefDiagnosticLifetime> diagnosticSession = new();
@@ -577,7 +579,13 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                                 code = "NotAuthenticatedOwner";
                             }
                             else
+                            {
+                                object libraryGeneration = unlockOwner!;
+                                libraryCommitCoordinator = new CefLibraryCommitCoordinator(serial,
+                                    () => ReferenceEquals(authenticatedGeneration, authority) &&
+                                        CandidateAuthorityCurrent(libraryGeneration));
                                 _ = MonitorAuthenticatedGenerationAsync(authority);
+                            }
                         }
                     }
                     else
@@ -809,6 +817,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         if (diagnosticSession.Occupied)
             diagnosticRelock.Request(unlockOwner);
         authenticatedGeneration?.Revoke();
+        libraryCommitCoordinator?.Revoke();
+        libraryCommitCoordinator = null;
         authenticatedGeneration = null;
         authenticatedOwner = null;
         authenticatedOwnerHandle = null;
