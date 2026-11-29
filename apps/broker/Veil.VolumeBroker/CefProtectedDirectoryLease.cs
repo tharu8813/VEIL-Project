@@ -354,6 +354,34 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             catch { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); throw; }
         }
 
+        // Run only under an independently verified impersonation token.
+        // No backend/authority callback here, no writes and no handles escape.
+        internal void RequireUserReadAccess()
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (retired) throw new UnauthorizedAccessException("Library recovery snapshot retired.");
+            try
+            {
+                using var access = OpenAccess(directory.path, 0xA1); // list/traverse/read attributes
+                RequireDirectory(access, directory.path, directory.volume);
+                RequireSameIdentity(directory.handle, access);
+                foreach (var (generation, file) in committed)
+                {
+                    string filePath = Path.Combine(directory.path, CefLibraryGenerationCatalog.Name(generation));
+                    using var observed = OpenAccess(filePath, 0x81); // read data/attributes
+                    RequireRegularFile(observed, filePath, directory.volume);
+                    RequireSameIdentity(file.SafeFileHandle, observed);
+                }
+            }
+            catch { retired = true; throw; }
+        }
+
+        internal void RequireSnapshotCurrent()
+        {
+            try { RequireAllCurrent(); }
+            catch { retired = true; throw; }
+        }
+
         internal CefLibraryRecoveryObservation Inspect(CefLibraryKeyLease key, CefLibraryAnchorState anchor,
             ReadOnlySpan<byte> protectedRoot)
         {
