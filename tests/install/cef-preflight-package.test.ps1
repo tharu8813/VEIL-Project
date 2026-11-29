@@ -69,6 +69,35 @@ try {
     . (Join-Path $dir 'cef-library-preparation.ps1')
     Add-Type -Path (Join-Path $dir 'CefLibraryPreparation.cs')
     Add-Type -Path (Join-Path $dir 'CefLibraryRecoveryReviewerEnrollment.cs')
+    Add-Type -Path (Join-Path $dir 'CefLibraryRecoveryPackageIssuer.cs')
+    # Synthetic offline reviewer only; no installed key, registry or package publication.
+    $reviewKey = [Security.Cryptography.ECDsaCng]::new(256)
+    $reviewKey.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
+    $reviewSha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $reviewStore = [guid]::NewGuid()
+        $reviewRegistration = [Text.Encoding]::UTF8.GetBytes('synthetic recovery registration')
+        $reviewApproval = [byte[]]::new(120)
+        [Array]::Copy([Text.Encoding]::ASCII.GetBytes('VEILREC1'),0,$reviewApproval,0,8)
+        [Array]::Copy($reviewStore.ToByteArray(),0,$reviewApproval,8,16)
+        [Array]::Copy($reviewSha.ComputeHash($reviewRegistration),0,$reviewApproval,24,32)
+        [Array]::Copy($reviewSha.ComputeHash([Text.Encoding]::ASCII.GetBytes('evidence')),0,$reviewApproval,56,32)
+        [Array]::Copy($reviewSha.ComputeHash([Text.Encoding]::ASCII.GetBytes('review')),0,$reviewApproval,88,32)
+        $reviewBlob = $reviewKey.Key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+        $reviewSpki = [byte[]]::new(91)
+        $prefix = [byte[]]@(0x30,0x59,0x30,0x13,0x06,0x07,0x2a,0x86,0x48,0xce,0x3d,0x02,0x01,0x06,0x08,0x2a,0x86,0x48,0xce,0x3d,0x03,0x01,0x07,0x03,0x42,0x00,0x04)
+        [Array]::Copy($prefix,0,$reviewSpki,0,27)
+        [Array]::Copy($reviewBlob,8,$reviewSpki,27,64)
+        $reviewPin = $reviewSha.ComputeHash($reviewSpki)
+        $message = [byte[]]([Text.Encoding]::ASCII.GetBytes('VEIL-CEF-RECOVERY-REVIEW-SIGNATURE-v1') + $reviewApproval)
+        $reviewSignature = $reviewKey.SignData($message)
+        $package = [Veil.Install.RecoveryPackageIssuer]::AssembleVerified($reviewApproval,$reviewSignature,$reviewSpki,$reviewRegistration,$reviewStore,$reviewPin)
+        if ($package.Length -ne 283 -or [Text.Encoding]::ASCII.GetString($package,0,8) -cne 'VEILRPK1') { throw 'Invalid recovery package format.' }
+        $reviewSignature[0] = $reviewSignature[0] -bxor 1
+        Reject { [Veil.Install.RecoveryPackageIssuer]::AssembleVerified($reviewApproval,$reviewSignature,$reviewSpki,$reviewRegistration,$reviewStore,$reviewPin) }
+    }
+    finally { $reviewSha.Dispose(); $reviewKey.Dispose() }
+
     # Invalid inputs must be refused before opening any installed registry key.
     Reject { [Veil.Install.RecoveryReviewerEnrollment]::EnrollRecoveryReviewer([byte[]]::new(31)) }
     Reject { [Veil.Install.RecoveryReviewerEnrollment]::EnrollRecoveryReviewer([byte[]]::new(32)) }
