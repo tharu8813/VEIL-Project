@@ -68,6 +68,10 @@ try {
     # or any native directory/registry mutation on the CI runner.
     . (Join-Path $dir 'cef-library-preparation.ps1')
     Add-Type -Path (Join-Path $dir 'CefLibraryPreparation.cs')
+    Add-Type -Path (Join-Path $dir 'CefLibraryRecoveryReviewerEnrollment.cs')
+    # Invalid inputs must be refused before opening any installed registry key.
+    Reject { [Veil.Install.RecoveryReviewerEnrollment]::EnrollRecoveryReviewer([byte[]]::new(31)) }
+    Reject { [Veil.Install.RecoveryReviewerEnrollment]::EnrollRecoveryReviewer([byte[]]::new(32)) }
     $libraryId = [guid]::NewGuid()
     $libraryVolume = '\\?\Volume{' + [guid]::NewGuid().ToString() + '}\'
     $libraryProfile = Join-Path $work 'profile'
