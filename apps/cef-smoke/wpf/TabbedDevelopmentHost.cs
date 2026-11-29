@@ -1556,7 +1556,7 @@ internal sealed class TabbedDevelopmentHost
         details.Children.Add(new TextBlock
         {
             Text = "Blocked callback counts (Blob is included in total). Multiple callbacks may refer to one request. Closed tabs are excluded on refresh.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 12)
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
         });
         if (snapshot.Length == 0)
             details.Children.Add(new TextBlock { Text = "No live tab counters available." });
@@ -1565,7 +1565,7 @@ internal sealed class TabbedDevelopmentHost
             details.Children.Add(new TextBlock
             {
                 Tag = row, Text = $"Tab {row.TabNumber}{(row.Selected ? " (current)" : "")}: {row.Total} blocked callbacks; {row.Blob} Blob callbacks",
-                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 8)
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
             });
         }
         var refresh = new Button { Content = "Refresh counts", Tag = "refresh-download-counts",
