@@ -2193,3 +2193,22 @@ test('durable library journal contract arms before mutation and never enables in
     assert.doesNotMatch(journal, /\b(?:File|Directory|Registry|Native|Protocol)\./);
     assert.doesNotMatch(broker + root + protocol, /CefLibraryJournalCommit|CefLibraryRecoveryJournal/);
 });
+
+
+test('protected journal registry is existing-only and shares anchor writer exclusion', async () => {
+    const adapter = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournalRegistry.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryRecoveryJournalRegistryTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(adapter, /RequireSystem\(\);[\s\S]*?CefSystemBaselineWriterLock.AcquireLibraryAnchor\(\);[\s\S]*?OpenCore\(RegistryHive.LocalMachine, JournalRoot/);
+    assert.match(adapter, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?OpenCore\(RegistryHive.CurrentUser,[\s\S]*?#endif/);
+    assert.equal([...adapter.matchAll(/RegistryHive.CurrentUser/g)].length, 1);
+    assert.match(adapter, /RegOpenKeyExW\(root.Handle, store.ToString\("N"\), OpenLink, Read64 \| 2/);
+    assert.match(adapter, /retained.Matches\(Read\(freshLeaf\)\)[\s\S]*?retained.Matches\(Read\(leaf\)\)/);
+    assert.match(adapter, /!after.Anchor.Matches\(readAnchor\(\)\)[\s\S]*?!expected.SequenceEqual\(ReadRecord\(\)\)[\s\S]*?leaf.SetValue\(JournalValue,[\s\S]*?RegFlushKey\(leaf.Handle\)[\s\S]*?!replacement.SequenceEqual\(ReadRecord\(\)\)[\s\S]*?!after.Anchor.Matches\(readAnchor\(\)\)/);
+    assert.doesNotMatch(adapter, /CreateSubKey|RegCreateKey|DeleteSubKey|DeleteValue/);
+    assert.match(adapter, /thread != Environment.CurrentManagedThreadId/);
+    assert.match(fixture, /Missing journal was silently created[\s\S]*?Journal cleared before independent anchor advanced[\s\S]*?Reopened journal lost evidence/);
+    assert.doesNotMatch(broker + root + protocol, /RecoveryJournalLease/);
+});
