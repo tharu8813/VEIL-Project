@@ -56,6 +56,9 @@
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceConnection.cs" Link="CefRecoveryMaintenanceConnection.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceReply.cs" Link="CefRecoveryMaintenanceReply.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceTransport.cs" Link="CefRecoveryMaintenanceTransport.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceServerLease.cs" Link="CefRecoveryMaintenanceServerLease.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceClient.cs" Link="CefRecoveryMaintenanceClient.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceCommand.cs" Link="CefRecoveryMaintenanceCommand.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryPackageLease.cs" Link="CefLibraryRecoveryPackageLease.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournalRegistry.cs" Link="CefLibraryRecoveryJournalRegistry.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournalEnrollment.cs" Link="CefLibraryRecoveryJournalEnrollment.cs" />
