@@ -671,7 +671,7 @@ test('preflight success requires explicit exact-volume cleanup before best-effor
 test('authenticated owner is monitored even without an active CEF candidate', async () => {
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
     const unlock = broker.slice(broker.indexOf('case BrokerCommand.Unlock:'), broker.indexOf('case BrokerCommand.Lock when'));
-    assert.match(unlock, /var authority = new CefAuthenticatedGeneration\(client, unlockOwner!\);\s*authenticatedGeneration = authority;\s*if \(!RefreshAuthenticatedOwner\(status\)\)[\s\S]*?else\s*_ = MonitorAuthenticatedGenerationAsync\(authority\);/);
+    assert.match(unlock, /var authority = new CefAuthenticatedGeneration\(client, unlockOwner!\);\s*authenticatedGeneration = authority;\s*if \(!RefreshAuthenticatedOwner\(status\)\)[\s\S]*?else\s*\{\s*object libraryGeneration = unlockOwner!;\s*libraryCommitCoordinator = new CefLibraryCommitCoordinator\(serial,\s*\(\) => ReferenceEquals\(authenticatedGeneration, authority\) &&\s*CandidateAuthorityCurrent\(libraryGeneration\)\);\s*_ = MonitorAuthenticatedGenerationAsync\(authority\);/);
     const monitor = broker.slice(broker.indexOf('private async Task MonitorAuthenticatedGenerationAsync('), broker.indexOf('private async Task MonitorCompletedPreflightAsync('));
     assert.match(monitor, /await Task\.Delay\(TimeSpan\.FromSeconds\(1\)\);\s*await serial\.WaitAsync\(\);[\s\S]*?if \(!ReferenceEquals\(authenticatedGeneration, expected\)\) return;\s*if \(!RefreshAuthenticatedOwner\(backend\.Status\(\)\)\) return;/);
     assert.match(monitor, /catch \(Exception error\)[\s\S]*?if \(ReferenceEquals\(authenticatedGeneration, expected\)\)\s*ClearAuthenticatedOwner\(\);[\s\S]*?return;[\s\S]*?finally \{ serial\.Release\(\); \}/);
@@ -1916,11 +1916,25 @@ test('library commit coordinator uses shared gate and quarantines uncertain rece
     const windows = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
     const coordinator = transaction.slice(transaction.indexOf('internal sealed class CefLibraryCommitCoordinator'));
-    assert.match(coordinator, /CefLibraryCommitCoordinator\(CefBrokerOperationGate gate\)[\s\S]*?await gate.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?catch \(OperationCanceledException\) when \(cancellation.IsCancellationRequested\)[\s\S]*?return CefLibraryCommitResult.Refused/);
-    assert.match(coordinator, /if \(recoveryRequired\)\s*\{\s*key.Revoke\(\);\s*return CefLibraryCommitResult.RecoveryRequired;\s*\}[\s\S]*?if \(!Current\(\)\) return CefLibraryCommitResult.Refused;[\s\S]*?var result = commit\(Current\);[\s\S]*?if \(result == CefLibraryCommitResult.RecoveryRequired\)[\s\S]*?recoveryRequired = true;\s*key.Revoke\(\);[\s\S]*?return result;[\s\S]*?finally \{ gate.Release\(\); \}/);
+    assert.match(coordinator, /CefLibraryCommitCoordinator\(CefBrokerOperationGate gate, Func<bool>\? ownerCurrent = null\)[\s\S]*?await gate.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?catch \(OperationCanceledException\) when \(cancellation.IsCancellationRequested\)[\s\S]*?return CefLibraryCommitResult.Refused/);
+    assert.match(coordinator, /if \(recoveryRequired\)\s*\{\s*key.Revoke\(\);\s*return CefLibraryCommitResult.RecoveryRequired;\s*\}[\s\S]*?if \(!Current\(\)\) return CefLibraryCommitResult.Refused;[\s\S]*?var result = commit\(Current\);[\s\S]*?if \(result == CefLibraryCommitResult.RecoveryRequired\)[\s\S]*?recoveryRequired = true;\s*key.Revoke\(\);[\s\S]*?return result;[\s\S]*?finally\s*\{\s*try \{ if \(retired\) key.Revoke\(\); \}\s*finally \{ gate.Release\(\); \}/);
     assert.doesNotMatch(coordinator, /TryPublishAsync|recoveryRequired\s*=\s*false|new CefBrokerOperationGate/);
     assert.match(fixture, /Commit bypassed broker gate[\s\S]*?Canceled waiter entered commit[\s\S]*?Queued commit ignored revoked authority[\s\S]*?Concurrent commit entered active storage[\s\S]*?Serialized appends failed[\s\S]*?Cancellation after exact commit changed receipt[\s\S]*?Cancellation after stage did not preserve evidence[\s\S]*?Quarantined coordinator admitted fresh key/);
     assert.match(program, /await CefLibraryCommitTests.RunSerializedAsync\(\);/);
     assert.match(windows, /coordinator.CommitAsync\(key, \(\) => true, current =>\s*\{\s*using var profile = CefProtectedProfileLease.OpenExclusive[\s\S]*?using var access = profile.AuthorizeLibraryAppendFixture[\s\S]*?using var storage = new Storage[\s\S]*?storage, \(\) => current\(\) && storage.CurrentForCommit\(\)\)/);
-    assert.doesNotMatch(broker, /CefLibraryCommitCoordinator/);
+    assert.doesNotMatch(broker, /libraryCommitCoordinator\??\.CommitAsync\(/);
+});
+
+
+test('broker owner retirement also permanently retires dormant library coordinator', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const transaction = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryCommitTransaction.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefLibraryCommitTests.cs', 'utf8');
+    assert.match(broker, /private CefLibraryCommitCoordinator\? libraryCommitCoordinator;/);
+    assert.match(broker, /if \(!RefreshAuthenticatedOwner\(status\)\)[\s\S]*?else\s*\{\s*object libraryGeneration = unlockOwner!;\s*libraryCommitCoordinator = new CefLibraryCommitCoordinator\(serial,\s*\(\) => ReferenceEquals\(authenticatedGeneration, authority\) &&\s*CandidateAuthorityCurrent\(libraryGeneration\)\)/);
+    assert.match(broker, /authenticatedGeneration\?\.Revoke\(\);\s*libraryCommitCoordinator\?\.Revoke\(\);\s*libraryCommitCoordinator = null;\s*authenticatedGeneration = null;[\s\S]*?CefOwnerRevocationCleanup.Run/);
+    assert.match(transaction, /internal void Revoke\(\) => retired = true;[\s\S]*?if \(retired\) return false;[\s\S]*?ownerCurrent\?\.Invoke\(\) \?\? true\) && !retired[\s\S]*?catch \{ Revoke\(\); throw; \}/);
+    assert.match(transaction, /bool Current\(\) => OwnerCurrent\(\) &&[\s\S]*?current\(\) && !retired[\s\S]*?finally\s*\{\s*try \{ if \(retired\) key.Revoke\(\); \}/);
+    assert.match(fixture, /Retired owner admitted queued commit[\s\S]*?Retired owner lifetime revived[\s\S]*?Owner loss during stage failed to preserve evidence[\s\S]*?Owner recovery quarantine was bypassed[\s\S]*?Reentrant owner revocation accepted/);
+    assert.doesNotMatch(broker, /libraryCommitCoordinator\??\.CommitAsync\(|ICefLibraryCommitStorage|LibraryStageFixture/);
 });
