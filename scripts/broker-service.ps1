@@ -72,7 +72,7 @@ function Resolve-VeilImagePath([string]$Path) {
 function Remove-VeilTree([string]$Path, [string]$ExpectedParent) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
     $resolved = (Get-Item -LiteralPath $Path -Force).FullName
-    if ($resolved -ne (Join-Path $ExpectedParent 'VEIL')) { throw 'Unexpected VEIL installation path.' }
+    if ($ExpectedParent -ne $env:ProgramFiles -or $resolved -ne $binRoot) { throw 'Only the installed binary tree may be removed.' }
     Assert-AdminOnly $resolved
     $pending = [Collections.Generic.Stack[string]]::new()
     $pending.Push($resolved)
@@ -125,18 +125,16 @@ if ($Remove) {
         if ($LASTEXITCODE -ne 0) { throw "Service removal failed: $LASTEXITCODE" }
     }
     Remove-VeilTree $binRoot $env:ProgramFiles
-    # Preserve all registration and root evidence, including partial preparation.
-    if (@(Get-ChildItem -LiteralPath $dataRoot -Force | Where-Object {
-        $_.Name -iin @('library-registration.json','library-roots','library-enrollment.approval','library-enrollment.claim') }).Count -eq 0) {
-        Remove-VeilTree $dataRoot $env:ProgramData
-    }
-    else { Write-Host 'CEF library registration and root evidence retained.' }
+    # Retain the entire data tree, including unknown/partial evidence.
+    # A name allowlist cannot prove that deleting other files is safe.
+    Write-Host 'Encrypted volume, registration and all ProgramData evidence retained. Re-registration requires administrator recovery.'
     return
 }
 
 if ($existing -or (Test-Path -LiteralPath $binRoot) -or (Test-Path -LiteralPath $dataRoot)) {
     throw 'An existing VEIL installation or registration is present.'
 }
+Assert-VeilNoRetainedLibraryRegistry
 
 $ImagePath = Resolve-VeilImagePath $ImagePath
 Assert-Detached $ImagePath
@@ -193,7 +191,7 @@ try {
         # Explicit fresh install only. Preserve evidence even if preparation fails before SCM creation.
         $libraryPreparationAttempted = $true
         . (Join-Path $PSScriptRoot 'cef-library-preparation.ps1')
-        Add-Type -Path (Join-Path $PSScriptRoot 'CefLibraryPreparation.cs')
+        if (-not ('Veil.Install.LibraryPreparation' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'CefLibraryPreparation.cs') }
         Initialize-VeilLibraryPreparation $dataRoot $volumeId $volumePath $ProfilePath
     }
     # Do not permit automatic boot activation before recovery policy and startup are verified.
@@ -226,8 +224,9 @@ catch {
         # Never remove files or a volume once SCM registration may exist.
         throw $installError
     }
-    if ($libraryPreparationAttempted) { throw $installError }
+    if ($libraryPreparationAttempted -or $dataCreated -or (Test-Path -LiteralPath $dataRoot)) { throw $installError }
+    # Only a binary tree created before data preparation may be rolled back.
+    Assert-VeilNoRetainedLibraryRegistry
     if ($binCreated) { Remove-VeilTree $binRoot $env:ProgramFiles }
-    if ($dataCreated) { Remove-VeilTree $dataRoot $env:ProgramData }
     throw $installError
 }
