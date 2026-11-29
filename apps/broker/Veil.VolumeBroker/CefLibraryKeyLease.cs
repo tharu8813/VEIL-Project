@@ -169,7 +169,7 @@ internal sealed class CefLibraryKeyLease : IDisposable
     // readOwnedEnvelope transfers ownership of each fresh byte buffer.
     internal CefLibraryRecoveryObservation InspectRecovery(CefLibraryAnchorState anchor,
         ReadOnlySpan<byte> protectedRoot, IEnumerable<string> names,
-        Func<int, byte[]?> readOwnedEnvelope)
+        CefLibraryOwnedEnvelopeReader readOwnedEnvelope)
     {
         ArgumentNullException.ThrowIfNull(anchor);
         ArgumentNullException.ThrowIfNull(readOwnedEnvelope);
@@ -232,6 +232,9 @@ internal sealed class CefLibraryKeyLease : IDisposable
 
     public void Dispose() => Revoke();
 }
+
+// Transfers a fresh owned envelope buffer; does not receive key material.
+internal delegate byte[]? CefLibraryOwnedEnvelopeReader(int generation);
 
 // Counts only; a consistent observation is not durability or launch proof.
 internal sealed record CefLibraryRecoveryObservation(int AuthenticatedThrough, int AnchoredThrough,
