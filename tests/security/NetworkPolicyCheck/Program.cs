@@ -1350,6 +1350,7 @@ Console.WriteLine("PASS: exact-volume preflight cleanup, command refusal and det
 }
 
 CefLibraryCommitTests.Run();
+CefLibraryRecoveryEvidenceTests.Run();
 await CefLibraryCommitTests.RunSerializedAsync();
 await CefLibraryEnrollmentCoordinatorTests.RunAsync();
 
