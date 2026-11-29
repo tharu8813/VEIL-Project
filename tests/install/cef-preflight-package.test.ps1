@@ -90,6 +90,30 @@ try {
         [Array]::Copy($reviewBlob,8,$reviewSpki,27,64)
         $reviewPin = $reviewSha.ComputeHash($reviewSpki)
         $message = [byte[]]([Text.Encoding]::ASCII.GetBytes('VEIL-CEF-RECOVERY-REVIEW-SIGNATURE-v1') + $reviewApproval)
+        $export = [byte[]]::new(89)
+        [Array]::Copy([Text.Encoding]::ASCII.GetBytes('VEILREX1'),0,$export,0,8)
+        [Array]::Copy($reviewApproval,8,$export,8,16)
+        $export[24] = 4
+        [Array]::Copy($reviewApproval,24,$export,25,32)
+        [Array]::Copy($reviewApproval,56,$export,57,32)
+        $exportPath = Join-Path $work 'review-export.bin'
+        $reviewOutput = Join-Path $work 'review-output'
+        [void][IO.Directory]::CreateDirectory($reviewOutput)
+        [IO.File]::WriteAllBytes($exportPath,$export)
+        $reviewDigestHex = [BitConverter]::ToString($reviewApproval,88,32).Replace('-','')
+        $reviewScript = Join-Path $dir 'prepare-cef-recovery-review.ps1'
+        & $reviewScript -EvidencePath $exportPath -IndependentReviewSha256 $reviewDigestHex -ConfirmIndependentReview -OutputDirectory $reviewOutput -Confirm:$false
+        $unsigned = @(Get-ChildItem -LiteralPath $reviewOutput -Filter '*.unsigned')
+        $signing = @(Get-ChildItem -LiteralPath $reviewOutput -Filter '*.signing-message')
+        if ($unsigned.Count -ne 1 -or $signing.Count -ne 1 -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($unsigned[0].FullName)) -cne [Convert]::ToBase64String($reviewApproval) -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($signing[0].FullName)) -cne [Convert]::ToBase64String($message)) {
+            throw 'Offline reviewer outputs differ from signed approval.'
+        }
+        Reject { & $reviewScript -EvidencePath $exportPath -IndependentReviewSha256 $reviewDigestHex -ConfirmIndependentReview -OutputDirectory $reviewOutput -Confirm:$false }
+        $export[24] = 3
+        [IO.File]::WriteAllBytes($exportPath,$export)
+        Reject { & $reviewScript -EvidencePath $exportPath -IndependentReviewSha256 $reviewDigestHex -ConfirmIndependentReview -OutputDirectory $reviewOutput -Confirm:$false }
         $reviewSignature = $reviewKey.SignData($message)
         $package = [Veil.Install.RecoveryPackageIssuer]::AssembleVerified($reviewApproval,$reviewSignature,$reviewSpki,$reviewRegistration,$reviewStore,$reviewPin)
         if ($package.Length -ne 283 -or [Text.Encoding]::ASCII.GetString($package,0,8) -cne 'VEILRPK1') { throw 'Invalid recovery package format.' }
