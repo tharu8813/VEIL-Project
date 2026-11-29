@@ -1135,7 +1135,7 @@ test('CEF host internal pages are exact local chrome routes, never CEF URLs', ()
 
 
 test('CEF development settings categories are host-only read-only pages with render-bound controls', () => {
-    assert.match(cefTabbed, /private static readonly string\[\] InternalRoutes =\s*\[\s*"veil:\/\/settings", "veil:\/\/settings\/security", "veil:\/\/settings\/network",\s*"veil:\/\/settings\/search", "veil:\/\/settings\/site-data", "veil:\/\/settings\/permissions", "veil:\/\/about"\s*\];/);
+    assert.match(cefTabbed, /private static readonly string\[\] InternalRoutes =\s*\[\s*"veil:\/\/settings", "veil:\/\/settings\/security", "veil:\/\/settings\/network",\s*"veil:\/\/settings\/search", "veil:\/\/settings\/site-data", "veil:\/\/bookmarks", "veil:\/\/history",\s*"veil:\/\/settings\/permissions", "veil:\/\/about"\s*\];/);
     assert.match(cefTabbed, /private static \(string Label, string Value\)\[\] InternalRows\(string url\) => url switch[\s\S]*?\("Protected profile", "Not connected"\)[\s\S]*?\("Navigation", "Local HTTP test URLs only"\)[\s\S]*?\("Search provider", "Not connected; no external search requests"\)[\s\S]*?\("Site-data operations", "Restricted to authorized synthetic fixtures"\)[\s\S]*?\("Permission exceptions", "Not connected; no changes permitted here"\)[\s\S]*?_ => \[\]/);
     assert.match(cefTabbed, /private bool IsCurrentInternalRender\(Tab tab, string url, object epoch\) =>\s*ReferenceEquals\(internalRenderEpoch, epoch\) && AcceptTabEvent\(tab\) &&\s*ReferenceEquals\(active, tab\) && tab.InternalPage == url &&\s*internalPanel.Visibility == Visibility.Visible;/);
     assert.match(cefTabbed, /var epoch = internalRenderEpoch = new\(\);\s*internalBody.Children.Clear\(\);/);
@@ -1159,4 +1159,19 @@ test('CEF local navigation history stays bounded and separate from native histor
     assert.match(cefTabbed, /back.Click \+= \(_, _\) => StepActiveHistory\(-1\);\s*forward.Click \+= \(_, _\) => StepActiveHistory\(1\);\s*reload.Click \+= \(_, _\) => ReloadActivePage\(\);/);
     assert.match(cefTabbed, /if \(key == Key.Left && back.IsEnabled\) StepActiveHistory\(-1\);\s*if \(key == Key.Right && forward.IsEnabled\) StepActiveHistory\(1\);/);
     assert.match(cefTabbed, /for \(int i = 0; i < historyCount; i\+\+\) StepActiveHistory\(-1\);[\s\S]*?second.InternalIndex != -1[\s\S]*?first.InternalTrail.Count != 0[\s\S]*?StepActiveHistory\(1\);[\s\S]*?second.InternalTrail.Count != 2[\s\S]*?Internal history stepped through local routes and preserved native anchor without replay/);
+});
+
+
+test('CEF fixture library pages share bounded in-memory collections and reject stale actions', () => {
+    assert.match(cefTabbed, /private bool CanUseFixtureLibrary\(Tab tab, string url, object epoch\) =>\s*fixture is not null && engine.IsReady && IsLibraryRoute\(url\) &&\s*IsCurrentInternalRender\(tab, url, epoch\) && CanShowInternalPage\(tab\);/);
+    assert.match(cefTabbed, /private void RenderFixtureLibrary\(StackPanel details, Tab tab, string url, object epoch\)[\s\S]*?if \(fixture is null \|\| !engine.IsReady\)[\s\S]*?return;[\s\S]*?RenderFixtureEntries\(details, bookmarks, bookmarkList,[\s\S]*?RenderFixtureEntries\(details, visits, visitList,/);
+    assert.match(cefTabbed, /if \(!Authorized\(\) \|\| visits.Count == 0 \|\|\s*!CommitFixtureEdit\(visits, Authorized, visits.Clear, \(\) => visits.Count == 0\)\) return;/);
+    assert.match(cefTabbed, /open.Click \+= \(_, _\) =>\s*\{\s*if \(!authorized\(\) \|\| !entries.Any\(item => ReferenceEquals\(item, entry\)\) \|\|\s*!IsFixtureBookmarkUrl\(target\)\) return;\s*address.Text = target;\s*NavigateAddress\(\);/);
+    assert.match(cefTabbed, /remove.Click \+= \(_, _\) =>\s*\{\s*if \(!authorized\(\) \|\| !entries.Any\(item => ReferenceEquals\(item, entry\)\) \|\|\s*!CommitFixtureEdit\(entries, authorized, \(\) => entries.Remove\(entry\),\s*\(\) => !entries.Any\(item => ReferenceEquals\(item, entry\)\)\)\) return;\s*mirror.Items.Remove\(entry\);[\s\S]*?RefreshVisibleLibrary\(\);/);
+    assert.match(cefTabbed, /private void RefreshVisibleLibrary\(\)[\s\S]*?IsLibraryRoute\(url\) && AcceptTabEvent\(tab\)\)\s*RenderInternalPage\(tab\);/);
+    assert.match(cefTabbed, /if \(IsLibraryRoute\(url\)\) RenderFixtureLibrary\(details, tab, url, epoch\);/);
+    assert.match(cefTabbed, /removeBookmark.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*staleOpen.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*staleRemove.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Fixture bookmark page removed exact entry and refused stale open and remove controls/);
+    assert.match(cefTabbed, /removeVisit.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?clearHistory.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Fixture history page removed exact visit and cleared the shared fixture list/);
+    const library = cefTabbed.slice(cefTabbed.indexOf('private static bool IsLibraryRoute'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    assert.doesNotMatch(library, /CefNative\.|\.Navigate\(|ShowInternalHtml\(|File\.|Directory\./);
 });
