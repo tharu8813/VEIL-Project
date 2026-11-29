@@ -1945,7 +1945,7 @@ test('library commit coordinator uses shared gate and quarantines uncertain rece
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
     const coordinator = transaction.slice(transaction.indexOf('internal sealed class CefLibraryCommitCoordinator'));
     assert.match(coordinator, /CefLibraryCommitCoordinator\(CefBrokerOperationGate gate, Func<bool>\? ownerCurrent = null\)[\s\S]*?await gate.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?catch \(OperationCanceledException\) when \(cancellation.IsCancellationRequested\)[\s\S]*?return CefLibraryCommitResult.Refused/);
-    assert.match(coordinator, /if \(recoveryRequired\)\s*\{\s*key.Revoke\(\);\s*return CefLibraryCommitResult.RecoveryRequired;\s*\}[\s\S]*?if \(!Current\(\)\) return CefLibraryCommitResult.Refused;[\s\S]*?var result = commit\(Current\);[\s\S]*?if \(result == CefLibraryCommitResult.RecoveryRequired\)[\s\S]*?recoveryRequired = true;\s*key.Revoke\(\);[\s\S]*?return result;[\s\S]*?finally\s*\{\s*try \{ if \(retired\) key.Revoke\(\); \}\s*finally \{ gate.Release\(\); \}/);
+    assert.match(coordinator, /if \(recoveryRequired\)\s*\{\s*key.Revoke\(\);\s*return CefLibraryCommitResult.RecoveryRequired;\s*\}[\s\S]*?if \(!Current\(\)\) return CefLibraryCommitResult.Refused;[\s\S]*?var result = commit\(Current\);[\s\S]*?if \(result is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired\)[\s\S]*?recoveryRequired = true;\s*key.Revoke\(\);[\s\S]*?return result;[\s\S]*?finally\s*\{\s*try \{ if \(retired\) key.Revoke\(\); \}\s*finally \{ gate.Release\(\); \}/);
     assert.doesNotMatch(coordinator, /TryPublishAsync|recoveryRequired\s*=\s*false|new CefBrokerOperationGate/);
     assert.match(fixture, /Commit bypassed broker gate[\s\S]*?Canceled waiter entered commit[\s\S]*?Queued commit ignored revoked authority[\s\S]*?Concurrent commit entered active storage[\s\S]*?Serialized appends failed[\s\S]*?Cancellation after exact commit changed receipt[\s\S]*?Cancellation after stage did not preserve evidence[\s\S]*?Quarantined coordinator admitted fresh key/);
     assert.match(program, /await CefLibraryCommitTests.RunSerializedAsync\(\);/);
@@ -2149,7 +2149,7 @@ test('shared bound commit storage retains key, prefix and stage through exact an
     assert.match(pin, /#if VEIL_CEF_PROFILE_ACCESS_TEST\s*if \(access is null\) return operation\(\); \/\/ standalone fixture only\s*#endif\s*if \(access is null\) throw new UnauthorizedAccessException/);
     assert.match(profile, /AuthorizeLibraryAppend\([\s\S]*?RequireUserAccess\(access\);[\s\S]*?layout.LibraryFile[\s\S]*?layout.LibraryStageFile[\s\S]*?LibraryRecoverySnapshot.Open/);
     assert.match(root, /CommitInstalled\([\s\S]*?RequireServiceIdentity\(\);[\s\S]*?AdvanceExisting\(expected, blob,\s*Key, published, check\)/);
-    assert.match(root, /using var storage = new BoundCommitStorage\(this, access, expected, Current, advance\);\s*return new CefLibraryCommitTransaction\(\).Commit\(Key, expected, blob, payload, storage, Current\)/);
+    assert.match(root, /using var storage = new BoundCommitStorage\(this, access, expected, Current, advance\);\s*receipt = new CefLibraryJournalCommit\(\).Run\(Key, expected, blob, payload, storage, journal, Current\)/);
     assert.match(root, /access.ReadPrefix\(generation\)[\s\S]*?stage.ReadPublished\(generation\)[\s\S]*?stage = access.CreateStage\(generation, encoded, current\);\s*phase = 1;[\s\S]*?stage.Publish\(\);\s*phase = 2;[\s\S]*?return advance\(original, published, \(\) => \{ _ = Observe\(\); return current\(\); \}\)/);
     assert.match(fixture, /generation <= 2[\s\S]*?profile.AuthorizeLibraryAppend[\s\S]*?bound.CommitFixture[\s\S]*?Bound commit failed independent Windows chain recovery/);
     assert.doesNotMatch(broker, /CommitInstalled|AuthorizeLibraryAppend|BoundCommitStorage/);
@@ -2167,11 +2167,11 @@ test('private registered commit acquires custody under broker gate and rechecks 
     const entry = broker.slice(broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync('),
         broker.indexOf('private static string? LockCode'));
     assert.match(entry, /payload.Length is <= 0 or > CefLibraryGenerationChain.MaximumPayloadBytes[\s\S]*?byte\[\] owned = payload.ToArray\(\);[\s\S]*?await serial.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\)[\s\S]*?coordinator.CommitOwnedUnderGate\(IdleOwner, current =>[\s\S]*?LaunchTokenLease.Acquire\(ownerHandle, owner\)[\s\S]*?CefRegisteredProfileLease.OpenInstalled[\s\S]*?profile.CommitLibrary\(token, owned, Current\)[\s\S]*?ClearAuthenticatedOwner\(\);[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?finally \{ CryptographicOperations.ZeroMemory\(owned\); \}/);
-    assert.match(registered, /if \(append is null\)\s*RequireCurrent\(\);\s*else\s*\{[\s\S]*?ReadPinned\(registration, registrationPath\)[\s\S]*?tokenCurrent is null \|\| !tokenCurrent\(\) \|\| !append.RequireCurrent\(\)[\s\S]*?ReadPinned\(registration, registrationPath\)[\s\S]*?CefLibraryRegistrationLease.OpenInstalled\(volumeId, volumeGuid, registeredRoot, Current\)[\s\S]*?library.OpenExistingRoot\(\)[\s\S]*?append = owned;\s*tokenCurrent = checkToken;\s*return root.CommitInstalled\(owned, payload.Span, Current\)/);
+    assert.match(registered, /if \(append is null\)\s*RequireCurrent\(\);\s*else\s*\{[\s\S]*?ReadPinned\(registration, registrationPath\)[\s\S]*?tokenCurrent is null \|\| !tokenCurrent\(\) \|\| !append.RequireCurrent\(\)[\s\S]*?ReadPinned\(registration, registrationPath\)[\s\S]*?CefLibraryRegistrationLease.OpenInstalled\(volumeId, volumeGuid, registeredRoot, Current\)[\s\S]*?library.OpenExistingRoot\(\)[\s\S]*?append = owned;\s*tokenCurrent = checkToken;\s*receipt = root.CommitInstalled\(owned, payload.Span, Current\);\s*return receipt/);
     assert.match(token, /WithLibraryAppendAccess\([\s\S]*?DuplicateTokenEx\(duplicate, 0x000C,[\s\S]*?RequireDuplicate\(duplicateSnapshot, snapshot\)[\s\S]*?RequireSame\(snapshot,[\s\S]*?using var append = profile.AuthorizeLibraryAppend\(access, anchor\);[\s\S]*?return commit\(append, Current\)/);
     assert.match(profile, /if \(!appendOwnsGenerations \|\| !string.Equals\(entry, layout.LibraryGenerationRoot, StringComparison.Ordinal\)\)\s*Inspect\(entry, depth \+ 1\);/);
     assert.match(profile, /Legacy evidence appeared during append[\s\S]*?owner.InspectExistingTree\(appendOwnsGenerations: true\);[\s\S]*?owner.profileLock.RequireCurrent\(owner.readStatus\);[\s\S]*?RequireAuthority\(owner.volume, owner.readStatus, owner.authorityCurrent\);/);
-    assert.match(coordinator, /CommitOwnedUnderGate\([\s\S]*?if \(recoveryRequired\) return CefLibraryCommitResult.RecoveryRequired;[\s\S]*?if \(!Current\(\)\) return CefLibraryCommitResult.Refused;[\s\S]*?var result = commit\(Current\);[\s\S]*?if \(result == CefLibraryCommitResult.RecoveryRequired\) recoveryRequired = true;[\s\S]*?catch \{ recoveryRequired = true; throw; \}/);
+    assert.match(coordinator, /CommitOwnedUnderGate\([\s\S]*?if \(recoveryRequired\) return CefLibraryCommitResult.RecoveryRequired;[\s\S]*?if \(!Current\(\)\) return CefLibraryCommitResult.Refused;[\s\S]*?var result = commit\(Current\);[\s\S]*?if \(result is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired\) recoveryRequired = true;[\s\S]*?catch \{ recoveryRequired = true; throw; \}/);
     assert.match(fixture, /Owned commit acquired custody outside gate[\s\S]*?Revoked queued owned commit acquired custody[\s\S]*?Sequential owned commits failed[\s\S]*?Owned commit recovery quarantine bypassed[\s\S]*?Late cancellation changed owned commit receipt/);
     assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 1);
     assert.doesNotMatch(protocol, /CommitRegisteredLibrary|CommitLibrary|CommitOwnedUnderGate/);
@@ -2191,7 +2191,8 @@ test('durable library journal contract arms before mutation and never enables in
     assert.match(journal, /if \(quarantine && !completed\) key.Revoke\(\);/);
     assert.match(fixture, /Stage preceded exact journal arm[\s\S]*?Interrupted journal lost armed evidence[\s\S]*?Fresh journal admission[\s\S]*?Fresh quarantine attempted repair/);
     assert.doesNotMatch(journal, /\b(?:File|Directory|Registry|Native|Protocol)\./);
-    assert.doesNotMatch(broker + root + protocol, /CefLibraryJournalCommit|CefLibraryRecoveryJournal/);
+    assert.doesNotMatch(broker + protocol, /CefLibraryJournalCommit|CefLibraryRecoveryJournal/);
+    assert.equal([...root.matchAll(/\bnew CefLibraryJournalCommit\(/g)].length, 1);
 });
 
 
@@ -2210,7 +2211,8 @@ test('protected journal registry is existing-only and shares anchor writer exclu
     assert.doesNotMatch(adapter, /CreateSubKey|RegCreateKey|DeleteSubKey|DeleteValue/);
     assert.match(adapter, /thread != Environment.CurrentManagedThreadId/);
     assert.match(fixture, /Missing journal was silently created[\s\S]*?Journal cleared before independent anchor advanced[\s\S]*?Reopened journal lost evidence/);
-    assert.doesNotMatch(broker + root + protocol, /RecoveryJournalLease/);
+    assert.doesNotMatch(broker + protocol, /RecoveryJournalLease/);
+    assert.equal([...root.matchAll(/RecoveryJournalLease.OpenInstalled\(/g)].length, 1);
 });
 
 
@@ -2240,4 +2242,20 @@ test('installed initialization requires journal absence and all three enrollment
     assert.match(transaction, /!storage.EnrollAnchor\(store, observedRoot, digest, Fresh\)[\s\S]*?return CefLibraryEnrollmentResult.RecoveryRequired/);
     assert.match(fixture, /journal-success[\s\S]*?journal-existing[\s\S]*?journal-missing[\s\S]*?journal-after-create[\s\S]*?journal-after-write/);
     assert.match(fixture, /Integrated journal presence mismatch[\s\S]*?Partial journal erased or repaired[\s\S]*?Integrated journal genesis mismatch[\s\S]*?Retry changed journal evidence[\s\S]*?Independent journal reopen failed/);
+});
+
+
+test('installed append always uses durable journal and preserves committed recovery receipt', async () => {
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryInitializationWindowsFixture.cs', 'utf8');
+    const portable = await readFile('tests/security/NetworkPolicyCheck/CefLibraryCommitTests.cs', 'utf8');
+    assert.match(root, /CommitInstalled\([\s\S]*?RecoveryJournalLease.OpenInstalled\(store, blob, check\)\);/);
+    assert.match(root, /#if VEIL_CEF_PROFILE_ACCESS_TEST\s*if \(openJournal is null\)[\s\S]*?new CefLibraryCommitTransaction\(\).Commit[\s\S]*?#endif\s*\/\/ The journal lease[\s\S]*?if \(openJournal is null\) throw[\s\S]*?using var journal = openJournal\(Current\);[\s\S]*?var expected = ReadAnchor\(\);[\s\S]*?new CefLibraryJournalCommit\(\).Run/);
+    assert.match(root, /CefLibraryJournalCommitResult.CommittedRecoveryRequired => CefLibraryCommitResult.CommittedRecoveryRequired/);
+    assert.match(registered, /receipt = root.CommitInstalled[\s\S]*?catch when \(receipt is CefLibraryCommitResult.Committed or CefLibraryCommitResult.CommittedRecoveryRequired\)[\s\S]*?return CefLibraryCommitResult.CommittedRecoveryRequired/);
+    assert.match(broker, /receipt = profile.CommitLibrary[\s\S]*?catch when \(receipt is CefLibraryCommitResult.Committed or CefLibraryCommitResult.CommittedRecoveryRequired\)[\s\S]*?if \(\(result is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired\) &&[\s\S]*?ClearAuthenticatedOwner\(\)/);
+    assert.match(fixture, /Journal bound commit failed[\s\S]*?Journal successor mismatch[\s\S]*?Journal interruption did not require recovery[\s\S]*?Interrupted bound journal evidence lost[\s\S]*?Fresh bound commit bypassed journal quarantine[\s\S]*?Quarantined bound commit modified generation namespace/);
+    assert.match(portable, /Committed recovery receipt downgraded[\s\S]*?Committed recovery allowed retry under same owner/);
 });
