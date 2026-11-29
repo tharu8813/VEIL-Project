@@ -2352,3 +2352,19 @@ test('recovery reviewer trust uses separate protected read-only registry custody
     assert.match(fixture, /Missing trust container was created[\s\S]*?Trust pin was externally mutable[\s\S]*?CefLibrarySignedRecoveryReview.Require[\s\S]*?Sign\(untrusted\)/);
     assert.match(program, /CefLibraryRecoveryReviewerTrustTests.Run\(\)/);
 });
+
+
+test('recovery package custody keeps detached signatures and pinned trust live through claim', async () => {
+    const model = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryApprovalPackage.cs', 'utf8');
+    const lease = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryPackageLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryRecoveryPackageWindowsTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(model, /bytes.Length != Size[\s\S]*?VEILRPK1[\s\S]*?bytes.ToArray\(\)/);
+    assert.match(model, /package.Require\(pin, registered, reviewed\);[\s\S]*?FixedTimeEquals\(expected, source.ReadPackage\(\)\)[\s\S]*?FixedTimeEquals\(pin, source.ReadTrustedDigest\(\)\)[\s\S]*?CefLibraryRecoveryClaimTransaction\(\).Claim/);
+    assert.match(lease, /OpenInstalled\([\s\S]*?RequireService\(\)[\s\S]*?trust.ReadTrustedDigest/);
+    assert.match(lease, /FileName\(evidence\)[\s\S]*?FileMode.Open, FileAccess.Read, FileShare.Read[\s\S]*?Native.RequireCanonicalSingleLinkImage[\s\S]*?file.Length != CefLibraryRecoveryApprovalPackage.Size/);
+    assert.doesNotMatch(lease, /FileMode.Create|FileMode.Truncate|File.Delete|File.Write|\.SetValue\(/);
+    assert.doesNotMatch(broker + protocol, /CefLibraryRecoveryPackageLease|CefLibraryPackagedRecoveryClaim/);
+    assert.match(fixture, /Missing package was created[\s\S]*?Invalid package evidence changed[\s\S]*?FileAccess.Write[\s\S]*?Changed trust accepted package signature/);
+});
