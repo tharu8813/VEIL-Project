@@ -75,11 +75,15 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
     private Native.RegisteredImageIdentity? attachedImage;
     private Native.RegisteredImageIdentity RequireAttachedImage()
     {
-        if (!CefRecoveryVmGate.Current() || attachedImage is not { } expected)
-            throw new UnauthorizedAccessException("VM attachment identity unavailable.");
-        Veil.Shared.AdminOnlyFile.RequireProtectedExecutable(config.ImagePath);
-        Native.RequireRegisteredImageIdentity(config.ImagePath, expected);
-        return expected;
+        try
+        {
+            if (!CefRecoveryVmGate.Current() || attachedImage is not { } expected)
+                throw new UnauthorizedAccessException("VM attachment identity unavailable.");
+            Veil.Shared.AdminOnlyFile.RequireProtectedExecutable(config.ImagePath);
+            Native.RequireRegisteredImageIdentity(config.ImagePath, expected);
+            return expected;
+        }
+        catch { attachedImage = null; throw; }
     }
 #endif
 
@@ -124,7 +128,13 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
             """, null);
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
-        if (!root.GetProperty("attached").GetBoolean()) return new(false, null, false, false, false, false);
+        if (!root.GetProperty("attached").GetBoolean())
+        {
+#if VEIL_CEF_RECOVERY_VM
+            attachedImage = null;
+#endif
+            return new(false, null, false, false, false, false);
+        }
         string? guid = root.TryGetProperty("volumeGuid", out var g) ? g.GetString() : null;
         int Number(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : -1;
         bool protector = root.TryGetProperty("protectors", out var ids) && ids.ValueKind == JsonValueKind.Array &&
