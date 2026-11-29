@@ -181,6 +181,51 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         catch { retired = true; throw; }
     }
 
+    // Operation-local existing-store commit. Switch from full profile
+    // inspection to the retained append snapshot only while it owns the
+    // generation namespace; both registrations remain pinned throughout.
+    internal CefLibraryCommitResult CommitLibrary(CefProcessTokenObserver.LaunchTokenLease token,
+        ReadOnlyMemory<byte> payload, Func<bool> transactionCurrent)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(transactionCurrent);
+        RequireCurrent();
+        CefProtectedProfileLease.LibraryAppendAccess? append = null;
+        Func<bool>? tokenCurrent = null;
+        bool Current()
+        {
+            if (!transactionCurrent()) return false;
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (retired) throw new UnauthorizedAccessException("Registered append lifetime retired.");
+            token.RequireCurrent();
+            if (append is null)
+                RequireCurrent();
+            else
+            {
+                if (!ReadPinned(registration, registrationPath).AsSpan().SequenceEqual(original))
+                    throw new UnauthorizedAccessException("CEF client registration changed.");
+                if (tokenCurrent is null || !tokenCurrent() || !append.RequireCurrent())
+                    return false;
+                if (!ReadPinned(registration, registrationPath).AsSpan().SequenceEqual(original))
+                    throw new UnauthorizedAccessException("CEF client registration changed.");
+            }
+            return transactionCurrent();
+        }
+        try
+        {
+            if (!Current()) return CefLibraryCommitResult.Refused;
+            using var library = CefLibraryRegistrationLease.OpenInstalled(volumeId, volumeGuid, registeredRoot, Current);
+            using var root = library.OpenExistingRoot();
+            return token.WithLibraryAppendAccess(profile, root.ReadAnchor(), (owned, checkToken) =>
+            {
+                append = owned;
+                tokenCurrent = checkToken;
+                return root.CommitInstalled(owned, payload.Span, Current);
+            });
+        }
+        finally { retired = true; }
+    }
+
     // Disconnected read-only bridge. Caller supplies independently trusted
     // root-bound anchor/key and serializes with broker ownership changes.
     internal CefLibraryRecoveryObservation ObserveLibraryRecovery(
