@@ -52,9 +52,12 @@ if (args.Length > 0 && args[0] is "--cef-enroll-diagnostic-trust" or "--cef-chec
 #if VEIL_CEF_RECOVERY_VM
 // No console broker or arbitrary configuration in the VM-only candidate.
 if (args is not ["--service"] && args is not ["--cef-recovery-export", "--confirm-maintenance"] &&
-    args is not ["--cef-recovery-finalize", "--confirm-maintenance"]) return 2;
+    args is not ["--cef-recovery-finalize", "--confirm-maintenance"] &&
+    args is not ["--cef-recovery-probe-server", "--confirm-maintenance"]) return 2;
 try { CefRecoveryVmGate.RequireEnvironment(); }
 catch (Exception error) when (error is not OutOfMemoryException) { return 2; }
+if (args is ["--cef-recovery-probe-server", "--confirm-maintenance"])
+    return CefRecoveryMaintenanceClient.ProbeInstalledServer();
 #endif
 
 // Explicit maintenance client modes. Never start or configure the broker,
