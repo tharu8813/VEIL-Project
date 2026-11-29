@@ -4,6 +4,8 @@
 param(
     [Parameter(Mandatory,ParameterSetName='Approve')][string]$ReviewPath,
     [Parameter(Mandatory,ParameterSetName='Approve')][string]$SignaturePath,
+    [Parameter(Mandatory,ParameterSetName='Approve')][string]$HistoricalEvidencePath,
+    [Parameter(Mandatory,ParameterSetName='Approve')][ValidatePattern('\A[0-9a-f]{64}\z')][string]$IndependentlyVerifiedEvidenceSha256,
     [Parameter(Mandatory,ParameterSetName='Approve')][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$ReviewerThumbprint,
     [Parameter(Mandatory,ParameterSetName='Inspect')][switch]$InspectReviewInputs
 )
@@ -108,10 +110,19 @@ try {
     }
     $review = Open-VeilReviewInput ((Get-Item -LiteralPath $ReviewPath -Force).FullName)
     $signature = Open-VeilReviewInput ((Get-Item -LiteralPath $SignaturePath -Force).FullName)
-    $approval = New-VeilLibraryApprovalBytes $registrationBytes $store $imageDigest (Read-VeilLibraryReviewBytes $review 120) (Read-VeilLibraryReviewBytes $signature 65536) $ReviewerThumbprint
+    $history = Open-VeilReviewInput ((Get-Item -LiteralPath $HistoricalEvidencePath -Force).FullName)
+    $reviewBytes = Read-VeilLibraryReviewBytes $review 120
+    $signatureBytes = Read-VeilLibraryReviewBytes $signature 65536
+    Assert-VeilLibraryHistoricalEvidence $reviewBytes $history $IndependentlyVerifiedEvidenceSha256
+    $approval = New-VeilLibraryApprovalBytes $registrationBytes $store $imageDigest $reviewBytes $signatureBytes $ReviewerThumbprint
     if (-not $PSCmdlet.ShouldProcess($target,'Publish one-shot reviewed enrollment approval (not enrollment)')) { return }
     Assert-VeilApprovalIdle $image
     Assert-VeilUnusedPreparation $root
+    if ([Convert]::ToBase64String((Read-VeilLibraryReviewBytes $review 120)) -cne [Convert]::ToBase64String($reviewBytes) -or
+        [Convert]::ToBase64String((Read-VeilLibraryReviewBytes $signature 65536)) -cne [Convert]::ToBase64String($signatureBytes)) {
+        throw 'Review or signature changed before approval.'
+    }
+    Assert-VeilLibraryHistoricalEvidence $reviewBytes $history $IndependentlyVerifiedEvidenceSha256
     $acl = [Security.AccessControl.FileSecurity]::new()
     $acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)')
     $stream = [IO.FileStream]::new($target,[IO.FileMode]::CreateNew,
