@@ -73,17 +73,23 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
     // Only this service process's successful attach may establish the
     // sampled file identity. Never promote it to enrollment freshness.
     private Native.RegisteredImageIdentity? attachedImage;
+    private string? attachedDevice;
+    private void RetireAttachment()
+    {
+        attachedImage = null;
+        attachedDevice = null;
+    }
     private Native.RegisteredImageIdentity RequireAttachedImage()
     {
         try
         {
-            if (!CefRecoveryVmGate.Current() || attachedImage is not { } expected)
+            if (!CefRecoveryVmGate.Current() || attachedImage is not { } expected || attachedDevice is null)
                 throw new UnauthorizedAccessException("VM attachment identity unavailable.");
             Veil.Shared.AdminOnlyFile.RequireProtectedExecutable(config.ImagePath);
             Native.RequireRegisteredImageIdentity(config.ImagePath, expected);
             return expected;
         }
-        catch { attachedImage = null; throw; }
+        catch { RetireAttachment(); throw; }
     }
 #endif
 
@@ -93,7 +99,9 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
             $ErrorActionPreference = 'Stop'
             $image = Get-DiskImage -ImagePath {{Image}}
             if (-not $image.Attached) { '{"attached":false}'; exit 0 }
-            $guid = ($image | Get-Disk | Get-Partition).AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1
+            $disks = @($image | Get-Disk)
+            $diskNumber = if ($disks.Count -eq 1 -and $null -ne $disks[0].Number) { $disks[0].Number } else { $null }
+            $guid = ($disks | Get-Partition).AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1
             $v = {{Volumes}} | Where-Object DeviceID -eq $guid
             if (-not $v) { throw 'BitLocker status is unavailable for the attached volume.' }
             $lock = $v | Invoke-CimMethod -MethodName GetLockStatus
@@ -102,7 +110,7 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
             if ($lock.LockStatus -eq 1) {
                 if ($protection.ReturnValue -ne 0 -and $protection.ReturnValue -ne 2150694912) { throw 'BitLocker protection state is unavailable.' }
                 $candidate = $protection.ReturnValue -eq 2150694912 -or $protection.ProtectionStatus -in @(1, 2)
-                @{ attached = $true; volumeGuid = $guid; lock = 1; readyToUnlock = $candidate } | ConvertTo-Json -Compress; exit 0
+                @{ attached = $true; devicePath = $image.DevicePath; diskNumber = $diskNumber; volumeGuid = $guid; lock = 1; readyToUnlock = $candidate } | ConvertTo-Json -Compress; exit 0
             }
             $conversion = $v | Invoke-CimMethod -MethodName GetConversionStatus
             $ids = $v | Invoke-CimMethod -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]{{(config.RecoveryProtectorId is null ? 0 : 8)}} }
@@ -124,14 +132,14 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
                 }
                 catch { $recovery = @() }
             }
-            @{ attached = $true; volumeGuid = $guid; conversion = $conversion.ConversionStatus; protection = $protection.ProtectionStatus; autoUnlockDisabled = $autoUnlockDisabled; lock = 0; protectors = @($ids.VolumeKeyProtectorID); recoveryProtectors = $recovery } | ConvertTo-Json -Compress
+            @{ attached = $true; devicePath = $image.DevicePath; diskNumber = $diskNumber; volumeGuid = $guid; conversion = $conversion.ConversionStatus; protection = $protection.ProtectionStatus; autoUnlockDisabled = $autoUnlockDisabled; lock = 0; protectors = @($ids.VolumeKeyProtectorID); recoveryProtectors = $recovery } | ConvertTo-Json -Compress
             """, null);
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
         if (!root.GetProperty("attached").GetBoolean())
         {
 #if VEIL_CEF_RECOVERY_VM
-            attachedImage = null;
+            RetireAttachment();
 #endif
             return new(false, null, false, false, false, false);
         }
@@ -147,9 +155,28 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
         // just the raw WMI flag. Missing/failed auto-unlock evidence fails closed.
         bool autoUnlockDisabled = root.TryGetProperty("autoUnlockDisabled", out var automatic) &&
             automatic.ValueKind == JsonValueKind.True;
+        bool deviceBound = true;
+#if VEIL_CEF_RECOVERY_VM
+        try
+        {
+            _ = RequireAttachedImage();
+            string? device = root.TryGetProperty("devicePath", out var path) && path.ValueKind == JsonValueKind.String
+                ? path.GetString() : null;
+            uint? diskNumber = root.TryGetProperty("diskNumber", out var number) && number.ValueKind == JsonValueKind.Number &&
+                number.TryGetUInt32(out uint index) ? index : null;
+            Native.RequirePhysicalDiskMatch(attachedDevice!, device, diskNumber);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            RetireAttachment();
+            deviceBound = false;
+        }
+#endif
+        // Preserve actual attached/unlocked status for non-forced cleanup.
+        // Missing device binding cannot attest protection or admit unlock.
         // ConversionStatus 1 = FullyEncrypted, ProtectionStatus 1 = On, LockStatus 0 = Unlocked.
-        return new(true, guid, Number("conversion") == 1, Number("protection") == 1 && autoUnlockDisabled, Number("lock") == 0, protector,
-            root.TryGetProperty("readyToUnlock", out var ready) && ready.GetBoolean());
+        return new(true, guid, Number("conversion") == 1, Number("protection") == 1 && autoUnlockDisabled && deviceBound, Number("lock") == 0, protector,
+            deviceBound && root.TryGetProperty("readyToUnlock", out var ready) && ready.GetBoolean());
     }
 
     private static bool SameProtector(JsonElement id, string registered) =>
@@ -163,7 +190,7 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
         else
         {
 #if VEIL_CEF_RECOVERY_VM
-            attachedImage = null;
+            RetireAttachment();
             if (!CefRecoveryVmGate.Current())
                 throw new UnauthorizedAccessException("VM attachment gate unavailable.");
             Veil.Shared.AdminOnlyFile.RequireProtectedExecutable(config.ImagePath);
@@ -172,7 +199,7 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
             CefRecoveryVmEnrollmentPreflight.CheckBeforeAttach(config, this, expected);
             if (Native.ObserveRegisteredImageIdentity(pin, config.ImagePath) != expected)
                 throw new UnauthorizedAccessException("VM attachment image changed before attach.");
-            Native.AttachRegisteredImage(config.ImagePath, config.UserSid);
+            string device = Native.AttachRegisteredImage(config.ImagePath, config.UserSid);
             if (Native.ObserveRegisteredImageIdentity(pin, config.ImagePath) != expected)
                 throw new UnauthorizedAccessException("VM attachment image changed.");
             Native.RequireRegisteredImageIdentity(config.ImagePath, expected);
@@ -180,6 +207,7 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
             if (!CefRecoveryVmGate.Current())
                 throw new UnauthorizedAccessException("VM attachment gate lost.");
             attachedImage = expected;
+            attachedDevice = device;
 #else
             Native.AttachRegisteredImage(config.ImagePath, config.UserSid);
 #endif
@@ -189,7 +217,7 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
     public void Detach()
     {
 #if VEIL_CEF_RECOVERY_VM
-        attachedImage = null;
+        RetireAttachment();
 #endif
         Run($"$ErrorActionPreference = 'Stop'; Dismount-DiskImage -ImagePath {Image} | Out-Null", null);
     }
@@ -198,11 +226,34 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
     {
 #if VEIL_CEF_RECOVERY_VM
         _ = RequireAttachedImage();
+        string device = attachedDevice!;
+        uint diskNumber = Native.ParsePhysicalDiskNumber(device);
+        // Check the mounted disk and volume in the same child operation
+        // before calling the existing BitLocker WMI unlock method.
+        string deviceGuard = $$"""
+            $images = @(Get-DiskImage -ImagePath {{Image}})
+            if ($images.Count -ne 1 -or -not $images[0].Attached -or $images[0].DevicePath -ine {{Quote(device)}}) {
+                throw 'Mounted device identity changed.'
+            }
+            $disks = @($images[0] | Get-Disk)
+            if ($disks.Count -ne 1 -or $null -eq $disks[0].Number -or $disks[0].Number -ne {{diskNumber.ToString(System.Globalization.CultureInfo.InvariantCulture)}}) {
+                throw 'Mounted disk number changed.'
+            }
+            $paths = @(($disks[0] | Get-Partition).AccessPaths | Where-Object { $_ -ieq {{Quote(config.VolumeGuid)}} })
+            if ($paths.Count -ne 1) { throw 'Registered volume not on expected disk.' }
+            """;
+        try
+        {
+#else
+        const string deviceGuard = "";
 #endif
         string result = Run($$"""
             $ErrorActionPreference = 'Stop'
             $secret = [Console]::In.ReadLine()
-            try { $r = {{Volumes}} | Where-Object DeviceID -eq {{Quote(config.VolumeGuid)}} | Invoke-CimMethod -MethodName UnlockWithPassphrase -Arguments @{ Passphrase = $secret } }
+            try {
+                {{deviceGuard}}
+                $r = {{Volumes}} | Where-Object DeviceID -eq {{Quote(config.VolumeGuid)}} | Invoke-CimMethod -MethodName UnlockWithPassphrase -Arguments @{ Passphrase = $secret }
+            }
             finally { $secret = $null }
             $r.ReturnValue
             """, secret);
@@ -210,6 +261,10 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
         _ = RequireAttachedImage();
 #endif
         return result.Trim() == "0";
+#if VEIL_CEF_RECOVERY_VM
+        }
+        catch { RetireAttachment(); throw; }
+#endif
     }
 
     public LockResult Lock()
