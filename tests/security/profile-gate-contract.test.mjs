@@ -2487,3 +2487,27 @@ test('maintenance transport is a separate local one-message endpoint with no act
     assert.doesNotMatch(native + service + protocol, /CefRecoveryMaintenanceTransport|ServeRecoveryMaintenanceOnceAsync|VEILMNR1/);
     assert.match(fixture, /duplicate server was admitted[\s\S]*?two-messages[\s\S]*?Malformed maintenance message admitted[\s\S]*?Maintenance response framing mismatch/);
 });
+
+
+test('maintenance client authenticates installed service before one send and preserves uncertain receipt', async () => {
+    const client = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceClient.cs', 'utf8');
+    const server = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceServerLease.cs', 'utf8');
+    const command = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceCommand.cs', 'utf8');
+    const program = await readFile('apps/broker/Veil.VolumeBroker/Program.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefRecoveryMaintenanceTransportTests.cs', 'utf8');
+    assert.match(server, /OpenSCManagerW\(null, null, 1\)[\s\S]*?OpenServiceW\(manager, "Veil.VolumeBroker", 5\)[\s\S]*?RequireConfiguration\(service, path\)[\s\S]*?ReadRunningPid\(service\)[\s\S]*?RequirePipeServer\(pipe, pid\)[\s\S]*?ObserveRuntimeToken\(process, identity\)[\s\S]*?RequireSystem\(identity, token, pid, path\)[\s\S]*?Native.RequireCanonicalSingleLinkImage/);
+    assert.match(server, /RequireCurrent\(\)[\s\S]*?Native.SameLiveProcess\(process, fresh\)[\s\S]*?CefRuntimeTokenSnapshot.RequireSame\(token, actual\)[\s\S]*?RequireSystem\(identity, actual, pid, path\)/);
+    assert.match(server, /identity.SessionId != 0[\s\S]*?identity.UserSid != "S-1-5-18"[\s\S]*?token.Token.IntegrityRid != 0x4000/);
+    assert.match(server, /GetNamedPipeServerProcessId\(pipe.SafePipeHandle, out uint observed\)[\s\S]*?GetNamedPipeServerSessionId\(pipe.SafePipeHandle, out uint session\)/);
+    assert.match(server, /QueryServiceConfigW[\s\S]*?config.Type != 0x10[\s\S]*?config.Account\) != "LocalSystem"/);
+    assert.match(client, /Connect\(CefRecoveryMaintenanceTransport.PipeName\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?ExchangeAsync\(pipe, operation, server.RequireCurrent/);
+    assert.match(client, /requireServer\(\);\s*timeout.Token.ThrowIfCancellationRequested\(\);\s*attempted = true;[\s\S]*?pipe.WriteAsync[\s\S]*?pipe.ReadAsync[\s\S]*?CefRecoveryMaintenanceReply.Parse[\s\S]*?requireServer\(\);[\s\S]*?return new\(reply, attempted\)/);
+    assert.equal([...client.matchAll(/pipe\.WriteAsync\(/g)].length, 1);
+    assert.equal([...client.matchAll(/pipe\.ReadAsync\(/g)].length, 1);
+    assert.doesNotMatch(client, /while\s*\(|foreach\s*\(|Thread.Sleep\(/);
+    assert.match(program, /args is \["--cef-recovery-export", "--confirm-maintenance"\][\s\S]*?RunAsync\(CefRecoveryMaintenanceOperation.ExportReview\)[\s\S]*?args is \["--cef-recovery-finalize", "--confirm-maintenance"\][\s\S]*?RunAsync\(CefRecoveryMaintenanceOperation.Finalize\)/);
+    assert.match(command, /RequestAttempted[\s\S]*?do not retry automatically[\s\S]*?CompletionUncertain/);
+    assert.match(command, /library-registration.json[\s\S]*?library-review-[\s\S]*?FileMode.CreateNew[\s\S]*?file.Flush\(true\)[\s\S]*?file.ReadExactly\(readback\)/);
+    assert.doesNotMatch(command, /File.Delete\(|FileMode.Create,|FileMode.OpenOrCreate|StartService\(/);
+    assert.match(fixture, /before-send[\s\S]*?after-send[\s\S]*?lost-response[\s\S]*?Client exchange did not preserve send boundary[\s\S]*?Fake maintenance service was admitted[\s\S]*?Review evidence overwritten/);
+});
