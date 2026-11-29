@@ -842,6 +842,48 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         }
     }
 
+    // Only a separately authenticated maintenance transport may call this
+    // dormant dispatcher. No normal request handler or startup caller.
+    private async Task<(CefLibraryRecoveryReviewExport? Export, CefLibraryRecoveryFinalizationResult? Finalization)>
+        DispatchRecoveryMaintenanceAsync(CefRecoveryMaintenanceConnection connection, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        CefRecoveryMaintenanceAdmission? admission = null;
+        try
+        {
+            try { await serial.WaitAsync(cancellation).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return (null, null); }
+            object generation;
+            ClientIdentity owner;
+            var operation = connection.Operation;
+            try
+            {
+                if (cancellation.IsCancellationRequested || config.Development ||
+                    unlockOwner is not { } currentGeneration || authenticatedOwner is not { } currentOwner ||
+                    !CandidateAuthorityCurrent(currentGeneration))
+                    return (null, null);
+                generation = currentGeneration;
+                owner = currentOwner;
+                admission = connection.Bind(generation, owner);
+                if (!admission.Begin(operation, generation, owner)) return (null, null);
+            }
+            finally { serial.Release(); }
+            // Do not recursively enter serial. Each operation reacquires it
+            // and verifies the exact captured generation, live owner and
+            // administrator before admission and throughout its transaction.
+            bool Authorized() => admission.Current(operation, generation, owner);
+            return operation switch
+            {
+                CefRecoveryMaintenanceOperation.ExportReview =>
+                    (await ExportRegisteredLibraryRecoveryReviewAsync(generation, Authorized, cancellation).ConfigureAwait(false), null),
+                CefRecoveryMaintenanceOperation.Finalize =>
+                    (null, await FinalizeRegisteredLibraryRecoveryAsync(generation, Authorized, cancellation).ConfigureAwait(false)),
+                _ => (null, null)
+            };
+        }
+        finally { admission?.Retire(); }
+    }
+
     private static string? LockCode(LockResult result) => result switch
     {
         LockResult.Locked => null,
