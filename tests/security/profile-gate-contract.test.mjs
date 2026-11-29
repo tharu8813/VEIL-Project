@@ -1996,3 +1996,26 @@ test('independent installed store registration binds retained profile and never 
     assert.doesNotMatch(registration, /FileMode.Create|Directory.CreateDirectory|EnrollNew\(|RandomNumberGenerator|RegistryHive.CurrentUser/);
     assert.doesNotMatch(broker, /OpenLibraryRegistration|CefLibraryRegistrationLease|RequireEmptyLibraryForEnrollment/);
 });
+
+
+test('service root enrollment uses explicit fresh authority and retains create-only root evidence', async () => {
+    const enrollment = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootEnrollment.cs', 'utf8');
+    const registry = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryAnchorRegistryEnrollment.cs', 'utf8');
+    const registration = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRegistrationLease.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryEnrollmentWindowsFixture.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(enrollment, /EnrollInstalled\(Guid store, Func<bool> fresh\)[\s\S]*?RequireServiceIdentity\(\);[\s\S]*?EnrollmentAnchorExists\(store\)[\s\S]*?EnrollNew\(id, blob, digest, check\)/);
+    assert.match(enrollment, /#if VEIL_CEF_PROFILE_ACCESS_TEST\s*internal static CefLibraryEnrollmentResult EnrollRootFixture[\s\S]*?#endif/);
+    assert.match(enrollment, /if \(!fresh\(\)\) return CefLibraryEnrollmentResult.Refused;[\s\S]*?using var storage = new EnrollmentStorage[\s\S]*?new CefLibraryEnrollmentTransaction\(\).Enroll\(store, storage, fresh\)/);
+    assert.match(enrollment, /RequireDirectory\(handle, path\);[\s\S]*?RequireDescriptor\(ReadDescriptor\(handle\), sid\)[\s\S]*?Native.RequireCanonicalSingleLinkImage\(retained.SafeFileHandle, filePath\)/);
+    assert.match(enrollment, /if \(id != store \|\| !Observe\(\).Empty\)[\s\S]*?ProtectNewRoot\(store\)/);
+    assert.match(enrollment, /!Observe\(\).Empty[\s\S]*?FileMode.CreateNew, FileSystemRights.FullControl,\s*FileShare.Read, 4096, FileOptions.None, security\);\s*RequireCurrent\(\);\s*retained.Write\(protectedRoot\);\s*retained.Flush\(flushToDisk: true\)/);
+    assert.match(enrollment, /RandomNumberGenerator.GetBytes\(CefLibraryGenerationChain.TagSize\)[\s\S]*?CryptProtectData\(ref data, null, ref context, IntPtr.Zero, IntPtr.Zero, 1, out output\)[\s\S]*?Unprotect\(store, result\)[\s\S]*?FixedTimeEquals\(plaintext, roundtrip\)[\s\S]*?ZeroMemory\(roundtrip\)[\s\S]*?ZeroMemory\(plaintext\)/);
+    assert.match(registry, /EnrollmentAnchorExists\(Guid store\)[\s\S]*?RegistryHive.LocalMachine, RegistryView.Registry64[\s\S]*?RegOpenKeyExW\(root.Handle, name, OpenLink, Read64, out var leaf\);[\s\S]*?if \(error != 0 && error != 2\) throw new Win32Exception/);
+    assert.match(registration, /EnrollExplicitly\(Action requireEmptyProfile, Func<bool> freshAuthority\)[\s\S]*?if \(!freshAuthority\(\)\) return false;\s*requireEmptyProfile\(\);\s*RequireCurrent\(\);\s*return freshAuthority\(\);[\s\S]*?EnrollInstalled\(store, Fresh\)[\s\S]*?finally \{ retired = true; \}/);
+    assert.match(profile, /EnrollLibraryExplicitly\(Func<bool> independentlyFresh\)[\s\S]*?if \(!independentlyFresh\(\)\) return CefLibraryEnrollmentResult.Refused;[\s\S]*?registration.EnrollExplicitly\(RequireEmptyLibraryForEnrollment, independentlyFresh\)/);
+    assert.match(fixture, /Shared enrollment adapter receipt mismatch[\s\S]*?Shared enrollment evidence mismatch[\s\S]*?Shared enrollment overwrote root[\s\S]*?Shared enrollment overwrote anchor[\s\S]*?Shared enrollment allowed retry[\s\S]*?Shared enrollment failed independent DPAPI reopen/);
+    assert.doesNotMatch(enrollment, /FileMode.OpenOrCreate|FileMode.Truncate|File.Delete|Directory.CreateDirectory|RegistryHive.CurrentUser/);
+    assert.doesNotMatch(broker, /EnrollLibraryExplicitly|EnrollInstalled\(|EnrollExplicitly\(/);
+});
