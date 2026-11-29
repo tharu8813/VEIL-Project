@@ -2107,3 +2107,16 @@ test('one initialization retains claimed approval across user provisioning and k
     assert.equal([...broker.matchAll(/\bEnrollRegisteredLibraryAsync\(/g)].length, 1);
     assert.doesNotMatch(protocol, /EnrollRegisteredLibrary|EnrollLibraryExplicitly|CefLibraryInitialization/);
 });
+
+
+test('integrated Windows initialization uses real disposable approval, directory, DPAPI and registry custody', async () => {
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryInitializationWindowsFixture.cs', 'utf8');
+    const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    assert.match(fixture, /RegistryHive.CurrentUser, RegistryView.Registry64[\s\S]*?Directory.CreateTempSubdirectory\("veil-init-"\)/);
+    assert.match(fixture, /CefLibraryProtectedProfileLease|CefProtectedProfileLease.OpenExclusive/);
+    assert.match(fixture, /new CefLibraryInitializationTransaction\(\).Run\(Fresh, Preflight,\s*current => CefLibraryEnrollmentApprovalLease.ClaimFixture[\s\S]*?approval.RequireCurrent\(\);[\s\S]*?profile.ProvisionLibraryGenerationRoot\(identity.AccessToken, approved\);[\s\S]*?profile.RequireEmptyLibraryForEnrollment, ready =>[\s\S]*?CefLibraryProtectedRootLease.EnrollRootFixture/);
+    assert.match(fixture, /Integrated Windows evidence mismatch[\s\S]*?Fresh Windows lifetime reused consumed approval or evidence[\s\S]*?Retry changed root[\s\S]*?Retry changed claim/);
+    assert.match(fixture, /CefLibraryProtectedRootLease.OpenFixture[\s\S]*?bound.ReadAnchor\(\)[\s\S]*?profile.InspectLibraryRecovery\(genesis\)[\s\S]*?inspection.RequireUserAccess\(identity.AccessToken\)[\s\S]*?inspection.Inspect\(bound.Key, beforeRoot!\)/);
+    assert.doesNotMatch(fixture, /RegistryHive.LocalMachine|ClaimInstalled\(|EnrollInstalled\(|OpenInstalled\(/);
+    assert.match(program, /CefLibraryInitializationWindowsFixture.Run\(fixtureVolume, fixtureStatus, fixtureWindows\);/);
+});
