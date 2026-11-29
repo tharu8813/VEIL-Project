@@ -34,14 +34,15 @@ internal static partial class CefLibraryAnchorRegistryReader
                 bool fresh = freshAuthority();
                 RequireWriterIdentity();
                 return fresh;
-            }, null, EnrollmentDescriptor, false);
+            }, null, EnrollmentDescriptor, false, false, false);
         }
         catch (Exception error) when (IsWriteFailure(error)) { return WriteResult.RecoveryRequired; }
     }
 
     private static WriteResult EnrollCore(RegistryKey hive, string rootName, Guid store,
         ReadOnlySpan<byte> protectedRoot, ReadOnlySpan<byte> expectedDigest, Func<bool> freshAuthority,
-        string? fixtureSid, string descriptor, bool interruptAfterCreate)
+        string? fixtureSid, string descriptor, bool interruptAfterCreate,
+        bool interruptAfterWrite, bool interruptAfterFlush)
     {
         try
         {
@@ -86,8 +87,10 @@ internal static partial class CefLibraryAnchorRegistryReader
                 return WriteResult.RecoveryRequired;
             genesis.RequireRoot(store, protectedRoot);
             leaf.SetValue(Value, genesis.CopyRecord(), RegistryValueKind.Binary);
+            if (interruptAfterWrite) throw new IOException("Synthetic enrollment interruption after value write.");
             error = RegFlushKey(leaf.Handle);
             if (error != 0) throw new Win32Exception(error);
+            if (interruptAfterFlush) throw new IOException("Synthetic enrollment interruption after flush.");
             return genesis.Matches(ReadStableCore(hive, rootName, store, protectedRoot, fixtureSid))
                 ? WriteResult.FlushedAndObserved : WriteResult.RecoveryRequired;
         }
@@ -124,7 +127,8 @@ internal static partial class CefLibraryAnchorRegistryReader
 #if VEIL_CEF_PROFILE_ACCESS_TEST
     internal static WriteResult EnrollFixture(Guid fixture, string fixtureSid, Guid store,
         ReadOnlySpan<byte> protectedRoot, ReadOnlySpan<byte> expectedDigest, Func<bool> freshAuthority,
-        bool interruptAfterCreate = false)
+        bool interruptAfterCreate = false, bool interruptAfterWrite = false,
+        bool interruptAfterFlush = false)
     {
         if (fixture == Guid.Empty || string.IsNullOrWhiteSpace(fixtureSid))
             throw new ArgumentException("Invalid fixture identity.");
@@ -132,7 +136,8 @@ internal static partial class CefLibraryAnchorRegistryReader
             (fixtureSid is SystemSid or AdminSid ? "" : "(A;;KA;;;" + fixtureSid + ")");
         using var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
         return EnrollCore(hive, "VEIL.CefLibraryAnchor.AclFixture." + fixture.ToString("N"),
-            store, protectedRoot, expectedDigest, freshAuthority, fixtureSid, descriptor, interruptAfterCreate);
+            store, protectedRoot, expectedDigest, freshAuthority, fixtureSid, descriptor, interruptAfterCreate,
+            interruptAfterWrite, interruptAfterFlush);
     }
 #endif
 
