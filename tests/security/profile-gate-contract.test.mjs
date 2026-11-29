@@ -1782,3 +1782,18 @@ test('library recovery observation authenticates under typed custody without rep
     assert.match(fixture, /pending stage must require recovery without reading partial bytes[\s\S]*?unanchored authenticated suffix must not become committed[\s\S]*?recovery authority loss failed to retire key or clear buffer/);
     assert.doesNotMatch(broker, /InspectRecovery\(/);
 });
+
+
+test('cross-store transaction preserves ambiguous state and requires exact published readback before advancing', async () => {
+    const transaction = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryCommitTransaction.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefLibraryCommitTests.cs', 'utf8');
+    const program = await readFile('tests/security/NetworkPolicyCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(transaction, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?key.InspectRecovery\([\s\S]*?observation.RecoveryRequired[\s\S]*?observation.AuthenticatedBytes \+ payload.Length/);
+    assert.match(transaction, /mutationAttempted = true;\s*storage.StageNew\(generation, encoded\);[\s\S]*?staged.Pending != generation[\s\S]*?storage.PublishNew\(generation\);[\s\S]*?FixedTimeEquals\(encoded, published\)[\s\S]*?candidate.Matches\(key.ProposeAnchor\(expected, published\)\)[\s\S]*?storage.AdvanceAnchor\(expected, published\)[\s\S]*?candidate.Matches\(storage.ReadAnchor\(\)\)/);
+    assert.match(transaction, /committed = true;\s*return CefLibraryCommitResult.Committed;[\s\S]*?ZeroMemory\(encoded\)[\s\S]*?ZeroMemory\(published\)[\s\S]*?if \(recovery \|\| \(mutationAttempted && !committed\)\) key.Revoke\(\)/);
+    assert.doesNotMatch(transaction, /\b(?:Delete|Move|Replace|WriteAllBytes|EnrollNew)\(/);
+    assert.match(fixture, /partial stage evidence lost[\s\S]*?published evidence lost[\s\S]*?unsafe anchor call[\s\S]*?one-shot transaction permitted retry/);
+    assert.match(program, /CefLibraryCommitTests.Run\(\);/);
+    assert.doesNotMatch(broker, /CefLibraryCommitTransaction|ICefLibraryCommitStorage/);
+});
