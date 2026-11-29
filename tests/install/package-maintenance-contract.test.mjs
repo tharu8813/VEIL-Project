@@ -207,7 +207,8 @@ test('VM owner publication preserves original desktop and exact registration and
     const helper = await readFile('tests/vm/cef-recovery-owner-vm-publication.ps1','utf8');
     const guest = await readFile('tests/vm/guest-cef-recovery-owner-vm-publication.ps1','utf8');
     const gate = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryVmGate.cs','utf8');
-    assert.match(helper,/Registration digest mismatch[\s\S]*?matches.Count -ne 1[\s\S]*?text.Substring\(0,\$group.Index\)[\s\S]*?Replacement pin mismatch/);
+    assert.doesNotMatch(helper,/\$matches\b/i);
+    assert.match(helper,/Registration digest mismatch[\s\S]*?pinMatches.Count -ne 1[\s\S]*?text.Substring\(0,\$group.Index\)[\s\S]*?Replacement pin mismatch/);
     assert.match(helper,/broker.previous.json[\s\S]*?broker.next.json[\s\S]*?01-intent.json[\s\S]*?Directory\]::Move\(\$Desktop,\$Original\)[\s\S]*?Directory\]::Move\(\$Stage,\$Desktop\)[\s\S]*?installedPlan.candidateSha256[\s\S]*?Read-VeilOwnerVmRegistration \$Config \$OldDigest[\s\S]*?File\]::Replace\(\$pending,\$Config,[\s\S]*?Read-VeilOwnerVmRegistration \$Config \$nextDigest[\s\S]*?02-completed.json[\s\S]*?VEILVMO1[\s\S]*?03-binding.bin/);
     assert.match(guest,/ExpectedGuest[\s\S]*?ExpectedMachine[\s\S]*?State -ne 'Stopped'[\s\S]*?StartMode -ne 'Disabled'|ExpectedGuest[\s\S]*?ExpectedMachine[\s\S]*?State -ne 'Stopped'/);
     assert.match(guest,/Read-OriginalDesktopManifest[\s\S]*?CheckSignature\(\$false\)[\s\S]*?Original desktop inventory count mismatch[\s\S]*?Assert-VeilSignedImage/);
