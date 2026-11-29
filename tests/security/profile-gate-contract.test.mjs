@@ -2224,5 +2224,20 @@ test('recovery journal enrollment requires fresh authority, exact genesis and cr
     assert.match(enrollment, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?RegistryHive.CurrentUser[\s\S]*?#endif/);
     assert.doesNotMatch(enrollment, /DeleteSubKey|DeleteValue|RegDelete/);
     assert.match(fixture, /Partial enrollment was repaired[\s\S]*?Repeated journal enrollment accepted[\s\S]*?Repeated journal enrollment changed evidence/);
-    assert.doesNotMatch(broker + root, /EnrollRecoveryJournal\(/);
+    assert.doesNotMatch(broker, /EnrollRecoveryJournal\(/);
+    assert.equal([...root.matchAll(/\bEnrollRecoveryJournal\(/g)].length, 1);
+});
+
+
+test('installed initialization requires journal absence and all three enrollment receipts under retained approval', async () => {
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootEnrollment.cs', 'utf8');
+    const registry = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournalEnrollment.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryInitializationWindowsFixture.cs', 'utf8');
+    const transaction = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentTransaction.cs', 'utf8');
+    assert.match(root, /RequireUnusedInstalledRoot\([\s\S]*?RequireUnusedRecoveryJournal\(\);\s*if \(!storage.Observe\(\).Empty\)[\s\S]*?RequireUnusedRecoveryJournal\(\);/);
+    assert.match(root, /EnrollInstalled\([\s\S]*?using var writer = CefSystemBaselineWriterLock.AcquireLibraryAnchor\(\);\s*CefLibraryAnchorRegistryReader.RequireUnusedRecoveryJournal\(\);[\s\S]*?EnrollNew\(id, blob, digest, check\) ==\s*CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved && check\(\) &&\s*CefLibraryAnchorRegistryReader.EnrollRecoveryJournal\(id, blob, digest, check\) ==\s*CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved/);
+    assert.match(registry, /RequireUnusedRecoveryJournal\(\)[\s\S]*?RegistryHive.LocalMachine[\s\S]*?RequireEmptyJournalCore[\s\S]*?using var root = Open\(software, name\);\s*RequireProtected\(root, sid\);\s*if \(root.ValueCount != 0 \|\| root.SubKeyCount != 0\)/);
+    assert.match(transaction, /!storage.EnrollAnchor\(store, observedRoot, digest, Fresh\)[\s\S]*?return CefLibraryEnrollmentResult.RecoveryRequired/);
+    assert.match(fixture, /journal-success[\s\S]*?journal-existing[\s\S]*?journal-missing[\s\S]*?journal-after-create[\s\S]*?journal-after-write/);
+    assert.match(fixture, /Integrated journal presence mismatch[\s\S]*?Partial journal erased or repaired[\s\S]*?Integrated journal genesis mismatch[\s\S]*?Retry changed journal evidence[\s\S]*?Independent journal reopen failed/);
 });
