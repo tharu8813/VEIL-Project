@@ -79,6 +79,7 @@ internal sealed class TabbedDevelopmentHost
         internal readonly Button Header = header;
         internal ulong ClosingId;
         internal bool Closing;
+        internal string? InternalPage;
         internal string LastSource = "";
         internal string Status = "";
         internal ulong PendingNavigationId;
@@ -102,6 +103,10 @@ internal sealed class TabbedDevelopmentHost
     private readonly DockPanel layout = new();
     private readonly StackPanel strip = new() { Orientation = Orientation.Horizontal };
     private readonly Grid pages = new();
+    // Host chrome, not HTML or a web-to-host bridge.
+    private readonly StackPanel internalBody = new() { Margin = new Thickness(28) };
+    private readonly ScrollViewer internalPanel = new() { Visibility = Visibility.Collapsed };
+    private readonly Button settingsOpen = new() { Content = "Settings", ToolTip = "veil://settings" };
     // Development fixture metadata only. Never write to a product profile,
     // plaintext file, or a CEF bookmark database.
     private sealed record FixtureBookmark(string Title, string Url)
@@ -248,8 +253,17 @@ internal sealed class TabbedDevelopmentHost
         fullscreenControls.Children.Add(pageFullscreenExit);
         fullscreenControls.Children.Add(fullscreenNotice);
         layout.Children.Add(fullscreenControls);
+        internalPanel.Content = internalBody;
+        Panel.SetZIndex(internalPanel, 1);
+        pages.Children.Add(internalPanel);
         layout.Children.Add(pages);
         window.Content = layout;
+        DockPanel.SetDock(settingsOpen, Dock.Right);
+        toolbar.Children.Insert(0, settingsOpen);
+        settingsOpen.Click += (_, _) =>
+        {
+            if (active is { } tab) TryShowInternalPage(tab, "veil://settings");
+        };
 
         newWindow.Click += (_, _) => OpenWindowFromUser();
         add.Click += (_, _) => AddTab();
@@ -404,7 +418,7 @@ internal sealed class TabbedDevelopmentHost
     private void OnTabNavigationStarting(Tab tab, EngineNavigationStartingEventArgs request)
     {
         // Native and managed loopback restrictions remain in force.
-        request.Cancel = !AcceptTabEvent(tab);
+        request.Cancel = !AcceptTabEvent(tab) || tab.InternalPage is not null;
         if (request.Cancel) return;
         // Redirects retain the current ID; stale callbacks cannot publish
         // a new loading state for a completed or newer request.
@@ -459,7 +473,7 @@ internal sealed class TabbedDevelopmentHost
         !shuttingDown && !windowClosed && window.IsLoaded && !browserFullscreen &&
         !pageExitPending && !findInFlight && !nativeShortcutQueued && retired.Count == 0 &&
         tabs.All(item => !item.Closing && !item.Header.IsMouseCaptured &&
-            item.Header.ContextMenu?.IsOpen != true && item.PendingNavigationId == 0 &&
+            item.Header.ContextMenu?.IsOpen != true && item.PendingNavigationId == 0 && item.InternalPage is null &&
             item.View.IsPageFullScreen == false);
 
     private void RestoreTransferSelection(Tab? selected)
@@ -641,7 +655,7 @@ internal sealed class TabbedDevelopmentHost
     {
         if (!AcceptTabEvent(tab)) return;
         tab.Status = message;
-        if (ReferenceEquals(active, tab)) status.Text = message;
+        if (ReferenceEquals(active, tab) && tab.InternalPage is null) status.Text = message;
     }
 
     private static void AttachTabMenu(Tab tab)
@@ -807,12 +821,13 @@ internal sealed class TabbedDevelopmentHost
         active = tab;
         foreach (var item in tabs)
         {
-            item.View.Element.Visibility = ReferenceEquals(item, active) ? Visibility.Visible : Visibility.Hidden;
+            item.View.Element.Visibility = ReferenceEquals(item, active) && item.InternalPage is null ? Visibility.Visible : Visibility.Hidden;
             item.Header.FontWeight = ReferenceEquals(item, active) ? FontWeights.Bold : FontWeights.Normal;
         }
-        address.Text = tab.View.Source;
+        address.Text = tab.InternalPage ?? tab.View.Source;
         tab.LastSource = tab.View.Source;
-        status.Text = tab.Status;
+        status.Text = tab.InternalPage is null ? tab.Status : "Local development page.";
+        RenderInternalPage(tab);
         RefreshToolbar();
     }
 
@@ -824,7 +839,7 @@ internal sealed class TabbedDevelopmentHost
 
     private void ShowFindBar(bool visible, bool focus = true)
     {
-        if (visible && (fixture is null || shuttingDown || browserFullscreen || active is not { Closing: false })) return;
+        if (visible && (fixture is null || shuttingDown || browserFullscreen || active is not { Closing: false, InternalPage: null })) return;
         InvalidateFindUi();
         findBar.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (visible && focus)
@@ -878,7 +893,7 @@ internal sealed class TabbedDevelopmentHost
 
     private void WithActive(Action<CefDevelopmentView> operation)
     {
-        if (active is not { Closing: false } tab || tab.View.NativeHandle == 0 ||
+        if (active is not { Closing: false } tab || tab.InternalPage is not null || tab.View.NativeHandle == 0 ||
             CefNative.VeilCefClosed(tab.View.NativeHandle) != 0) return;
         InvalidateFindUi();
         try { operation(tab.View); }
@@ -938,7 +953,7 @@ internal sealed class TabbedDevelopmentHost
 
     private void ChangeZoom(double delta, bool reset = false)
     {
-        if (shuttingDown || active is not { } tab || !AcceptTabEvent(tab) ||
+        if (shuttingDown || active is not { } tab || !AcceptTabEvent(tab) || tab.InternalPage is not null ||
             tab.View.NativeHandle == 0 || CefNative.VeilCefClosed(tab.View.NativeHandle) != 0) return;
         try
         {
@@ -965,7 +980,7 @@ internal sealed class TabbedDevelopmentHost
     }
 
     private bool CanBookmark(Tab tab) =>
-        fixture is not null && AcceptTabEvent(tab) && ReferenceEquals(active, tab) &&
+        fixture is not null && AcceptTabEvent(tab) && ReferenceEquals(active, tab) && tab.InternalPage is null &&
         tab.View.NativeHandle != 0 && CefNative.VeilCefClosed(tab.View.NativeHandle) == 0 &&
         tab.PendingNavigationId == 0 && tab.Status == "Page loaded." &&
         IsFixtureBookmarkUrl(tab.View.Source);
@@ -1106,7 +1121,7 @@ internal sealed class TabbedDevelopmentHost
 
     private bool QueueNativeShortcut(Tab tab, CefDevelopmentShortcut command)
     {
-        if (!window.IsActive || !AcceptTabEvent(tab) || !ReferenceEquals(active, tab) ||
+        if (!window.IsActive || !AcceptTabEvent(tab) || !ReferenceEquals(active, tab) || tab.InternalPage is not null ||
             tab.View.NativeHandle == 0 || CefNative.VeilCefClosed(tab.View.NativeHandle) != 0) return false;
         if (command is CefDevelopmentShortcut.NewWindow or CefDevelopmentShortcut.CloseWindow &&
             !CanUseWindowShortcut) return false;
@@ -1227,7 +1242,106 @@ internal sealed class TabbedDevelopmentHost
         AcceptTabEvent(tab) && ReferenceEquals(active, tab) && tab.PendingNavigationId != 0 &&
         tab.View.NativeHandle != 0 && CefNative.VeilCefClosed(tab.View.NativeHandle) == 0;
 
-    private void NavigateAddress() => WithActive(view => view.Navigate(address.Text));
+    private static string? InternalTitle(string url) => url switch
+    {
+        "veil://settings" => "Settings",
+        "veil://about" => "About VEIL",
+        _ => null
+    };
+
+    private bool CanShowInternalPage(Tab tab) =>
+        AcceptTabEvent(tab) && ReferenceEquals(active, tab) &&
+        tab.PendingNavigationId == 0 && !pageExitPending && !findInFlight &&
+        tab.View.NativeHandle != 0 && CefNative.VeilCefClosed(tab.View.NativeHandle) == 0 &&
+        tab.View.IsPageFullScreen == false;
+
+    private bool TryShowInternalPage(Tab tab, string url)
+    {
+        if (InternalTitle(url) is not { } title || !CanShowInternalPage(tab)) return false;
+        shortcutEpoch = new();
+        tab.View.InvalidateFixtureLoginContext();
+        ShowFindBar(false);
+        tab.InternalPage = url;
+        tab.Header.Content = title;
+        Select(tab);
+        return true;
+    }
+
+    private void ReturnFromInternalPage(Tab tab)
+    {
+        if (!AcceptTabEvent(tab) || !ReferenceEquals(active, tab) || tab.InternalPage is null) return;
+        shortcutEpoch = new();
+        tab.View.InvalidateFixtureLoginContext();
+        tab.InternalPage = null;
+        tab.Header.Content = tab.View.DocumentTitle is { Length: > 0 } title ? title : "New tab";
+        Select(tab);
+    }
+
+    private void RenderInternalPage(Tab tab)
+    {
+        internalBody.Children.Clear();
+        internalPanel.Visibility = Visibility.Collapsed;
+        if (tab.InternalPage is not { } url || InternalTitle(url) is not { } title ||
+            !AcceptTabEvent(tab) || !ReferenceEquals(active, tab)) return;
+        internalBody.Children.Add(new TextBlock { Text = title, FontSize = 26, FontWeight = FontWeights.Bold });
+        internalBody.Children.Add(new TextBlock
+        {
+            Margin = new Thickness(0, 12, 0, 16),
+            TextWrapping = TextWrapping.Wrap,
+            Text = url == "veil://settings"
+                ? "Development settings preview. Product settings and protected profile access are not connected. Network access remains limited to local HTTP test pages."
+                : "VEIL CEF development host. Uses a temporary test profile. The product browser engine and startup policy are unchanged."
+        });
+        var otherUrl = url == "veil://settings" ? "veil://about" : "veil://settings";
+        var other = new Button { Content = InternalTitle(otherUrl), HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 0, 0, 8) };
+        other.Click += (_, _) =>
+        {
+            if (tab.InternalPage == url) TryShowInternalPage(tab, otherUrl);
+        };
+        var backToPage = new Button { Content = "Return to web page", HorizontalAlignment = HorizontalAlignment.Left };
+        backToPage.Click += (_, _) =>
+        {
+            if (tab.InternalPage == url) ReturnFromInternalPage(tab);
+        };
+        internalBody.Children.Add(other);
+        internalBody.Children.Add(backToPage);
+        internalPanel.Visibility = Visibility.Visible;
+    }
+
+    private void NavigateAddress()
+    {
+        if (active is not { } tab || !AcceptTabEvent(tab)) return;
+        string requested = address.Text;
+        if (requested.StartsWith("veil:", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!TryShowInternalPage(tab, requested))
+            {
+                address.Text = tab.InternalPage ?? tab.View.Source;
+                status.Text = "Unknown or unavailable development internal page.";
+            }
+            return; // Never pass an internal address to CEF.
+        }
+        if (tab.InternalPage is not { } previous)
+        {
+            WithActive(view => view.Navigate(requested));
+            return;
+        }
+        // Existing adapter remains the authoritative loopback validator.
+        try
+        {
+            tab.InternalPage = null;
+            tab.View.Navigate(requested);
+            tab.Header.Content = "New tab";
+            Select(tab);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException)
+        {
+            tab.InternalPage = previous;
+            Select(tab);
+            status.Text = error.Message;
+        }
+    }
 
     private void RequestClose(Tab tab)
     {
@@ -1263,20 +1377,31 @@ internal sealed class TabbedDevelopmentHost
     {
         var live = active is { Closing: false } tab && tab.View.NativeHandle != 0 &&
                    CefNative.VeilCefClosed(tab.View.NativeHandle) == 0;
-        go.IsEnabled = reload.IsEnabled = address.IsEnabled = live && !shuttingDown;
+        bool nativeLive = live && active!.InternalPage is null;
+        if (active is not { Closing: false, InternalPage: not null } || shuttingDown)
+        {
+            if (internalPanel.Visibility != Visibility.Collapsed)
+            {
+                internalPanel.Visibility = Visibility.Collapsed;
+                internalBody.Children.Clear();
+            }
+        }
+        go.IsEnabled = address.IsEnabled = live && !shuttingDown;
+        reload.IsEnabled = nativeLive && !shuttingDown;
+        settingsOpen.IsEnabled = active is { } settingsTab && CanShowInternalPage(settingsTab);
         stop.IsEnabled = active is { } selected && CanStopNavigation(selected);
-        findOpen.IsEnabled = fixture is not null && live && !shuttingDown;
+        findOpen.IsEnabled = fixture is not null && nativeLive && !shuttingDown;
         findSearch.IsEnabled = findOpen.IsEnabled && !findInFlight && active!.PendingNavigationId == 0;
-        back.IsEnabled = live && !shuttingDown && active!.View.CanGoBack;
-        forward.IsEnabled = live && !shuttingDown && active!.View.CanGoForward;
+        back.IsEnabled = nativeLive && !shuttingDown && active!.View.CanGoBack;
+        forward.IsEnabled = nativeLive && !shuttingDown && active!.View.CanGoForward;
         close.IsEnabled = active is { Closing: false } && !shuttingDown;
-        double zoom = live && !shuttingDown ? active!.View.ZoomFactor : double.NaN;
+        double zoom = nativeLive && !shuttingDown ? active!.View.ZoomFactor : double.NaN;
         bool zoomKnown = double.IsFinite(zoom) && zoom > 0;
         zoomLabel.Text = zoomKnown ? $"{Math.Round(zoom * 100)}%" : "";
         zoomOut.IsEnabled = zoomKnown && zoom > 0.5 + 1e-6;
         zoomIn.IsEnabled = zoomKnown && zoom < 3.0 - 1e-6;
         zoomReset.IsEnabled = zoomKnown;
-        bool pageFullscreen = live && !shuttingDown && active!.View.IsPageFullScreen == true;
+        bool pageFullscreen = nativeLive && !shuttingDown && active!.View.IsPageFullScreen == true;
         pageFullscreenExit.Visibility = pageFullscreen ? Visibility.Visible : Visibility.Collapsed;
         pageFullscreenExit.IsEnabled = pageFullscreen && !pageExitPending;
         fullscreenNotice.Text = pageFullscreen ? "Page requested full screen; host controls remain available." : "";
@@ -1287,7 +1412,7 @@ internal sealed class TabbedDevelopmentHost
         newWindow.IsEnabled = CanUseWindowShortcut && session.CanOpenWindow;
         // Read the selected live view only. A denial is informational, not
         // a deferred popup request or a permission to replay the target URL.
-        uint blocked = live && !shuttingDown ? CefNative.VeilCefPopupsBlocked(active!.View.NativeHandle) : 0;
+        uint blocked = nativeLive && !shuttingDown ? CefNative.VeilCefPopupsBlocked(active!.View.NativeHandle) : 0;
         popupNotice.Text = blocked == 0 ? "" : $"Popups blocked in this tab: {blocked}";
         popupNotice.Visibility = blocked == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -1318,7 +1443,7 @@ internal sealed class TabbedDevelopmentHost
                 }
                 continue;
             }
-            if (!tab.Closing && tab.View.DocumentTitle is { Length: > 0 } title)
+            if (!tab.Closing && tab.InternalPage is null && tab.View.DocumentTitle is { Length: > 0 } title)
                 tab.Header.Content = title;
         }
         retired.RemoveAll(id => CefNative.VeilCefClosed(id) != 0);
@@ -1328,7 +1453,7 @@ internal sealed class TabbedDevelopmentHost
             if (!windowClosed) window.Close();
             return;
         }
-        if (active is { Closing: false } current)
+        if (active is { Closing: false, InternalPage: null } current)
         {
             var source = current.View.Source;
             if (source != current.LastSource && !address.IsKeyboardFocusWithin)
@@ -1407,6 +1532,34 @@ internal sealed class TabbedDevelopmentHost
                 popupNotice.Visibility != Visibility.Collapsed ||
                 CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
             Log("Tab selection preserved both native identities and active address");
+            address.Text = "veil://settings";
+            NavigateAddress();
+            if (second.InternalPage != "veil://settings" || internalPanel.Visibility != Visibility.Visible ||
+                second.View.Element.Visibility != Visibility.Hidden || address.Text != "veil://settings" ||
+                reload.IsEnabled || back.IsEnabled || forward.IsEnabled || CanBookmark(second) ||
+                second.View.NativeHandle != secondId || second.View.Source != Url("/tabs-second"))
+            { Fail(); return; }
+            address.Text = "veil://settings?unexpected=1";
+            NavigateAddress();
+            if (second.InternalPage != "veil://settings" || InternalTitle("VEIL://settings") is not null ||
+                InternalTitle("veil://settings/") is not null || InternalTitle("veil://unknown") is not null)
+            { Fail(); return; }
+            address.Text = "https://example.invalid/";
+            NavigateAddress();
+            if (second.InternalPage != "veil://settings" || second.View.Source != Url("/tabs-second"))
+            { Fail(); return; }
+            Select(first);
+            if (internalPanel.Visibility != Visibility.Collapsed || address.Text != Url("/tabs-first") ||
+                first.View.Element.Visibility != Visibility.Visible) { Fail(); return; }
+            Select(second);
+            if (address.Text != "veil://settings" || !TryShowInternalPage(second, "veil://about") ||
+                address.Text != "veil://about") { Fail(); return; }
+            ReturnFromInternalPage(second);
+            if (second.InternalPage is not null || internalPanel.Visibility != Visibility.Collapsed ||
+                second.View.Element.Visibility != Visibility.Visible || address.Text != Url("/tabs-second") ||
+                first.View.NativeHandle != firstId || second.View.NativeHandle != secondId ||
+                CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
+            Log("Host internal pages isolated per tab and returned without replacing native view");
             if (stop.IsEnabled || StopActiveNavigation() ||
                 !HandleNavigationShortcut(Key.Tab, ModifierKeys.Control) || active != first ||
                 !HandleNavigationShortcut(Key.Tab, ModifierKeys.Control | ModifierKeys.Shift) || active != second ||
