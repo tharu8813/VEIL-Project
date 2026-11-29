@@ -1205,3 +1205,12 @@ test('CEF downloads page displays live denial callback counts without enabling t
     const downloads = cefTabbed.slice(cefTabbed.indexOf('private sealed record DownloadDenials'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
     assert.doesNotMatch(downloads, /File\.|Directory\.|\.Navigate\(|\.Source|DocumentTitle|VeilCef(?:Start|Cancel|Click|Write)|ShowInternalHtml/);
 });
+
+
+test('CEF tabbed host numeric WPF Thickness literals use supported constructor arity', () => {
+    const margins = [...cefTabbed.matchAll(/\bnew Thickness\(\s*([-\d.,\s]+)\)/g)];
+    assert.ok(margins.length > 0, 'expected numeric Thickness constructions');
+    for (const match of margins) {
+        assert.ok([1, 4].includes(match[1].split(',').length), 'invalid WPF Thickness constructor: ' + match[0]);
+    }
+});
