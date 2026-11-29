@@ -90,6 +90,17 @@ internal static class CefRecoveryMaintenanceTransport
         await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
     }
 
+    // Keep the server object connected while the client verifies the
+    // response's origin. A second message is discarded, never dispatched.
+    internal static async Task AwaitClientCloseAsync(NamedPipeServerStream pipe, CancellationToken stop)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        byte[] ignored = new byte[1];
+        try { _ = await pipe.ReadAsync(ignored.AsMemory(), timeout.Token).ConfigureAwait(false); }
+        catch (Exception error) when (error is IOException or OperationCanceledException) { }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct SecurityAttributes
     {
