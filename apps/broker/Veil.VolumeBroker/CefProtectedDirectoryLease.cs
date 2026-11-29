@@ -140,9 +140,13 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
                 ObjectName = unicodePointer,
                 Attributes = 0x1040 // OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE
             };
-            // READ_ATTRIBUTES | SYNCHRONIZE; FILE_CREATE, DIRECTORY_FILE,
-            // SYNCHRONOUS_IO_NONALERT, OPEN_REPARSE_POINT. No delete share.
-            int status = NtCreateLibraryDirectory(out child, 0x00100080, ref attributes,
+            // FILE_LIST_DIRECTORY | READ_ATTRIBUTES | SYNCHRONIZE.
+            // Metadata-only opens do not necessarily participate in Windows
+            // share-access accounting. Retain actual directory read access
+            // so omitting FILE_SHARE_DELETE protects the created name.
+            // FILE_CREATE, DIRECTORY_FILE, SYNCHRONOUS_IO_NONALERT,
+            // OPEN_REPARSE_POINT; no delete sharing.
+            int status = NtCreateLibraryDirectory(out child, 0x00100081, ref attributes,
                 out var io, IntPtr.Zero, 0x10, 3, 2, 0x00200021, IntPtr.Zero, 0);
             if (status != 0 || child is null || child.IsInvalid || io.Information.ToUInt64() != 2)
                 throw new UnauthorizedAccessException("Library generation directory was not newly created.");
