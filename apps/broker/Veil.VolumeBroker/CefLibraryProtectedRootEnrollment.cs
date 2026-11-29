@@ -15,6 +15,23 @@ internal sealed partial class CefLibraryProtectedRootLease
     private delegate bool EnrollRootAnchor(Guid store, ReadOnlySpan<byte> root, ReadOnlySpan<byte> digest, Func<bool> fresh);
     private delegate CefLibraryAnchorState ReadRootAnchor(Guid store, ReadOnlySpan<byte> root);
 
+    // Read-only refusal check before consuming approval or creating a
+    // generation directory. The enrollment transaction rechecks later.
+    internal static void RequireUnusedInstalledRoot(Guid store, Func<bool> fresh)
+    {
+        RequireServiceIdentity();
+        if (store == Guid.Empty || !fresh())
+            throw new UnauthorizedAccessException("Enrollment root authority unavailable.");
+        string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "VEIL", "library-roots", store.ToString("N"));
+        using var storage = new EnrollmentStorage(root, store, fresh, RequireServiceIdentity, null, true,
+            () => CefLibraryAnchorRegistryReader.EnrollmentAnchorExists(store),
+            (id, blob, digest, check) => throw new InvalidOperationException("Read-only preflight."),
+            CefLibraryAnchorRegistryReader.ReadStable);
+        if (!storage.Observe().Empty)
+            throw new UnauthorizedAccessException("Existing library root or anchor requires recovery.");
+    }
+
     internal static CefLibraryEnrollmentResult EnrollInstalled(Guid store, Func<bool> fresh)
     {
         RequireServiceIdentity();
