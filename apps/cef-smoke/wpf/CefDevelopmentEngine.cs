@@ -637,7 +637,8 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
             hwnd = 0;
             throw new InvalidOperationException("Cannot create the CEF browser.");
         }
-        if (CefNative.VeilCefSetBrowserShortcut(NativeHandle, hwnd, onBrowserShortcut) == 0)
+        if (BrowserShortcutRequested is not null &&
+            CefNative.VeilCefSetBrowserShortcut(NativeHandle, hwnd, onBrowserShortcut) == 0)
         {
             DestroyWindowCore(new HandleRef(this, hwnd));
             throw new InvalidOperationException("Cannot register CEF browser shortcuts.");
