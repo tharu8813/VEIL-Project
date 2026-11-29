@@ -147,3 +147,20 @@ test('VM-only publication retains old broker and writes instance binding only af
     assert.match(maintenance,/Assert-VeilNoRecoveryVmPublication[\s\S]*?if \(\$RecoverInterruptedUpdate\)/);
     assert.match(legacy,/Assert-VeilNoRecoveryVmPublication[\s\S]*?\$existing = Get-CimInstance/);
 });
+
+
+test('recovery VM build and signing are distinct and independently pinned', async () => {
+    const build = await readFile('tests/vm/build-cef-recovery-vm-candidate.ps1','utf8');
+    const sign = await readFile('tests/vm/guest-cef-recovery-vm-sign.ps1','utf8');
+    const helper = await readFile('tests/vm/cef-recovery-vm-packaging.ps1','utf8');
+    assert.match(build,/git -C \$repo rev-parse HEAD[\s\S]*?git -C \$repo status --porcelain[\s\S]*?dotnet restore \$project --locked-mode[\s\S]*?dotnet publish \$project -c CefRecoveryVm --no-restore --self-contained false/);
+    assert.match(build,/Assert-Source[\s\S]*?VEIL CEF Recovery VM Validation Only[\s\S]*?Get-VeilRecoveryVmManifestBytes \$payload \$Commit -Unsigned[\s\S]*?FileMode\]::CreateNew[\s\S]*?Flush\(\$true\)/);
+    assert.doesNotMatch(build,/Set-AuthenticodeSignature|New-SelfSignedCertificate|Start-Service|RunAsAdministrator/);
+    assert.match(sign,/ConfirmDisposableOfflineVm[\s\S]*?guest\.uuid -ne \$ExpectedGuest -or \$machine -ne \$ExpectedMachine[\s\S]*?OperationalStatus -notin @\('Down','NotPresent'\)/);
+    assert.match(sign,/CN=VEIL VM disposable test signing[\s\S]*?TotalDays -gt 4[\s\S]*?1\.3\.6\.1\.5\.5\.7\.3\.3[\s\S]*?@\('Root','TrustedPublisher'\)/);
+    assert.match(sign,/Get-VeilRecoveryVmUnsigned \$source \$Commit \$IndependentlyVerifiedUnsignedSha256[\s\S]*?ShouldProcess[\s\S]*?New-VeilRecoveryVmSignedCandidate[\s\S]*?Set-AuthenticodeSignature[\s\S]*?New-VeilRecoveryVmCms[\s\S]*?Get-VeilRecoveryVmCandidate/);
+    assert.doesNotMatch(sign+helper,/Import-Certificate|New-SelfSignedCertificate|Export-PfxCertificate|Start-Service|Set-Service|Mount-DiskImage|Remove-Item/);
+    assert.match(helper,/ComputeHash\(\$actual\)[\s\S]*?Unsigned manifest digest mismatch[\s\S]*?Get-VeilRecoveryVmManifestBytes \$Root \$Commit -Unsigned -Restricted/);
+    assert.match(helper,/Get-VeilRecoveryVmUnsigned \$Destination[\s\S]*?File\]::Move[\s\S]*?SignImage[\s\S]*?Non-image candidate file changed during signing[\s\S]*?WriteRecord \(Join-Path \$Destination 'candidate.json'\)[\s\S]*?VerifyCandidate/);
+    assert.match(helper,/SignedCms\]::new\([\s\S]*?\$true\)[\s\S]*?ComputeSignature/);
+});
