@@ -215,7 +215,7 @@ internal sealed class CefLibraryKeyLease : IDisposable
                 // Pending files may be partial; do not read or interpret them.
                 anchor.RequireRoot(storeId, protectedRoot);
                 RequireCurrent();
-                return new(catalog.Committed, trusted.Generation, catalog.Pending);
+                return new(catalog.Committed, trusted.Generation, catalog.Pending, total);
             }
             finally { busy = false; }
         }
@@ -238,7 +238,7 @@ internal delegate byte[]? CefLibraryOwnedEnvelopeReader(int generation);
 
 // Counts only; a consistent observation is not durability or launch proof.
 internal sealed record CefLibraryRecoveryObservation(int AuthenticatedThrough, int AnchoredThrough,
-    int? PendingGeneration)
+    int? PendingGeneration, long AuthenticatedBytes)
 {
     internal bool RecoveryRequired => PendingGeneration is not null || AuthenticatedThrough != AnchoredThrough;
 }
