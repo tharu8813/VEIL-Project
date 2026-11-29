@@ -18,6 +18,10 @@
     <DefineConstants>$(DefineConstants);VEIL_CEF_PREFLIGHT_ONLY</DefineConstants>
     <Product>VEIL CEF Preflight Validation Only</Product>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'CefRecoveryOwnerVm'">
+    <DefineConstants>$(DefineConstants);VEIL_CEF_RECOVERY_OWNER_VM</DefineConstants>
+    <Product>VEIL CEF Recovery Owner VM Only</Product>
+  </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets/veil.ico" />
     <Compile Include="../shared/AdminOnlyFile.cs" Link="Shared/AdminOnlyFile.cs" />
