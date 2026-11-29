@@ -96,6 +96,41 @@ jobs:
             Assert-VeilNotRecoveryVmBroker $lab
           } finally { Remove-Item -LiteralPath $lab -Recurse -Force }
 
+      - name: Compile isolated recovery owner desktop and verify refusal outside install
+        shell: pwsh
+        run: |
+          dotnet build apps/desktop/Veil.Desktop.csproj -c CefRecoveryOwnerVm --no-restore --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root = 'apps/desktop/bin'
+          $candidate = Resolve-Path "$root/CefRecoveryOwnerVm/net10.0-windows/Veil.Desktop.dll"
+          $release = Resolve-Path "$root/Release/net10.0-windows/Veil.Desktop.dll"
+          $marker = 'VEIL CEF Recovery Owner VM Only'
+          if ([Diagnostics.FileVersionInfo]::GetVersionInfo($candidate.Path).ProductName -cne $marker -or
+              [Diagnostics.FileVersionInfo]::GetVersionInfo($release.Path).ProductName -ceq $marker) {
+            throw 'Recovery owner build marker mismatch.'
+          }
+          $exe = Join-Path (Split-Path $candidate.Path) 'Veil.Desktop.exe'
+          foreach ($argsText in @('--unknown','--cef-recovery-hold-owner --confirm-disposable-vm')) {
+            $child = Start-Process -FilePath $exe -ArgumentList $argsText -PassThru
+            try {
+              if (-not $child.WaitForExit(10000)) { $child.Kill(); throw 'VM owner refusal timed out.' }
+              if ($child.ExitCode -ne 2) { throw "Expected VM owner refusal exit 2, got $($child.ExitCode)." }
+            } finally { $child.Dispose() }
+          }
+          . ./scripts/package-common.ps1
+          $lab = Join-Path $env:RUNNER_TEMP ('veil-owner-marker-' + [guid]::NewGuid().ToString('N'))
+          try {
+            [void][IO.Directory]::CreateDirectory((Join-Path $lab 'Desktop'))
+            [void][IO.Directory]::CreateDirectory((Join-Path $lab 'Broker'))
+            Copy-Item -LiteralPath $candidate.Path -Destination (Join-Path $lab 'Desktop/Veil.Desktop.dll')
+            Copy-Item -LiteralPath 'apps/broker/Veil.VolumeBroker/bin/Release/net10.0-windows/Veil.VolumeBroker.dll' -Destination (Join-Path $lab 'Broker/Veil.VolumeBroker.dll')
+            $refused = $false
+            try { Assert-VeilNotRecoveryVmBroker $lab } catch { $refused = $true }
+            if (-not $refused) { throw 'Ordinary package accepted VM owner.' }
+            Copy-Item -LiteralPath $release.Path -Destination (Join-Path $lab 'Desktop/Veil.Desktop.dll') -Force
+            Assert-VeilNotRecoveryVmBroker $lab
+          } finally { Remove-Item -LiteralPath $lab -Recurse -Force }
+
       - name: Compile isolated CEF preflight entry and verify refusal outside install
         shell: pwsh
         run: |
