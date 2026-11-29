@@ -1195,6 +1195,28 @@ try
             Reject(() => missing.InspectLibraryRecovery(recoveryGenesis));
         Check(!Directory.Exists(recoveryRoot), "Missing recovery namespace was created.");
         Directory.CreateDirectory(recoveryRoot);
+        using (var emptyProfile = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+            fixtureWindows, () => fixtureStatus, () => authority))
+            emptyProfile.RequireEmptyLibraryForEnrollment();
+        using (var unownedEmpty = CefProtectedProfileLease.Open(profileFixture, fixtureVolume,
+            fixtureWindows, () => fixtureStatus, () => authority))
+            Reject(() => unownedEmpty.RequireEmptyLibraryForEnrollment());
+        foreach (string evidence in new[] { profileLayout.LibraryFile, profileLayout.LibraryStageFile,
+            Path.Combine(recoveryRoot, CefLibraryGenerationCatalog.Name(1, true)),
+            Path.Combine(recoveryRoot, CefLibraryGenerationCatalog.Name(1)) })
+        {
+            File.WriteAllText(evidence, "existing evidence");
+            try
+            {
+                using var occupied = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+                    fixtureWindows, () => fixtureStatus, () => authority);
+                Reject(() => occupied.RequireEmptyLibraryForEnrollment());
+                Check(File.ReadAllText(evidence) == "existing evidence", "Enrollment preflight changed existing evidence.");
+                File.Delete(evidence);
+                Reject(() => occupied.RequireEmptyLibraryForEnrollment());
+            }
+            finally { File.Delete(evidence); }
+        }
         string recoveryFile = Path.Combine(recoveryRoot, CefLibraryGenerationCatalog.Name(1));
         try
         {
@@ -1356,6 +1378,50 @@ RejectRegistration(JsonSerializer.SerializeToUtf8Bytes(missingRegistration));
 string duplicateRegistration = System.Text.Encoding.UTF8.GetString(validRegistration);
 RejectRegistration(System.Text.Encoding.UTF8.GetBytes(duplicateRegistration[..^1] + ",\"volumeId\":\"synthetic\"}"));
 Console.WriteLine("PASS: installed client registration schema and independent broker binding (pure parser)");
+
+// Independent store identity must match the already retained client and
+// volume registration. No actual installed registration file is written.
+{
+    var libraryStore = Guid.NewGuid();
+    var fields = new Dictionary<string, object>
+    {
+        ["version"] = 1,
+        ["storeId"] = libraryStore.ToString("N"),
+        ["volumeId"] = "synthetic",
+        ["volumeGuid"] = fixtureVolume,
+        ["profilePath"] = profileFixture
+    };
+    Guid ParseLibrary(byte[] bytes) => CefLibraryRegistrationLease.Parse(bytes, "synthetic", fixtureVolume, profileFixture);
+    void RejectLibrary(byte[] bytes)
+    {
+        bool rejected = false;
+        try { _ = ParseLibrary(bytes); }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException or JsonException)
+        { rejected = true; }
+        Check(rejected, "Invalid independent library registration accepted.");
+    }
+    byte[] valid = JsonSerializer.SerializeToUtf8Bytes(fields);
+    Check(ParseLibrary(valid) == libraryStore, "Valid independent library registration refused.");
+    foreach (var change in new (string Key, object Value)[] {
+        ("version", 2), ("version", "1"), ("storeId", Guid.Empty.ToString("N")),
+        ("storeId", libraryStore.ToString("D")), ("storeId", libraryStore.ToString("N").ToUpperInvariant()),
+        ("volumeId", "different"), ("volumeGuid", @"\\?\Volume{00000000-0000-0000-0000-000000000000}\"),
+        ("profilePath", profileFixture + "other"), ("rootPath", "untrusted"), ("fresh", true) })
+    {
+        // Random GUID can theoretically contain only numeric digits.
+        if (change.Key == "storeId" && Equals(change.Value, fields["storeId"])) continue;
+        RejectLibrary(JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object>(fields) { [change.Key] = change.Value }));
+    }
+    var missing = new Dictionary<string, object>(fields);
+    missing.Remove("storeId");
+    RejectLibrary(JsonSerializer.SerializeToUtf8Bytes(missing));
+    string duplicate = System.Text.Encoding.UTF8.GetString(valid);
+    RejectLibrary(System.Text.Encoding.UTF8.GetBytes(duplicate[..^1] + ",\"version\":1}"));
+    RejectLibrary(new byte[16385]);
+    Reject(() => CefLibraryRegistrationLease.OpenInstalled("synthetic", fixtureVolume, profileFixture, () => true));
+    Console.WriteLine("PASS: independent store registration binding and non-installed refusal");
+}
+
 
 // Exercise the actual production parser with no broker or volume access.
 using (var parsed = Protocol.Parse("""{"command":"CheckCefChild","volumeId":"synthetic","childHandle":"123"}"""u8))
