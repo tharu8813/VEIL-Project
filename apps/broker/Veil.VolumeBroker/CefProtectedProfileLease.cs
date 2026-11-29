@@ -146,7 +146,7 @@ internal sealed class CefProtectedProfileLease : IDisposable
     // Bounded snapshot of the existing CEF subtree, not continuous
     // filesystem monitoring. Keep the current ancestor chain open during
     // traversal; never follow an unverified directory or skip hidden files.
-    private void InspectExistingTree()
+    private void InspectExistingTree(bool appendOwnsGenerations = false)
     {
         int visited = 0;
         var options = new EnumerationOptions
@@ -172,7 +172,12 @@ internal sealed class CefProtectedProfileLease : IDisposable
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new UnauthorizedAccessException("CEF subtree contains redirected entry.");
                 if ((attributes & FileAttributes.Directory) != 0)
-                    Inspect(entry, depth + 1);
+                {
+                    // Only the exact generation namespace is independently
+                    // inspected by the retained append snapshot and stage.
+                    if (!appendOwnsGenerations || !string.Equals(entry, layout.LibraryGenerationRoot, StringComparison.Ordinal))
+                        Inspect(entry, depth + 1);
+                }
                 else
                 {
                     using var file = CefProtectedDirectoryLease.OpenRegularFile(entry, volume, readStatus);
@@ -591,6 +596,14 @@ internal sealed class CefProtectedProfileLease : IDisposable
             foreach (var directory in owner.directories) directory.RequireCurrent(owner.readStatus);
             owner.profileLock.RequireCurrent(owner.readStatus);
             owner.RequireLog();
+            if (Directory.EnumerateFileSystemEntries(owner.layout.EngineRoot).Any(path =>
+                string.Equals(path, owner.layout.LibraryFile, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(path, owner.layout.LibraryStageFile, StringComparison.OrdinalIgnoreCase)))
+                throw new UnauthorizedAccessException("Legacy evidence appeared during append.");
+            owner.InspectExistingTree(appendOwnsGenerations: true);
+            owner.RequireLog();
+            owner.profileLock.RequireCurrent(owner.readStatus);
+            RequireAuthority(owner.volume, owner.readStatus, owner.authorityCurrent);
         }
 
         internal bool RequireCurrent()
