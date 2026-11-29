@@ -446,6 +446,24 @@ internal sealed class CefProtectedProfileLease : IDisposable
         }
     }
 
+    // Separate evidence lifetime: pin even a partial pending stage. No
+    // append or repair permission is conveyed by this read-only inspection.
+    internal LibraryRecoveryInspection InspectLibraryRecoveryEvidence(CefLibraryAnchorState anchor)
+    {
+        RequireCurrent();
+        if (profileLock is null) throw new UnauthorizedAccessException("Exclusive profile required.");
+        CefProtectedDirectoryLease.LibraryRecoverySnapshot? snapshot = null;
+        try
+        {
+            snapshot = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(
+                layout.LibraryGenerationRoot, volume, readStatus, authorityCurrent, anchor, retainPending: true);
+            var inspection = new LibraryRecoveryInspection(this, snapshot, anchor);
+            inspection.RequireCurrent();
+            return inspection;
+        }
+        catch { retired = true; snapshot?.Dispose(); throw; }
+    }
+
     internal sealed class LibraryRecoveryInspection : IDisposable
     {
         private readonly CefProtectedProfileLease owner;
@@ -516,6 +534,38 @@ internal sealed class CefProtectedProfileLease : IDisposable
                 key.Revoke();
                 throw;
             }
+        }
+
+        internal CefLibraryRecoveryEvidence? InspectEvidence(CefLibraryKeyLease key, Guid store,
+            ReadOnlySpan<byte> protectedRoot, Func<CefLibraryAnchorState> readAnchor,
+            Func<byte[]?> readJournal, Func<bool> current)
+        {
+            try
+            {
+                RequireCurrent();
+                if (!accessVerified) throw new UnauthorizedAccessException("Recovery evidence user access not verified.");
+                accessVerified = false;
+                var result = CefLibraryRecoveryInspector.Inspect(key, store, protectedRoot,
+                    new EvidenceStorage(snapshot, readAnchor, readJournal), () =>
+                    {
+                        if (!current()) return false;
+                        RequireCurrent();
+                        return current();
+                    });
+                if (result is null) owner.retired = true;
+                else RequireCurrent();
+                return result;
+            }
+            catch { accessVerified = false; owner.retired = true; key.Revoke(); throw; }
+        }
+
+        private sealed class EvidenceStorage(CefProtectedDirectoryLease.LibraryRecoverySnapshot snapshot,
+            Func<CefLibraryAnchorState> readAnchor, Func<byte[]?> readJournal) : ICefLibraryRecoveryEvidenceStorage
+        {
+            public CefLibraryAnchorState ReadAnchor() => readAnchor();
+            public byte[]? ReadJournal() => readJournal();
+            public IEnumerable<string> ReadNames() => snapshot.ReadEvidenceNames();
+            public byte[]? ReadOwnedEntry(string name) => snapshot.ReadEvidenceEntry(name);
         }
 
         public void Dispose()
