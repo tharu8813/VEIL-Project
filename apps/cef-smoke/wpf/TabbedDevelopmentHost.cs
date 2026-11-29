@@ -137,9 +137,10 @@ internal sealed class TabbedDevelopmentHost
     [
         "veil://settings", "veil://settings/security", "veil://settings/network",
         "veil://settings/search", "veil://settings/site-data", "veil://bookmarks", "veil://history",
-        "veil://settings/permissions", "veil://about"
+        "veil://downloads", "veil://settings/permissions", "veil://about"
     ];
     private readonly Button settingsOpen = new() { Content = "Settings", ToolTip = "veil://settings" };
+    private readonly Button downloadsOpen = new() { Content = "Downloads", ToolTip = "veil://downloads" };
     // Development fixture metadata only. Never write to a product profile,
     // plaintext file, or a CEF bookmark database.
     private sealed record FixtureBookmark(string Title, string Url)
@@ -293,6 +294,12 @@ internal sealed class TabbedDevelopmentHost
         window.Content = layout;
         DockPanel.SetDock(settingsOpen, Dock.Right);
         toolbar.Children.Insert(0, settingsOpen);
+        DockPanel.SetDock(downloadsOpen, Dock.Right);
+        toolbar.Children.Insert(0, downloadsOpen);
+        downloadsOpen.Click += (_, _) =>
+        {
+            if (active is { } tab) TryShowInternalPage(tab, "veil://downloads");
+        };
         settingsOpen.Click += (_, _) =>
         {
             if (active is { } tab) TryShowInternalPage(tab, "veil://settings");
@@ -1295,6 +1302,7 @@ internal sealed class TabbedDevelopmentHost
         "veil://settings/site-data" => "Cookies and site data",
         "veil://bookmarks" => "Bookmarks",
         "veil://history" => "History",
+        "veil://downloads" => "Downloads",
         "veil://settings/permissions" => "Site permissions",
         "veil://about" => "About VEIL",
         _ => null
@@ -1521,6 +1529,55 @@ internal sealed class TabbedDevelopmentHost
         }
     }
 
+    // Read denial callbacks, not unique downloads. Do not retain request
+    // URL, file name, payload, destination, or retry token.
+    private sealed record DownloadDenials(int TabNumber, bool Selected, uint Total, uint Blob);
+
+    private DownloadDenials[] ReadDownloadDenials()
+    {
+        if (shuttingDown || windowClosed || !engine.IsReady) return [];
+        var rows = new List<DownloadDenials>();
+        for (int i = 0; i < tabs.Count; i++)
+        {
+            var tab = tabs[i];
+            if (!AcceptTabEvent(tab)) continue;
+            ulong id = tab.View.NativeHandle;
+            if (id == 0 || CefNative.VeilCefClosed(id) != 0) continue;
+            uint total = CefNative.VeilCefDownloadsBlocked(id);
+            uint blob = CefNative.VeilCefBlobDownloadsBlocked(id);
+            rows.Add(new DownloadDenials(i + 1, ReferenceEquals(active, tab), total, blob));
+        }
+        return rows.ToArray();
+    }
+
+    private void RenderDownloadDenials(StackPanel details, Tab tab, object epoch)
+    {
+        var snapshot = ReadDownloadDenials();
+        details.Children.Add(new TextBlock
+        {
+            Text = "Blocked callback counts (Blob is included in total). Multiple callbacks may refer to one request. Closed tabs are excluded on refresh.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 12)
+        });
+        if (snapshot.Length == 0)
+            details.Children.Add(new TextBlock { Text = "No live tab counters available." });
+        foreach (var row in snapshot)
+        {
+            details.Children.Add(new TextBlock
+            {
+                Tag = row, Text = $"Tab {row.TabNumber}{(row.Selected ? " (current)" : "")}: {row.Total} blocked callbacks; {row.Blob} Blob callbacks",
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 8)
+            });
+        }
+        var refresh = new Button { Content = "Refresh counts", Tag = "refresh-download-counts",
+            HorizontalAlignment = HorizontalAlignment.Left };
+        refresh.Click += (_, _) =>
+        {
+            if (IsCurrentInternalRender(tab, "veil://downloads", epoch) && CanShowInternalPage(tab))
+                RenderInternalPage(tab);
+        };
+        details.Children.Add(refresh);
+    }
+
     // Static descriptions of implemented development boundaries, not
     // live product policy readback or editable protected settings.
     private static (string Label, string Value)[] InternalRows(string url) => url switch
@@ -1558,6 +1615,12 @@ internal sealed class TabbedDevelopmentHost
         ],
         "veil://bookmarks" => [("Storage", "Synthetic fixture bookmarks; memory only")],
         "veil://history" => [("Storage", "Synthetic fixture visits; memory only")],
+        "veil://downloads" =>
+        [
+            ("Download policy", "Browser downloads denied in the development host"),
+            ("Scope", "Live tabs in this window only; counts are not a file history"),
+            ("Download vault", "Protected product vault is not connected")
+        ],
         "veil://settings/permissions" =>
         [
             ("Site permission prompts", "Denied by development policy"),
@@ -1590,7 +1653,8 @@ internal sealed class TabbedDevelopmentHost
         internalBody.Children.Add(heading);
         internalBody.Children.Add(new TextBlock
         {
-            Text = url == "veil://settings" ? "Development preview • session appearance and policy descriptions" :
+            Text = url == "veil://downloads" ? "Development preview • download denial diagnostics" :
+                url == "veil://settings" ? "Development preview • session appearance and policy descriptions" :
                 IsLibraryRoute(url) ? "Development preview • fixture data only" :
                 "Development preview • read-only policy descriptions",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 16)
@@ -1623,6 +1687,7 @@ internal sealed class TabbedDevelopmentHost
         }
         if (url == "veil://settings") RenderChromePreferences(details, tab, epoch);
         if (IsLibraryRoute(url)) RenderFixtureLibrary(details, tab, url, epoch);
+        if (url == "veil://downloads") RenderDownloadDenials(details, tab, epoch);
         Grid.SetColumn(details, 1);
         columns.Children.Add(navigation);
         columns.Children.Add(details);
@@ -1720,7 +1785,7 @@ internal sealed class TabbedDevelopmentHost
         go.IsEnabled = address.IsEnabled = live && !shuttingDown;
         reload.IsEnabled = !shuttingDown && (nativeLive ||
             (active is { InternalPage: not null } local && CanShowInternalPage(local)));
-        settingsOpen.IsEnabled = active is { } settingsTab && CanShowInternalPage(settingsTab);
+        settingsOpen.IsEnabled = downloadsOpen.IsEnabled = active is { } settingsTab && CanShowInternalPage(settingsTab);
         stop.IsEnabled = active is { } selected && CanStopNavigation(selected);
         findOpen.IsEnabled = fixture is not null && nativeLive && !shuttingDown;
         findSearch.IsEnabled = findOpen.IsEnabled && !findInFlight && active!.PendingNavigationId == 0;
@@ -1886,7 +1951,7 @@ internal sealed class TabbedDevelopmentHost
             if (internalPanel.Visibility != Visibility.Collapsed || address.Text != Url("/tabs-first") ||
                 first.View.Element.Visibility != Visibility.Visible) { Fail(); return; }
             Select(second);
-            if (address.Text != "veil://settings" || InternalRoutes.Distinct().Count() != 9 ||
+            if (address.Text != "veil://settings" || InternalRoutes.Distinct().Count() != 10 ||
                 InternalRoutes.Any(route => InternalTitle(route) is null || InternalRows(route).Length == 0))
             { Fail(); return; }
             Button? CategoryButton(string route) =>
@@ -1915,6 +1980,32 @@ internal sealed class TabbedDevelopmentHost
                 InternalRows("veil://settings/unknown").Length != 0)
             { Fail(); return; }
             Log("Settings categories used exact read-only routes and refused stale controls");
+            StepActiveHistory(-1);
+            StepActiveHistory(-1);
+            if (second.InternalPage != "veil://downloads") { Fail(); return; }
+            StackPanel? DownloadDetails() => internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                .OfType<StackPanel>().LastOrDefault();
+            DownloadDenials[] DisplayedDenials() => DownloadDetails()?.Children.OfType<TextBlock>()
+                .Select(block => block.Tag).OfType<DownloadDenials>().ToArray() ?? [];
+            var rows = DisplayedDenials();
+            if (rows.Length != 2 || rows[0] != new DownloadDenials(1, false,
+                    CefNative.VeilCefDownloadsBlocked(firstId), CefNative.VeilCefBlobDownloadsBlocked(firstId)) ||
+                rows[1] != new DownloadDenials(2, true,
+                    CefNative.VeilCefDownloadsBlocked(secondId), CefNative.VeilCefBlobDownloadsBlocked(secondId)))
+            { Fail(); return; }
+            var refreshDownloads = DownloadDetails()?.Children.OfType<Button>()
+                .SingleOrDefault(button => Equals(button.Tag, "refresh-download-counts"));
+            if (refreshDownloads is null) { Fail(); return; }
+            refreshDownloads.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var refreshedEpoch = internalRenderEpoch;
+            refreshDownloads.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!ReferenceEquals(refreshedEpoch, internalRenderEpoch) || !DisplayedDenials().SequenceEqual(rows) ||
+                second.View.NativeHandle != secondId || second.View.Source != Url("/tabs-second"))
+            { Fail(); return; }
+            StepActiveHistory(1);
+            StepActiveHistory(1);
+            if (second.InternalPage != "veil://about") { Fail(); return; }
+            Log("Download diagnostics read current-window denial counters and refused stale refresh");
             ulong historyNavigation = second.LastNavigationId;
             int historyCount = second.InternalTrail.Count;
             if (historyCount != InternalRoutes.Length || !back.IsEnabled || forward.IsEnabled ||
