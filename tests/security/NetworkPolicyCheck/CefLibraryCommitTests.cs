@@ -269,8 +269,105 @@ internal static class CefLibraryCommitTests
             finally { CryptographicOperations.ZeroMemory(root); }
         }
         Console.WriteLine("PASS: one-shot library commit order, exact readback and interruption evidence");
+        RunJournal();
     }
 
+
+
+    private sealed class Journal(byte[]? initial) : ICefLibraryRecoveryJournalStorage
+    {
+        internal byte[]? Bytes = initial?.ToArray();
+        internal string Fault = "";
+        internal int Writes;
+        public byte[]? ReadRecord() => Bytes?.ToArray();
+        public bool ReplaceFlushed(ReadOnlySpan<byte> expected, ReadOnlySpan<byte> replacement)
+        {
+            Writes++;
+            if (Bytes is null || !expected.SequenceEqual(Bytes)) return false;
+            if (Fault == "arm-before" && Writes == 1 || Fault == "clean-before" && Writes == 2)
+                throw new IOException("interruption before journal write");
+            if (Fault == "false-arm" && Writes == 1) return true;
+            Bytes = replacement.ToArray();
+            if (Fault == "arm-after" && Writes == 1 || Fault == "clean-after" && Writes == 2)
+                throw new IOException("interruption after journal write");
+            return true;
+        }
+    }
+
+    private static void RunJournal()
+    {
+        foreach (string fault in new[] { "", "denied", "missing", "malformed", "foreign", "armed",
+            "stale", "arm-before", "false-arm", "arm-after", "stage", "publish", "anchor-interrupt",
+            "revoke-committed", "clean-before", "clean-after" })
+        {
+            var store = Guid.NewGuid();
+            byte[] secret = RandomNumberGenerator.GetBytes(32);
+            byte[] blob = "synthetic-journal-root"u8.ToArray();
+            try
+            {
+                var genesis = CefLibraryAnchorState.CreateGenesis(store, blob);
+                using var key = CefLibraryKeyLease.Open(store, secret, () => true);
+                var initial = CefLibraryRecoveryJournalRecord.CleanGenesis(genesis);
+                Check(initial.Matches(CefLibraryRecoveryJournalRecord.Parse(initial.CopyRecord())), "Journal roundtrip");
+                var storage = new Storage(genesis, key) { Current = fault != "denied", Fault = fault };
+                if (fault == "stale")
+                    storage.Anchor = key.ProposeAnchor(genesis, key.Encode(1, genesis.CopyAnchor().Tag, "prior"u8));
+                byte[]? bytes = fault switch
+                {
+                    "missing" => null,
+                    "malformed" => new byte[] { 1 },
+                    "foreign" => CefLibraryRecoveryJournalRecord.CleanGenesis(
+                        CefLibraryAnchorState.CreateGenesis(Guid.NewGuid(), blob)).CopyRecord(),
+                    "armed" => initial.Arm().CopyRecord(),
+                    _ => initial.CopyRecord()
+                };
+                var journal = new Journal(bytes) { Fault = fault };
+                storage.OnStage = () =>
+                {
+                    Check(journal.Bytes is not null &&
+                        initial.Arm().Matches(CefLibraryRecoveryJournalRecord.Parse(journal.Bytes)),
+                        "Stage preceded exact journal arm");
+                };
+                var result = new CefLibraryJournalCommit().Run(key, storage.Anchor, blob, "new"u8,
+                    storage, journal, () => storage.Current);
+                var expected = fault == "" ? CefLibraryJournalCommitResult.Committed :
+                    fault == "denied" ? CefLibraryJournalCommitResult.Refused :
+                    fault is "revoke-committed" or "clean-before" or "clean-after" ?
+                        CefLibraryJournalCommitResult.CommittedRecoveryRequired :
+                        CefLibraryJournalCommitResult.RecoveryRequired;
+                Check(result == expected, "Journal outcome: " + fault);
+                Check(key.IsRevoked == (expected is CefLibraryJournalCommitResult.RecoveryRequired or
+                    CefLibraryJournalCommitResult.CommittedRecoveryRequired), "Journal key custody: " + fault);
+                bool staged = fault is "" or "stage" or "publish" or "anchor-interrupt" or
+                    "revoke-committed" or "clean-before" or "clean-after";
+                Check(storage.StageCalls == (staged ? 1 : 0), "Journal stage count: " + fault);
+                bool uncertain = fault is "arm-after" or "stage" or "publish" or "anchor-interrupt" or
+                    "revoke-committed" or "clean-before";
+                if (uncertain)
+                    Check(initial.Arm().Matches(CefLibraryRecoveryJournalRecord.Parse(journal.Bytes!)),
+                        "Interrupted journal lost armed evidence: " + fault);
+                // New key, adapter and coordinator simulate a fresh lifetime.
+                // Only the stored bytes and observed anchor/generation evidence survive.
+                using var fresh = CefLibraryKeyLease.Open(store, secret, () => true);
+                var reopened = new Journal(journal.Bytes);
+                var resumed = new Storage(storage.Anchor, fresh)
+                {
+                    Stage = storage.Stage?.ToArray(), StageGeneration = storage.StageGeneration
+                };
+                foreach (var file in storage.Files) resumed.Files.Add(file.Key, file.Value.ToArray());
+                var next = new CefLibraryJournalCommit().Run(fresh, resumed.Anchor, blob, "next"u8,
+                    resumed, reopened, () => true);
+                bool allows = fault is "" or "denied" or "arm-before" or "false-arm" or "clean-after";
+                Check(next == (allows ? CefLibraryJournalCommitResult.Committed :
+                    CefLibraryJournalCommitResult.RecoveryRequired), "Fresh journal admission: " + fault);
+                Check(resumed.StageCalls == (allows ? 1 : 0), "Fresh journal stage count: " + fault);
+                if (!allows)
+                    Check(reopened.Writes == 0, "Fresh quarantine attempted repair: " + fault);
+            }
+            finally { CryptographicOperations.ZeroMemory(secret); }
+        }
+        Console.WriteLine("PASS: durable journal contract, arm-before-stage and fresh-lifetime refusal");
+    }
 
     private static async Task RunOwnedGateAsync()
     {
