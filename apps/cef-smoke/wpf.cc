@@ -4,6 +4,7 @@
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
 #include "include/cef_find_handler.h"
+#include "include/cef_keyboard_handler.h"
 #include "include/cef_cookie.h"
 #include "include/cef_devtools_message_observer.h"
 #include "include/cef_values.h"
@@ -37,6 +38,40 @@ using PageStateChanged = void (*)(int);
 using RenderProcessFailed = void (*)(int);
 using BeforeBrowse = int (*)(const wchar_t*, uint64_t, int);
 using NavigationComplete = void (*)(uint64_t, int, int, int);
+using BrowserShortcut = int (*)(uint64_t, int);
+
+// Only explicit browser commands cross into managed code, never typed text.
+// IDs are shared with CefDevelopmentShortcut in the managed host.
+constexpr int ShortcutCommand(int key, unsigned modifiers) {
+  const auto mask = EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN | EVENTFLAG_ALT_DOWN |
+      EVENTFLAG_COMMAND_DOWN | EVENTFLAG_ALTGR_DOWN;
+  const auto flags = modifiers & mask;
+  if (flags == EVENTFLAG_CONTROL_DOWN) {
+    switch (key) {
+      case 'L': return 1;
+      case 'T': return 2;
+      case 'W': return 3;
+      case VK_TAB: return 4;
+      case 'R': return 6;
+      case 'F': return 10;
+    }
+  }
+  if (flags == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) && key == VK_TAB) return 5;
+  if (flags == EVENTFLAG_ALT_DOWN && key == VK_LEFT) return 7;
+  if (flags == EVENTFLAG_ALT_DOWN && key == VK_RIGHT) return 8;
+  if (flags == 0 && key == VK_F5) return 6;
+  if (flags == 0 && key == VK_ESCAPE) return 9;
+  if (flags == 0 && key == VK_F11) return 11;
+  return 0;
+}
+static_assert(ShortcutCommand('L', EVENTFLAG_CONTROL_DOWN) == 1);
+static_assert(ShortcutCommand(VK_TAB, EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) == 5);
+static_assert(ShortcutCommand('L', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN) == 0);
+static_assert(ShortcutCommand('L', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALTGR_DOWN) == 0);
+static_assert(ShortcutCommand('L', 0) == 0);
+static_assert(ShortcutCommand(VK_F5, EVENTFLAG_SHIFT_DOWN) == 0);
+static_assert(ShortcutCommand(VK_LEFT, EVENTFLAG_ALT_DOWN) == 7);
+static_assert(ShortcutCommand(VK_ESCAPE, 0) == 9);
 using OwnedChunk = int (*)(const void*, int);
 using CookieDeleteAuthorization = int (*)(uint64_t);
 
@@ -205,6 +240,7 @@ struct ViewState {
     navigation_complete = nullptr;
     page_state_changed = nullptr;
     render_process_failed = nullptr;
+    browser_shortcut = nullptr;
     cookie_delete.reset();
     storage_usage_registration = nullptr;
     storage_usage.reset();
@@ -245,6 +281,7 @@ struct ViewState {
   NavigationComplete navigation_complete;
   PageStateChanged page_state_changed;
   RenderProcessFailed render_process_failed;
+  BrowserShortcut browser_shortcut = nullptr;
 
   // UI-thread-only counters and attachment handoff. IO-thread probes retain
   // this state by shared ownership and publish only atomic observations.
@@ -474,12 +511,24 @@ class Client final : public CefClient,
                      public CefRequestHandler,
                      public CefLoadHandler,
                      public CefFindHandler,
+                     public CefKeyboardHandler,
                      public CefDownloadHandler,
                      public CefPermissionHandler {
  public:
   explicit Client(std::shared_ptr<ViewState> state) : state_(std::move(state)) {}
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
   CefRefPtr<CefFindHandler> GetFindHandler() override { return this; }
+  CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
+  bool OnPreKeyEvent(CefRefPtr<CefBrowser>, const CefKeyEvent& event,
+                     CefEventHandle, bool*) override {
+    if (state_->closing || !state_->browser_shortcut ||
+        event.type != KEYEVENT_RAWKEYDOWN) return false;
+    const int command = ShortcutCommand(event.windows_key_code, event.modifiers);
+    if (!command) return false;
+    // Repeated keydown must not create/close many tabs. Do not log keys.
+    if ((static_cast<unsigned>(event.native_key_code) & (1u << 30)) != 0) return true;
+    return state_->browser_shortcut(state_->id, command) != 0;
+  }
   void OnFindResult(CefRefPtr<CefBrowser>, int identifier, int count,
                     const CefRect&, int, bool final_update) override {
     if (state_->closing || !state_->find_active || state_->find_status != 0 ||
@@ -850,6 +899,13 @@ extern "C" __declspec(dllexport) uint64_t VeilCefOpen(
   }
   entry->second.browser = created;
   return state->id;
+}
+
+extern "C" __declspec(dllexport) int VeilCefSetBrowserShortcut(uint64_t id, HWND parent, BrowserShortcut callback) {
+  const auto state = LookupView(id);
+  if (!state || state->parent != parent || state->closing) return 0;
+  state->browser_shortcut = callback;
+  return 1;
 }
 
 extern "C" __declspec(dllexport) void VeilCefResize(uint64_t id, HWND parent) {
