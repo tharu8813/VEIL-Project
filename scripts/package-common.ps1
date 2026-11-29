@@ -91,12 +91,21 @@ function Assert-VeilInternalVersion([string]$Version) {
     return $value
 }
 
+# Ordinary package paths never accept the VM-only candidate.
+function Assert-VeilNotRecoveryVmBroker([string]$Root) {
+    $dll = Join-Path $Root 'Broker\Veil.VolumeBroker.dll'
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductName -ceq 'VEIL CEF Recovery VM Validation Only') {
+        throw 'Recovery VM-only broker refused in ordinary package.'
+    }
+}
+
 function Write-VeilPackageManifest([string]$Root,[string]$Version,[string]$Commit,[Security.Cryptography.X509Certificates.X509Certificate2]$Certificate) {
     # Inventory every file (SHA-256 and length) and sign the manifest bytes with a detached CMS signature.
     # Shared by build-package.ps1 and the offline VM package test so both use one manifest format.
     [void](Assert-VeilInternalVersion $Version)
     $Root = (Get-Item -LiteralPath $Root -Force).FullName
     if ($Commit -notmatch '^[0-9a-f]{40}$') { throw 'Expected a 40-hex source commit.' }
+    Assert-VeilNotRecoveryVmBroker $Root
     $files = @(Get-VeilTreeFiles $Root -WithRelativePath | ForEach-Object {
         $name = $_.Relative
         Assert-VeilRelativeFile $name
@@ -162,6 +171,7 @@ function Read-VeilPackage([string]$Root,[string]$Thumbprint) {
         $actual.Add($name,$true)
     }
     if ($actual.Count -ne $expected.Count) { throw 'Package file missing.' }
+    Assert-VeilNotRecoveryVmBroker $Root
     foreach ($image in @('Desktop\Veil.Desktop.exe','Desktop\veil-vault.exe','Broker\Veil.VolumeBroker.exe')) {
         Assert-VeilSignedImage (Join-Path $Root $image) $Thumbprint
     }
