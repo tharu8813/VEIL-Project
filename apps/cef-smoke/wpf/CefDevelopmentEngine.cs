@@ -48,7 +48,8 @@ internal sealed class CefDevelopmentEngine : IBrowserEngine
 internal enum CefDevelopmentShortcut
 {
     Address = 1, NewTab = 2, CloseTab = 3, NextTab = 4, PreviousTab = 5,
-    Reload = 6, Back = 7, Forward = 8, Escape = 9, Find = 10, Fullscreen = 11
+    Reload = 6, Back = 7, Forward = 8, Escape = 9, Find = 10, Fullscreen = 11,
+    NewWindow = 12, CloseWindow = 13
 }
 
 internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngineSiteDataReader, IEngineSiteDataWriter, IEngineSiteDataCapabilities
