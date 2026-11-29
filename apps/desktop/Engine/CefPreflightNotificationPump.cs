@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if VEIL_CEF_PREFLIGHT_ONLY
+#if VEIL_CEF_PREFLIGHT_ONLY || VEIL_CEF_RECOVERY_OWNER_VM
 using System.Threading;
 using System.Windows.Threading;
 
