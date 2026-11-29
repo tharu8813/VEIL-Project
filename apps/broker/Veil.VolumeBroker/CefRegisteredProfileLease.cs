@@ -211,6 +211,7 @@ internal sealed class CefRegisteredProfileLease : IDisposable
             }
             return transactionCurrent();
         }
+        var receipt = CefLibraryCommitResult.RecoveryRequired;
         try
         {
             if (!Current()) return CefLibraryCommitResult.Refused;
@@ -220,8 +221,13 @@ internal sealed class CefRegisteredProfileLease : IDisposable
             {
                 append = owned;
                 tokenCurrent = checkToken;
-                return root.CommitInstalled(owned, payload.Span, Current);
+                receipt = root.CommitInstalled(owned, payload.Span, Current);
+                return receipt;
             });
+        }
+        catch when (receipt is CefLibraryCommitResult.Committed or CefLibraryCommitResult.CommittedRecoveryRequired)
+        {
+            return CefLibraryCommitResult.CommittedRecoveryRequired;
         }
         finally { retired = true; }
     }
