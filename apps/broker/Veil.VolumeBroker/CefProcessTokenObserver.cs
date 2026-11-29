@@ -385,8 +385,8 @@ internal static class CefProcessTokenObserver
 
         // Retain the verified duplicate across the whole synchronous recovery,
         // never impersonate the registry or package operations.
-        internal CefLibraryRecoveryFinalizationResult WithLibraryRecoveryToken(
-            Func<SafeAccessTokenHandle, Func<bool>, CefLibraryRecoveryFinalizationResult> recover)
+        internal T WithLibraryRecoveryToken<T>(
+            Func<SafeAccessTokenHandle, Func<bool>, T> recover)
         {
             ArgumentNullException.ThrowIfNull(recover);
             RequireCurrent();
