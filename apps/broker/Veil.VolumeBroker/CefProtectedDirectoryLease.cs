@@ -105,6 +105,90 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         RequireSameIdentity(handle, observed);
     }
 
+    // Explicit provisioning only, under an already verified impersonation
+    // token. The caller retains the profile and observes backend/approval
+    // outside impersonation. No arbitrary name, inherited ACL only.
+    internal CefProtectedDirectoryLease CreateLibraryGenerationChild()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        using var impersonated = System.Security.Principal.WindowsIdentity.GetCurrent(true);
+        if (impersonated is null)
+            throw new UnauthorizedAccessException("Library directory creation requires user impersonation.");
+        using var parent = OpenAccess(path, 0xA5); // list/add subdirectory/traverse/read attributes
+        RequireDirectory(parent, path, volume);
+        RequireSameIdentity(handle, parent);
+        const string name = "library-generations";
+        string childPath = Path.Combine(path, name);
+        IntPtr characters = IntPtr.Zero, unicodePointer = IntPtr.Zero;
+        bool retained = false;
+        SafeFileHandle? child = null;
+        try
+        {
+            parent.DangerousAddRef(ref retained);
+            characters = Marshal.StringToHGlobalUni(name);
+            ushort length = checked((ushort)(name.Length * 2));
+            var unicode = new ProvisionUnicode
+            {
+                Length = length, MaximumLength = checked((ushort)(length + 2)), Buffer = characters
+            };
+            unicodePointer = Marshal.AllocHGlobal(Marshal.SizeOf<ProvisionUnicode>());
+            Marshal.StructureToPtr(unicode, unicodePointer, false);
+            var attributes = new ProvisionAttributes
+            {
+                Length = Marshal.SizeOf<ProvisionAttributes>(),
+                RootDirectory = parent.DangerousGetHandle(),
+                ObjectName = unicodePointer,
+                Attributes = 0x1040 // OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE
+            };
+            // READ_ATTRIBUTES | SYNCHRONIZE; FILE_CREATE, DIRECTORY_FILE,
+            // SYNCHRONOUS_IO_NONALERT, OPEN_REPARSE_POINT. No delete share.
+            int status = NtCreateLibraryDirectory(out child, 0x00100080, ref attributes,
+                out var io, IntPtr.Zero, 0x10, 3, 2, 0x00200021, IntPtr.Zero, 0);
+            if (status != 0 || child is null || child.IsInvalid || io.Information.ToUInt64() != 2)
+                throw new UnauthorizedAccessException("Library generation directory was not newly created.");
+            RequireDirectory(child, childPath, volume);
+            var result = new CefProtectedDirectoryLease(childPath, volume, child);
+            child = null;
+            try { result.RequireLibraryDirectoryAccess(); return result; }
+            catch { result.Dispose(); throw; }
+        }
+        finally
+        {
+            child?.Dispose();
+            if (unicodePointer != IntPtr.Zero) Marshal.FreeHGlobal(unicodePointer);
+            if (characters != IntPtr.Zero) Marshal.FreeHGlobal(characters);
+            if (retained) parent.DangerousRelease();
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProvisionUnicode
+    {
+        public ushort Length, MaximumLength;
+        public IntPtr Buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProvisionAttributes
+    {
+        public int Length;
+        public IntPtr RootDirectory, ObjectName;
+        public uint Attributes;
+        public IntPtr SecurityDescriptor, SecurityQualityOfService;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProvisionIoStatus
+    {
+        public IntPtr Status;
+        public UIntPtr Information;
+    }
+
+    [DllImport("ntdll.dll", EntryPoint = "NtCreateFile", ExactSpelling = true)]
+    private static extern int NtCreateLibraryDirectory(out SafeFileHandle file, uint access,
+        ref ProvisionAttributes attributes, out ProvisionIoStatus status, IntPtr allocationSize,
+        uint fileAttributes, uint share, uint disposition, uint options, IntPtr eaBuffer, uint eaLength);
+
     private static SafeFileHandle OpenAccess(string path, uint rights)
     {
         var result = CreateFileW(path, rights, FileShare.ReadWrite, IntPtr.Zero,
