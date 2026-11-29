@@ -39,6 +39,12 @@ if (args is ["--anchor-writer-fixture", var writerId, var writerMode] &&
     return Console.ReadLine() == "exit" ? 0 : 1;
 }
 
+// Isolated journal crash worker; only disposable fixture IDs are accepted.
+if (args is ["--journal-crash-fixture", var journalFixtureId, var journalStoreId, var journalVolume, var journalMode] &&
+    Guid.TryParseExact(journalFixtureId, "N", out var journalFixture) &&
+    Guid.TryParseExact(journalStoreId, "N", out var journalStore))
+    return CefLibraryJournalCrashFixture.Child(journalFixture, journalStore, journalVolume, journalMode);
+
 // Actual Windows user-scope DPAPI in a disposable fixture directory.
 // No installed service, real profile or browser data is touched.
 {
@@ -662,6 +668,7 @@ CefLibraryCommitWindowsFixture.Run(fixtureVolume, fixtureStatus);
 CefLibraryEnrollmentWindowsFixture.Run();
 CefLibraryEnrollmentApprovalTests.Run();
 CefLibraryRecoveryJournalRegistryTests.Run();
+CefLibraryJournalCrashFixture.Run(fixtureVolume);
 string fixtureWindows = Path.Combine(driveRoot, "veil-synthetic-system-" + Guid.NewGuid().ToString("N"));
 CefLibraryInitializationWindowsFixture.Run(fixtureVolume, fixtureStatus, fixtureWindows);
 var profileLayout = new CefProfileLayout(profileFixture);
