@@ -749,3 +749,25 @@ try {
 } finally {
     if (Test-Path -LiteralPath $reviewRoot) { Remove-Item -LiteralPath $reviewRoot -Recurse -Force }
 }
+
+
+# Review input inspection must never manufacture historical freshness or approval.
+. (Join-Path $PSScriptRoot '..\..\scripts\cef-library-review.ps1')
+$inspectStore = [guid]::NewGuid()
+$inspectRegistration = [Text.Encoding]::UTF8.GetBytes('synthetic registration')
+$inspectImage = [byte[]](1..32)
+$inspect = Get-VeilLibraryReviewInputs $inspectRegistration $inspectStore $inspectImage
+Check ($inspect.kind -ceq 'VEIL-CEF-ENROLLMENT-REVIEW-INPUTS-1' -and $inspect.storeId -ceq $inspectStore.ToString('N')) 'review inspection exact store'
+Check ($inspect.registrationSha256 -ceq (Get-VeilOwnerReviewDigest $inspectRegistration) -and
+    $inspect.imageSha256 -ceq [BitConverter]::ToString($inspectImage).Replace('-','').ToLowerInvariant()) 'review inspection exact digests'
+Check ($inspect.historicalFreshnessVerified -is [bool] -and -not $inspect.historicalFreshnessVerified -and
+    $inspect.approvalIssued -is [bool] -and -not $inspect.approvalIssued -and
+    $inspect.startupEnabled -is [bool] -and -not $inspect.startupEnabled) 'inspection never approves or claims history'
+Check (Refused { Get-VeilLibraryReviewInputs $inspectRegistration ([guid]::Empty) $inspectImage }) 'inspection empty store refused'
+Check (Refused { Get-VeilLibraryReviewInputs ([byte[]]@()) $inspectStore $inspectImage }) 'inspection empty registration refused'
+Check (Refused { Get-VeilLibraryReviewInputs ([byte[]]::new(16385)) $inspectStore $inspectImage }) 'inspection oversized registration refused'
+Check (Refused { Get-VeilLibraryReviewInputs $inspectRegistration $inspectStore ([byte[]]::new(31)) }) 'inspection short digest refused'
+Check (Refused { Get-VeilLibraryReviewInputs $inspectRegistration $inspectStore ([byte[]]::new(32)) }) 'inspection zero digest refused'
+$changedInspect = Get-VeilLibraryReviewInputs ([Text.Encoding]::UTF8.GetBytes('changed registration')) $inspectStore $inspectImage
+Check ($changedInspect.registrationSha256 -cne $inspect.registrationSha256 -and
+    $changedInspect.imageSha256 -ceq $inspect.imageSha256) 'inspection detects changed registration bytes'
