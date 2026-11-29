@@ -34,7 +34,9 @@ function Initialize-VeilLibraryPreparation([string]$DataRoot,[string]$VolumeId,[
     $items = @(Get-ChildItem -LiteralPath $DataRoot -Force)
     if (@($items | Where-Object { $_.Name -iin @('library-registration.json','library-roots','library-enrollment.approval','library-enrollment.claim') }).Count -ne 0 -or
         [Veil.Install.LibraryPreparation]::AnchorContainerExists() -or
-        [Veil.Install.LibraryPreparation]::JournalContainerExists()) {
+        [Veil.Install.LibraryPreparation]::JournalContainerExists() -or
+        [Veil.Install.LibraryPreparation]::ClaimContainerExists() -or
+        [Veil.Install.LibraryPreparation]::TrustContainerExists()) {
         throw 'Existing or partial library preparation requires administrator review.'
     }
     [Veil.Install.LibraryPreparation]::CreatePrivateDirectory($parent)
@@ -43,8 +45,12 @@ function Initialize-VeilLibraryPreparation([string]$DataRoot,[string]$VolumeId,[
     Assert-VeilPrivateLibraryDirectory $root
     [Veil.Install.LibraryPreparation]::CreateAnchorContainer()
     [Veil.Install.LibraryPreparation]::CreateJournalContainer()
+    [Veil.Install.LibraryPreparation]::CreateClaimContainer()
+    [Veil.Install.LibraryPreparation]::CreateTrustContainer()
     [Veil.Install.LibraryPreparation]::RequireEmptyAnchorContainer()
     [Veil.Install.LibraryPreparation]::RequireEmptyJournalContainer()
+    [Veil.Install.LibraryPreparation]::RequireEmptyClaimContainer()
+    [Veil.Install.LibraryPreparation]::RequireEmptyTrustContainer()
     Assert-VeilPrivateLibraryDirectory $parent
     Assert-VeilPrivateLibraryDirectory $root
     if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 0) { throw 'Library root is not empty.' }
