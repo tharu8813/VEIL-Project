@@ -53,11 +53,14 @@ if (args.Length > 0 && args[0] is "--cef-enroll-diagnostic-trust" or "--cef-chec
 // No console broker or arbitrary configuration in the VM-only candidate.
 if (args is not ["--service"] && args is not ["--cef-recovery-export", "--confirm-maintenance"] &&
     args is not ["--cef-recovery-finalize", "--confirm-maintenance"] &&
-    args is not ["--cef-recovery-probe-server", "--confirm-maintenance"]) return 2;
+    args is not ["--cef-recovery-probe-server", "--confirm-maintenance"] &&
+    args is not ["--cef-enrollment-check-detached", "--confirm-disposable-vm"]) return 2;
 try { CefRecoveryVmGate.RequireEnvironment(); }
 catch (Exception error) when (error is not OutOfMemoryException) { return 2; }
 if (args is ["--cef-recovery-probe-server", "--confirm-maintenance"])
     return CefRecoveryMaintenanceClient.ProbeInstalledServer();
+if (args is ["--cef-enrollment-check-detached", "--confirm-disposable-vm"])
+    return CefRecoveryVmEnrollmentPreflight.Run();
 #endif
 
 // Explicit maintenance client modes. Never start or configure the broker,
