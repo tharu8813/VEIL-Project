@@ -51,8 +51,37 @@ internal static class CefLibraryEnrollmentApprovalTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
+    private sealed class SlowReadStream(byte[] data) : MemoryStream(data)
+    {
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            Thread.Sleep(30);
+            return base.Read(buffer, offset, count);
+        }
+    }
+
+    private static void CheckReviewedAttachHash()
+    {
+        byte[] bytes = RandomNumberGenerator.GetBytes(1024 * 1024 + 37);
+        using var image = new MemoryStream(bytes);
+        Check(CefLibraryEnrollmentApproval.HashDetachedForAttach(image, TimeSpan.FromSeconds(10))
+            .SequenceEqual(SHA256.HashData(bytes)), "Reviewed attach hash mismatch.");
+        Check(image.Position == bytes.Length, "Reviewed attach hash did not consume complete image.");
+        Reject(() => CefLibraryEnrollmentApproval.HashDetachedForAttach(image, TimeSpan.FromSeconds(10)));
+        image.Position = 0;
+        Reject(() => CefLibraryEnrollmentApproval.HashDetachedForAttach(image, TimeSpan.Zero));
+        using var empty = new MemoryStream();
+        Reject(() => CefLibraryEnrollmentApproval.HashDetachedForAttach(empty, TimeSpan.FromSeconds(10)));
+        using var slow = new SlowReadStream(bytes);
+        bool timedOut = false;
+        try { _ = CefLibraryEnrollmentApproval.HashDetachedForAttach(slow, TimeSpan.FromMilliseconds(1)); }
+        catch (TimeoutException) { timedOut = true; }
+        Check(timedOut, "Reviewed attach hash ignored elapsed budget.");
+    }
+
     internal static void Run()
     {
+        CheckReviewedAttachHash();
         CheckRegisteredImageIdentity();
         using var identity = WindowsIdentity.GetCurrent();
         var sid = identity.User!;
