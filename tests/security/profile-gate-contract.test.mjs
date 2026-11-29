@@ -2212,7 +2212,7 @@ test('protected journal registry is existing-only and shares anchor writer exclu
     assert.match(adapter, /thread != Environment.CurrentManagedThreadId/);
     assert.match(fixture, /Missing journal was silently created[\s\S]*?Journal cleared before independent anchor advanced[\s\S]*?Reopened journal lost evidence/);
     assert.doesNotMatch(broker + protocol, /RecoveryJournalLease/);
-    assert.equal([...root.matchAll(/RecoveryJournalLease.OpenInstalled\(/g)].length, 1);
+    assert.equal([...root.matchAll(/RecoveryJournalLease.OpenInstalled\(/g)].length, 2);
 });
 
 
@@ -2293,4 +2293,24 @@ test('recovery evidence is read-only, reobserved and permits review of anchored 
     assert.doesNotMatch(broker + root + protocol, /CefLibraryRecoveryInspector|CefLibraryRecoveryApproval/);
     assert.match(fixture, /"tampered-prefix"[\s\S]*?"changed-between"[\s\S]*?Recovery evidence disposition mismatch[\s\S]*?Invalid recovery approval accepted|Invalid recovery approval accepted[\s\S]*?Recovery evidence disposition mismatch/);
     assert.match(program, /CefLibraryRecoveryEvidenceTests.Run\(\);/);
+});
+
+
+test('Windows evidence retains pending entries and opens journal with read-only rights', async () => {
+    const pin = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedDirectoryLease.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const registry = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournalRegistry.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryJournalCrashFixture.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(pin, /retainPending && catalog.Pending is int pending[\s\S]*?CreateFileW\(filePath, 0x80000000, FileShare.Read[\s\S]*?RequireRegularFile[\s\S]*?snapshot.pendingFile = new FileStream/);
+    assert.match(pin, /RequirePendingCurrent\(\)[\s\S]*?RequireSameIdentity\(pendingFile.SafeFileHandle, observed\)/);
+    assert.match(pin, /ReadEvidenceEntry\(string name\)[\s\S]*?RequireAllCurrent\(\)[\s\S]*?pendingFile.ReadExactly\(bytes\)[\s\S]*?RequireAllCurrent\(\)/);
+    assert.match(registry, /readOnly\s*\? RegOpenKeyExW\(root.Handle, store.ToString\("N"\), OpenLink, Read64, out var handle\)/);
+    assert.match(registry, /if \(readOnly\) throw new UnauthorizedAccessException\("Read-only recovery journal."\)/);
+    assert.match(profile, /InspectLibraryRecoveryEvidence[\s\S]*?retainPending: true[\s\S]*?InspectEvidence[\s\S]*?if \(!accessVerified\)[\s\S]*?CefLibraryRecoveryInspector.Inspect/);
+    assert.match(root, /InspectRecoveryEvidenceInstalled[\s\S]*?RequireServiceIdentity\(\)[\s\S]*?OpenInstalled\(store, blob, check, readOnly: true\)[\s\S]*?using var journal = openJournal\(Current\)[\s\S]*?inspection.RequireUserAccess\(access\)[\s\S]*?inspection.InspectEvidence/);
+    assert.match(fixture, /Native crash evidence classification mismatch[\s\S]*?Recovery evidence permitted competing write[\s\S]*?Read-only journal accepted write/);
+    assert.doesNotMatch(broker + protocol, /InspectRecoveryEvidenceInstalled|InspectLibraryRecoveryEvidence|ReadEvidenceEntry/);
 });
