@@ -2314,3 +2314,24 @@ test('Windows evidence retains pending entries and opens journal with read-only 
     assert.match(fixture, /Native crash evidence classification mismatch[\s\S]*?Recovery evidence permitted competing write[\s\S]*?Read-only journal accepted write/);
     assert.doesNotMatch(broker + protocol, /InspectRecoveryEvidenceInstalled|InspectLibraryRecoveryEvidence|ReadEvidenceEntry/);
 });
+
+
+test('signed recovery review binds independently trusted key and consumes evidence slot once', async () => {
+    const review = await readFile('apps/broker/Veil.VolumeBroker/CefLibrarySignedRecoveryReview.cs', 'utf8');
+    const claim = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryClaimRegistry.cs', 'utf8');
+    const portable = await readFile('tests/security/NetworkPolicyCheck/CefLibraryRecoveryClaimTests.cs', 'utf8');
+    const windows = await readFile('tests/security/CefProcessBindingCheck/CefLibraryRecoveryClaimRegistryTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(review, /VEIL-CEF-RECOVERY-REVIEW-SIGNATURE-v1[\s\S]*?CefLibraryRecoveryApproval.Require[\s\S]*?FixedTimeEquals\(SHA256.HashData\(publicKey\), independentlyTrustedKeyDigest\)[\s\S]*?ImportSubjectPublicKeyInfo[\s\S]*?1\.2\.840\.10045\.3\.1\.7[\s\S]*?IeeeP1363FixedFieldConcatenation/);
+    assert.match(review, /return evidence.Store.ToString\("N"\) \+ "-" \+ Convert.ToHexString\(evidence.CopyFingerprint\(\)\).ToLowerInvariant\(\)/);
+    assert.match(review, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?CefLibrarySignedRecoveryReview.Require[\s\S]*?storage.Exists\(slot\)[\s\S]*?!Same\(observe\(\)\)[\s\S]*?mutationAttempted = true;[\s\S]*?storage.CreateNewFlushed\(slot, claim\)[\s\S]*?storage.ReadRecord\(slot\)[\s\S]*?!Same\(observe\(\)\)[\s\S]*?storage.ReadRecord\(slot\)/);
+    assert.match(claim, /RequireSystem\(\);[\s\S]*?AcquireLibraryAnchor\(\)[\s\S]*?OpenCore\(RegistryHive.LocalMachine, ClaimRoot/);
+    assert.match(claim, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?OpenCore\(RegistryHive.CurrentUser[\s\S]*?#endif/);
+    assert.match(claim, /created = CreateEnrollmentLeaf\(root, slot, descriptor\);[\s\S]*?created.SetValue\(ClaimValue,[\s\S]*?RegFlushKey\(created.Handle\)[\s\S]*?RegFlushKey\(root.Handle\)[\s\S]*?claim.SequenceEqual\(ReadRecord\(name\)\)/);
+    assert.doesNotMatch(claim, /DeleteSubKey|DeleteValue|CreateSubKey|RegistryHive.CurrentConfig/);
+    assert.doesNotMatch(broker + root + protocol, /CefLibrarySignedRecoveryReview|CefLibraryRecoveryClaimTransaction|RecoveryClaimLease/);
+    assert.match(portable, /Claim receipt mismatch[\s\S]*?Claim transaction reused[\s\S]*?Re-signed approval bypassed consumed evidence slot/);
+    assert.match(windows, /Missing claim container was created[\s\S]*?Interrupted claim slot lost[\s\S]*?Fresh registry lease reused claim[\s\S]*?Fresh claim attempt altered evidence/);
+});
