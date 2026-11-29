@@ -242,6 +242,7 @@ $script:ownsStage=$false
 try {
     try { $held=$mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held=$true }
     if (-not $held) { throw 'Another maintenance operation is running.' }
+    Assert-VeilNoRecoveryVmPublication
     if ($RecoverInterruptedUpdate) {
         Assert-RegisteredService
         if (-not (Test-Path -LiteralPath $journal)) {
