@@ -182,6 +182,42 @@ internal static class CefLibraryInitializationWindowsFixture
                         using var journal = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture, sid.Value, store, beforeRoot!, () => true);
                         var observed = CefLibraryRecoveryJournalRecord.Parse(journal.ReadRecord()!);
                         Check(!observed.Armed && observed.Anchor.Generation == 0 && observed.Anchor.Matches(CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, beforeRoot!)), "Independent journal reopen failed.");
+                        journal.Dispose();
+                        using var profile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
+                            () => status, () => true);
+                        using (var bound = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                            bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
+                        {
+                            for (int generation = 1; generation <= 2; generation++)
+                            {
+                                using var append = profile.AuthorizeLibraryAppend(identity.AccessToken, bound.ReadAnchor());
+                                Check(bound.CommitFixture(append, "journal bound payload"u8, () => true, fixture, sid.Value,
+                                    withJournal: true) == CefLibraryCommitResult.Committed, "Journal bound commit failed.");
+                                using var clean = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture,
+                                    sid.Value, store, beforeRoot!, () => true);
+                                var record = CefLibraryRecoveryJournalRecord.Parse(clean.ReadRecord()!);
+                                Check(!record.Armed && record.Anchor.Generation == generation &&
+                                    record.Anchor.Matches(bound.ReadAnchor()), "Journal successor mismatch.");
+                            }
+                            using var interrupted = profile.AuthorizeLibraryAppend(identity.AccessToken, bound.ReadAnchor());
+                            Check(bound.CommitFixture(interrupted, "interrupted journal payload"u8, () => true, fixture, sid.Value,
+                                withJournal: true, interruptJournalAfterWrite: true) == CefLibraryCommitResult.RecoveryRequired,
+                                "Journal interruption did not require recovery.");
+                        }
+                        using var reopened = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                            bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes));
+                        var last = reopened.ReadAnchor();
+                        using (var interruptedJournal = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture,
+                            sid.Value, store, beforeRoot!, () => true))
+                        {
+                            var armed = CefLibraryRecoveryJournalRecord.Parse(interruptedJournal.ReadRecord()!);
+                            Check(armed.Armed && armed.Anchor.Matches(last) && last.Generation == 2, "Interrupted bound journal evidence lost.");
+                        }
+                        using (var append = profile.AuthorizeLibraryAppend(identity.AccessToken, last))
+                            Check(reopened.CommitFixture(append, "must not write"u8, () => true, fixture, sid.Value,
+                                withJournal: true) == CefLibraryCommitResult.RecoveryRequired, "Fresh bound commit bypassed journal quarantine.");
+                        Check(Directory.GetFileSystemEntries(layout.LibraryGenerationRoot).Length == 2,
+                            "Quarantined bound commit modified generation namespace.");
                     }
                     if (fault == "success")
                     {
