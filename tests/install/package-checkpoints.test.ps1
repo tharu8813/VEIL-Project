@@ -149,3 +149,56 @@ try {
 } finally {
     Remove-Item -LiteralPath $lab -Recurse -Force
 }
+
+
+# Run production inventory/cleanup guards on disposable paths. Only ACL
+# observations are mocked; no SCM, BitLocker or HKLM changes are made.
+$commonSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\scripts\package-common.ps1'))
+$tokens = $null; $errors = $null
+$commonAst = [Management.Automation.Language.Parser]::ParseInput($commonSource,[ref]$tokens,[ref]$errors)
+Check ($errors.Count -eq 0) 'common maintenance script parses'
+foreach ($entry in @(@{Ast=$commonAst;Name='Assert-VeilUpdateJournalInventory'},@{Ast=$ast;Name='Remove-RestrictedTree'})) {
+    $name = $entry.Name
+    $nodes = @($entry.Ast.FindAll({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    },$true))
+    Check ($nodes.Count -eq 1) "unique production preservation function $name"
+    . ([scriptblock]::Create($nodes[0].Extent.Text))
+}
+function Assert-Tree([string]$Root) { }
+$lab = Join-Path ([IO.Path]::GetTempPath()) ('veil-preserve-'+[guid]::NewGuid().ToString('N'))
+try {
+    $data = Join-Path $lab 'data'
+    $journal = Join-Path $data 'update-transaction'
+    $bin = Join-Path $lab 'bin'
+    $stage = Join-Path $lab 'stage'
+    $previous = Join-Path $lab 'previous'
+    $failed = Join-Path $lab 'failed'
+    [void][IO.Directory]::CreateDirectory($journal)
+    $evidence = Join-Path $data 'library-review-partial.evidence'
+    [IO.File]::WriteAllBytes($evidence,[byte[]](7,8,9))
+    Check (Refused { Remove-RestrictedTree $data }) 'whole registration tree deletion refused'
+    Check (Refused { Remove-RestrictedTree $evidence }) 'direct recovery evidence deletion refused'
+    [IO.File]::WriteAllBytes((Join-Path $journal 'broker.previous.json'),[byte[]](1))
+    [IO.File]::WriteAllBytes((Join-Path $journal ('broker.next.json.pending-'+[guid]::NewGuid().ToString('N'))),[byte[]](2))
+    foreach ($name in @('library-recovery-unknown.approval','library-review-incomplete.evidence','root.dpapi','unexpected.bin')) {
+        $unexpected = Join-Path $journal $name
+        [IO.File]::WriteAllBytes($unexpected,[byte[]](3))
+        Check (Refused { Remove-RestrictedTree $journal }) "unknown evidence prevents cleanup: $name"
+        Check ((Test-Path -LiteralPath $unexpected) -and (Test-Path -LiteralPath (Join-Path $journal 'broker.previous.json'))) 'unknown and transaction evidence preserved'
+        Remove-Item -LiteralPath $unexpected
+    }
+    $nested = Join-Path $journal 'library-roots'
+    [void][IO.Directory]::CreateDirectory($nested)
+    Check (Refused { Remove-RestrictedTree $journal }) 'nested recovery namespace prevents cleanup'
+    Remove-Item -LiteralPath $nested
+    $script:RejectJournalAcl = $true
+    Check (Refused { Remove-RestrictedTree $journal }) 'unverified journal ACL prevents cleanup'
+    $script:RejectJournalAcl = $false
+    Remove-RestrictedTree $journal
+    Check (-not (Test-Path -LiteralPath $journal)) 'known update transaction files can be cleaned'
+    Check ([Convert]::ToBase64String([IO.File]::ReadAllBytes($evidence)) -ceq 'BwgJ') 'recovery evidence outside journal retained byte-for-byte'
+} finally {
+    $script:RejectJournalAcl = $false
+    if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+}
