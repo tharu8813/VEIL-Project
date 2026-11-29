@@ -686,6 +686,57 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { serial.Release(); }
     }
 
+    // Private existing-store entry only; no startup, unlock or IPC caller.
+    // Own the shared serial gate before opening any key or profile.
+    private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(
+        object expectedGeneration, ReadOnlyMemory<byte> payload, CancellationToken cancellation)
+    {
+        if (payload.Length is <= 0 or > CefLibraryGenerationChain.MaximumPayloadBytes ||
+            cancellation.IsCancellationRequested) return CefLibraryCommitResult.Refused;
+        byte[] owned = payload.ToArray();
+        try
+        {
+            try { await serial.WaitAsync(cancellation).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            { return CefLibraryCommitResult.Refused; }
+            try
+            {
+                bool IdleOwner() => !config.Development && !diagnosticRelock.Pending &&
+                    !diagnosticSession.Occupied && pendingCefChild is null && completedPreflight is null &&
+                    unresolvedCefStops.Count == 0 && CandidateAuthorityCurrent(expectedGeneration);
+                if (cancellation.IsCancellationRequested || !ReferenceEquals(unlockOwner, expectedGeneration) ||
+                    libraryCommitCoordinator is not { } coordinator || !IdleOwner() ||
+                    authenticatedOwner is not { } owner || authenticatedOwnerHandle is not { } ownerHandle)
+                    return CefLibraryCommitResult.Refused;
+
+                var result = coordinator.CommitOwnedUnderGate(IdleOwner, current =>
+                {
+                    using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
+                    bool Current()
+                    {
+                        if (!current()) return false;
+                        token.RequireCurrent();
+                        return current();
+                    }
+                    using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
+                        config.PipeName, backend.Status, Current);
+                    return profile.CommitLibrary(token, owned, Current);
+                }, cancellation);
+                if (result == CefLibraryCommitResult.RecoveryRequired &&
+                    ReferenceEquals(unlockOwner, expectedGeneration))
+                    ClearAuthenticatedOwner();
+                return result;
+            }
+            catch
+            {
+                if (ReferenceEquals(unlockOwner, expectedGeneration)) ClearAuthenticatedOwner();
+                throw;
+            }
+            finally { serial.Release(); }
+        }
+        finally { CryptographicOperations.ZeroMemory(owned); }
+    }
+
     private static string? LockCode(LockResult result) => result switch
     {
         LockResult.Locked => null,
