@@ -228,3 +228,18 @@ test('VM owner lifecycle observation never dispatches recovery or fabricates aut
     assert.match(helper,/01-intent.json[\s\S]*?ObserveOwner \$brokerId[\s\S]*?Owner lifecycle observation incomplete[\s\S]*?independentAuthorityProof=\$false[\s\S]*?try \{ & \$Disable \}[\s\S]*?finally \{ & \$Stop \}[\s\S]*?RequireIdle[\s\S]*?03-stopped-verified.json/);
     assert.doesNotMatch(guest+helper,/Start-Process|Stop-Process|\.Kill\(|Mount-DiskImage|Dismount-DiskImage|--cef-recovery-finalize|--cef-recovery-export/);
 });
+
+
+test('VM broker owner evidence is observational, create-only and bound to retained process identity', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs','utf8');
+    const evidence = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryVmOwnerEvidence.cs','utf8');
+    const guest = await readFile('tests/vm/guest-cef-recovery-owner-vm-trial.ps1','utf8');
+    const helper = await readFile('tests/vm/cef-recovery-owner-vm-trial.ps1','utf8');
+    assert.match(broker,/case BrokerCommand.AuthenticatedOwner:[\s\S]*?SameLiveProcess\(liveHandle, pipeClient\)[\s\S]*?code = "NotAuthenticatedOwner";\s*#if VEIL_CEF_RECOVERY_VM\s*else if \(authenticatedGeneration is not null\)\s*CefRecoveryVmOwnerEvidence.Observe\(client\);\s*#endif/);
+    assert.match(evidence,/#if VEIL_CEF_RECOVERY_VM[\s\S]*?RequireEnvironment\(\)[\s\S]*?identity.IsSystem[\s\S]*?RequireProtectedExecutable\(intentPath\)[\s\S]*?RequireCanonicalSingleLinkImage\(intent.SafeFileHandle, intentPath\)/);
+    assert.match(evidence,/SHA256.HashData\(bytes\)[\s\S]*?ownerCreatedFileTime = owner.CreatedFileTime[\s\S]*?FileMode.CreateNew[\s\S]*?Flush\(flushToDisk: true\)[\s\S]*?SequenceEqual\(observed\)/);
+    assert.match(guest,/\$serviceProcess.Handle[\s\S]*?\$brokerCreated = [^\n]*ToFileTimeUtc\(\)[\s\S]*?\$ownerCreated = [^\n]*ToFileTimeUtc\(\)[\s\S]*?Assert-VeilRecoveryOwnerVmEvidence \$receipt \$intentDigest \$BrokerId \$brokerCreated \$owner.Id \$ownerCreated \$ownerSession/);
+    assert.match(helper,/brokerEvidenceSha256[\s\S]*?brokerAuthorityCorrelated=\$true[\s\S]*?independentAuthorityProof=\$false/);
+    assert.match(helper,/function Assert-VeilRecoveryOwnerVmEvidence[\s\S]*?intentSha256 -cne \$IntentSha256[\s\S]*?brokerCreatedFileTime -ne \$BrokerCreated[\s\S]*?ownerCreatedFileTime -ne \$OwnerCreated[\s\S]*?ownerSessionId -ne \$OwnerSession/);
+    assert.doesNotMatch(evidence,/FileMode\.(Create\b|Truncate|Append)|NamedPipe|Unlock\(|Lock\(|Detach\(|owner.UserSid|owner.ImagePath/);
+});
