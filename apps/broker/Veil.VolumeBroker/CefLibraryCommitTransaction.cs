@@ -118,9 +118,27 @@ internal sealed class CefLibraryCommitTransaction
 // The trusted synchronous callback acquires and releases all operation-local
 // custody inside the gate and calls the one-shot transaction. A recovery
 // receipt is terminal for this coordinator; no reset or automatic retry.
-internal sealed class CefLibraryCommitCoordinator(CefBrokerOperationGate gate)
+internal sealed class CefLibraryCommitCoordinator(CefBrokerOperationGate gate, Func<bool>? ownerCurrent = null)
 {
     private bool recoveryRequired;
+    private bool retired;
+
+    // Only the broker's serialized owner-clear path may call this. It can
+    // also be reentered synchronously by a failed owner observation.
+    // Never wait for the gate here; no reset or replacement of this lifetime.
+    internal void Revoke() => retired = true;
+
+    private bool OwnerCurrent()
+    {
+        if (retired) return false;
+        try
+        {
+            if ((ownerCurrent?.Invoke() ?? true) && !retired) return true;
+            Revoke();
+            return false;
+        }
+        catch { Revoke(); throw; }
+    }
 
     internal async Task<CefLibraryCommitResult> CommitAsync(
         CefLibraryKeyLease key, Func<bool> current,
@@ -140,8 +158,8 @@ internal sealed class CefLibraryCommitCoordinator(CefBrokerOperationGate gate)
                 key.Revoke();
                 return CefLibraryCommitResult.RecoveryRequired;
             }
-            bool Current() => !cancellation.IsCancellationRequested && !key.IsRevoked &&
-                current() && !key.IsRevoked && !cancellation.IsCancellationRequested;
+            bool Current() => OwnerCurrent() && !cancellation.IsCancellationRequested && !key.IsRevoked &&
+                current() && !retired && !key.IsRevoked && !cancellation.IsCancellationRequested;
             if (!Current()) return CefLibraryCommitResult.Refused;
             try
             {
@@ -164,6 +182,10 @@ internal sealed class CefLibraryCommitCoordinator(CefBrokerOperationGate gate)
                 throw;
             }
         }
-        finally { gate.Release(); }
+        finally
+        {
+            try { if (retired) key.Revoke(); }
+            finally { gate.Release(); }
+        }
     }
 }
