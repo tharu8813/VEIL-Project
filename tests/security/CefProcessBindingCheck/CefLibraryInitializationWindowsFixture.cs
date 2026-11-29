@@ -272,8 +272,13 @@ internal static class CefLibraryInitializationWindowsFixture
                             reviewer.SetValue("SpkiSha256", pin, RegistryValueKind.Binary);
                             reviewer.Flush();
                             using var claims = CefLibraryAnchorAclFixture.CreateNew(software, recoveryClaimName, registrySddl);
-                            byte[] signedApproval = CefLibraryRecoveryApprovalPackage.ReviewRecord(reviewed, registration,
-                                SHA256.HashData("synthetic bound review"u8));
+                            var exported = CefLibraryRecoveryReviewExport.Parse(
+                                CefLibraryRecoveryReviewExport.Create(reviewed, registration).CopyRecord());
+                            byte[] reviewDigest = SHA256.HashData("synthetic bound review"u8);
+                            byte[] signedApproval = exported.BuildUnsignedApproval(reviewDigest);
+                            Check(exported.EligibleForReview && signedApproval.SequenceEqual(
+                                CefLibraryRecoveryApprovalPackage.ReviewRecord(reviewed, registration, reviewDigest)),
+                                "Bound review export did not match recovery approval.");
                             byte[] signature = signer.SignData(CefLibrarySignedRecoveryReview.SigningMessage(signedApproval),
                                 HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
                             byte[] package = CefLibraryRecoveryApprovalPackage.Assemble(signedApproval, signature, spki,
