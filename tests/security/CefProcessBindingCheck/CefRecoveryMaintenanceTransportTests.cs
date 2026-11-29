@@ -79,12 +79,51 @@ internal static class CefRecoveryMaintenanceTransportTests
                 CefRecoveryMaintenanceOperation.ExportReview, buffer.AsSpan(0, count)).Status ==
                 CefRecoveryMaintenanceStatus.Refused, "Maintenance response framing mismatch.");
         }
+        await ReuseServer();
         await ClientExchange();
         CheckServerPolicy();
         CheckEvidencePublication();
         Console.WriteLine("PASS: native isolated message pipe, first-instance and exact one-message framing");
     }
 
+
+    private static async Task ReuseServer()
+    {
+        Guid fixture = Guid.NewGuid();
+        using var server = CefRecoveryMaintenanceTransport.CreateFixture(fixture);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var waiting = server.WaitForConnectionAsync(deadline.Token);
+            using (var client = Connect(fixture))
+            {
+                await waiting;
+                client.ReadMode = PipeTransmissionMode.Message;
+                int checks = 0;
+                var exchange = CefRecoveryMaintenanceClient.ExchangeFixtureAsync(client,
+                    CefRecoveryMaintenanceOperation.Finalize, () =>
+                    {
+                        Check(server.IsConnected, "Server released identity before client check.");
+                        checks++;
+                    }, deadline.Token);
+                _ = await CefRecoveryMaintenanceTransport.ReadRequestAsync(server, deadline.Token);
+                await CefRecoveryMaintenanceTransport.WriteReplyAsync(server,
+                    CefRecoveryMaintenanceReply.FromResult(CefRecoveryMaintenanceOperation.Finalize,
+                        null, CefLibraryRecoveryFinalizationResult.Finalized));
+                var peerClose = CefRecoveryMaintenanceTransport.AwaitClientCloseAsync(server, deadline.Token);
+                var result = await exchange;
+                Check(checks == 2 && result.Reply?.Status == CefRecoveryMaintenanceStatus.Finalized,
+                    "Retained maintenance reply identity unavailable.");
+                // A second message is discarded; no dispatch or second reply.
+                if (attempt == 1)
+                    await client.WriteAsync("VEILMNT1\u0002"u8.ToArray(), deadline.Token);
+                else client.Dispose();
+                await peerClose.WaitAsync(TimeSpan.FromSeconds(6));
+            }
+            server.Disconnect();
+        }
+        Console.WriteLine("PASS: retained server identity and two distinct one-request connections");
+    }
 
     private static async Task ClientExchange()
     {
