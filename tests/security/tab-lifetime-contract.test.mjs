@@ -412,8 +412,8 @@ test('CEF opt-in tab shell keeps native views parented and routes commands to th
     assert.match(cefSmoke, /GetEnvironmentVariable\("VEIL_CEF_WPF_TABS"\) == "1"/);
     assert.match(cefNative, /tabbed_development_enabled =\s*GetEnvironmentVariableW\(L"VEIL_CEF_WPF_TABS", tabs_mode, 2\) == 1 && tabs_mode\[0\] == L'1';/);
     assert.match(cefTabbed, /pages\.Children\.Add\(view\.Element\);\s*Select\(tab\);/);
-    assert.match(cefTabbed, /ReferenceEquals\(item, active\) \? Visibility\.Visible : Visibility\.Hidden/);
-    assert.match(cefTabbed, /private void NavigateAddress\(\) => WithActive\(view => view\.Navigate\(address\.Text\)\);/);
+    assert.match(cefTabbed, /ReferenceEquals\(item, active\) && item.InternalPage is null \? Visibility\.Visible : Visibility\.Hidden/);
+    assert.match(cefTabbed, /private void NavigateAddress\(\)[\s\S]*?requested.StartsWith\("veil:", StringComparison.OrdinalIgnoreCase\)[\s\S]*?TryShowInternalPage\(tab, requested\)[\s\S]*?return; \/\/ Never pass an internal address to CEF./);
     assert.match(cefTabbed, /tab\.Closing && CefNative\.VeilCefReadyToClose\(tab\.ClosingId\) != 0[\s\S]*?tab\.View\.Dispose\(\);[\s\S]*?pages\.Children\.Remove/);
     assert.match(cefNative, /bool DoClose\(CefRefPtr<CefBrowser>\) override \{\s*if \(!tabbed_development_enabled\) return false;[\s\S]*?state_->tab_close_ready = true;\s*return true;/);
     assert.match(cefNative, /int VeilCefReadyToClose\(uint64_t id\) \{[\s\S]*?return !state \|\| state->tab_close_ready \|\|/);
@@ -772,18 +772,18 @@ test('CEF native navigation rejects credential URLs and invalidated callback dec
 
 test('CEF tab status publication is scoped to live tab and current navigation identity', () => {
     assert.match(cefTabbed, /private bool AcceptTabEvent\(Tab tab\) =>\s*!shuttingDown && !tab.Closing && ReferenceEquals\(tab.Owner, this\) && tabs.Contains\(tab\);/);
-    assert.match(cefTabbed, /private void SetTabStatus\(Tab tab, string message\)\s*\{\s*if \(!AcceptTabEvent\(tab\)\) return;\s*tab.Status = message;\s*if \(ReferenceEquals\(active, tab\)\) status.Text = message;/);
+    assert.match(cefTabbed, /private void SetTabStatus\(Tab tab, string message\)\s*\{\s*if \(!AcceptTabEvent\(tab\)\) return;\s*tab.Status = message;\s*if \(ReferenceEquals\(active, tab\) && tab.InternalPage is null\) status.Text = message;/);
     assert.match(cefTabbed, /request.IsRedirected && tab.PendingNavigationId != request.NavigationId/);
     assert.match(cefTabbed, /!request.IsRedirected && request.NavigationId <= tab.LastNavigationId/);
     assert.match(cefTabbed, /private void OnTabNavigationCompleted\(Tab tab, EngineNavigationCompletedEventArgs completed\)\s*\{\s*if \(!AcceptTabEvent\(tab\) \|\| completed.NavigationId == 0 \|\|\s*tab.PendingNavigationId != completed.NavigationId\) return;\s*tab.PendingNavigationId = 0;/);
     assert.match(cefTabbed, /private void OnTabProcessFailed\(Tab tab, EngineProcessFailedEventArgs failure\)\s*\{\s*if \(!AcceptTabEvent\(tab\)\) return;\s*tab.PendingNavigationId = 0;\s*if \(ReferenceEquals\(active, tab\)\) InvalidateFindUi\(\);\s*SetTabStatus\(tab, "CEF child process failed."\);/);
-    assert.match(cefTabbed, /tab.LastSource = tab.View.Source;\s*status.Text = tab.Status;/);
+    assert.match(cefTabbed, /address.Text = tab.InternalPage \?\? tab.View.Source;\s*tab.LastSource = tab.View.Source;\s*status.Text = tab.InternalPage is null \? tab.Status : "Local development page.";\s*RenderInternalPage\(tab\);/);
     assert.match(cefTabbed, /SetTabStatus\(first, "Synthetic background status."\);[\s\S]*?Per-tab completion state and synthetic background status remained isolated/);
 });
 
 
 test('CEF popup denial feedback reads only selected live view and never adopts or replays the target', () => {
-    assert.match(cefTabbed, /uint blocked = live && !shuttingDown \? CefNative.VeilCefPopupsBlocked\(active!.View.NativeHandle\) : 0;/);
+    assert.match(cefTabbed, /uint blocked = nativeLive && !shuttingDown \? CefNative.VeilCefPopupsBlocked\(active!.View.NativeHandle\) : 0;/);
     assert.match(cefTabbed, /popupNotice.Text = blocked == 0 \? "" : \$"Popups blocked in this tab: \{blocked\}";/);
     assert.match(cefTabbed, /popupNotice.Visibility = blocked == 0 \? Visibility.Collapsed : Visibility.Visible;/);
     assert.match(cefTabbed, /CefNative.VeilCefPopupsBlocked\(firstId\) != 1 \|\|\s*CefNative.VeilCefPopupsBlocked\(secondId\) != 0/);
@@ -834,7 +834,7 @@ test('CEF development zoom controls clamp requests and show actual selected-view
     assert.match(cefNative, /!std::isfinite\(level\) \|\| level < std::log\(0.5\) \/ std::log\(1.2\) - 1e-9/);
     assert.match(cefNative, /const auto state = LookupView\(id\);\s*if \(!CefCurrentlyOn\(TID_UI\) \|\| !browser \|\| !state \|\| state->closing/);
     assert.match(cefTabbed, /tab.View.ZoomFactor = reset \? 1.0 : Math.Clamp\(factor \+ delta, 0.5, 3.0\);/);
-    assert.match(cefTabbed, /double zoom = live && !shuttingDown \? active!.View.ZoomFactor : double.NaN;/);
+    assert.match(cefTabbed, /double zoom = nativeLive && !shuttingDown \? active!.View.ZoomFactor : double.NaN;/);
     assert.match(cefTabbed, /zoomLabel.Text = zoomKnown \? \$"\{Math.Round\(zoom \* 100\)\}%" : "";/);
     assert.match(cefTabbed, /Zoom readback followed selected distinct-origin view and reset to 100 percent/);
 });
@@ -1115,4 +1115,20 @@ test('CEF development window shortcuts use the shared session and normal close p
     assert.match(cefTabbed, /if \(modifiers == \(ModifierKeys.Control \| ModifierKeys.Shift\) && key == Key.W\)\s*\{\s*if \(!CanUseWindowShortcut\) return false;\s*CloseWindowFromUser\(\);\s*return true;/);
     assert.match(cefTabbed, /newWindow.IsEnabled = CanUseWindowShortcut && session.CanOpenWindow;/);
     assert.match(cefTabbed, /fixtureChild.HandleNavigationShortcut\(Key.N, ModifierKeys.Control\)[\s\S]*?fixtureChild.HandleNavigationShortcut\(Key.W, ModifierKeys.Control \| ModifierKeys.Shift\)[\s\S]*?Interactive window shortcuts refused in both fixture windows/);
+});
+
+
+test('CEF host internal pages are exact local chrome routes, never CEF URLs', () => {
+    assert.match(cefTabbed, /private static string\? InternalTitle\(string url\) => url switch\s*\{\s*"veil:\/\/settings" => "Settings",\s*"veil:\/\/about" => "About VEIL",\s*_ => null\s*\};/);
+    assert.match(cefTabbed, /private bool CanShowInternalPage\(Tab tab\) =>[\s\S]*?tab.PendingNavigationId == 0 && !pageExitPending && !findInFlight[\s\S]*?tab.View.IsPageFullScreen == false;/);
+    assert.match(cefTabbed, /request.Cancel = !AcceptTabEvent\(tab\) \|\| tab.InternalPage is not null;/);
+    assert.match(cefTabbed, /private bool TryShowInternalPage\(Tab tab, string url\)[\s\S]*?InternalTitle\(url\) is not \{ \} title \|\| !CanShowInternalPage\(tab\)[\s\S]*?tab.InternalPage = url;\s*tab.Header.Content = title;\s*Select\(tab\);/);
+    assert.match(cefTabbed, /private void ReturnFromInternalPage\(Tab tab\)[\s\S]*?tab.InternalPage = null;[\s\S]*?Select\(tab\);/);
+    assert.match(cefTabbed, /private void RenderInternalPage\(Tab tab\)[\s\S]*?internalBody.Children.Clear\(\);[\s\S]*?AcceptTabEvent\(tab\) \|\| !ReferenceEquals\(active, tab\)[\s\S]*?internalPanel.Visibility = Visibility.Visible;/);
+    assert.match(cefTabbed, /if \(tab.InternalPage is not \{ \} previous\)[\s\S]*?WithActive\(view => view.Navigate\(requested\)\);[\s\S]*?tab.InternalPage = null;\s*tab.View.Navigate\(requested\);[\s\S]*?catch \(Exception error\)[\s\S]*?tab.InternalPage = previous;\s*Select\(tab\);/);
+    assert.match(cefTabbed, /bool nativeLive = live && active!.InternalPage is null;[\s\S]*?reload.IsEnabled = nativeLive && !shuttingDown;/);
+    assert.match(cefTabbed, /if \(active is \{ Closing: false, InternalPage: null \} current\)\s*\{\s*var source = current.View.Source;/);
+    assert.match(cefTabbed, /if \(!tab.Closing && tab.InternalPage is null && tab.View.DocumentTitle is \{ Length: > 0 \} title\)/);
+    assert.match(cefTabbed, /item.PendingNavigationId == 0 && item.InternalPage is null &&/);
+    assert.match(cefTabbed, /Host internal pages isolated per tab and returned without replacing native view/);
 });
