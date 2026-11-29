@@ -80,68 +80,68 @@ internal static class CefRecoveryVmEnrollmentPreflight
     private static void ObserveDetached(BrokerConfig config, WindowsBitLockerBackend backend,
         FileStream configFile, byte[] configBytes, Native.RegisteredImageIdentity? expectedIdentity)
     {
-    string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL");
-    string registrationPath = Path.Combine(data, "library-registration.json");
-    string approvalPath = Path.Combine(data, "library-enrollment.approval");
-    string reviewPath = Path.Combine(data, "library-enrollment.review");
-    string claimPath = Path.Combine(data, "library-enrollment.claim");
-    string clientPath = Path.Combine(data, "client.json");
-    void RequireDetached()
-    {
-        CefRecoveryVmGate.RequireEnvironment();
-        if (backend.Status().Attached)
-            throw new UnauthorizedAccessException("Detached image required.");
-        try
+        string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL");
+        string registrationPath = Path.Combine(data, "library-registration.json");
+        string approvalPath = Path.Combine(data, "library-enrollment.approval");
+        string reviewPath = Path.Combine(data, "library-enrollment.review");
+        string claimPath = Path.Combine(data, "library-enrollment.claim");
+        string clientPath = Path.Combine(data, "client.json");
+        void RequireDetached()
         {
-            _ = File.GetAttributes(claimPath);
-            throw new UnauthorizedAccessException("Existing claim refused.");
+            CefRecoveryVmGate.RequireEnvironment();
+            if (backend.Status().Attached)
+                throw new UnauthorizedAccessException("Detached image required.");
+            try
+            {
+                _ = File.GetAttributes(claimPath);
+                throw new UnauthorizedAccessException("Existing claim refused.");
+            }
+            catch (FileNotFoundException) { }
         }
-        catch (FileNotFoundException) { }
-    }
-    RequireDetached();
-    using var client = Open(clientPath);
-    using var registration = Open(registrationPath);
-    using var approval = Open(approvalPath);
-    using var review = Open(reviewPath);
-    byte[] clientBytes = Read(client, clientPath, 16384);
-    using var doc = System.Text.Json.JsonDocument.Parse(clientBytes.AsMemory(
-        clientBytes.AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? 3 : 0));
-    var root = doc.RootElement;
-    if (root.GetProperty("volumeId").GetString() != config.VolumeId ||
-        root.GetProperty("pipeName").GetString() != config.PipeName ||
-        root.GetProperty("development").GetBoolean() ||
-        !root.GetProperty("requireWindowsService").GetBoolean() ||
-        !string.Equals(root.GetProperty("brokerImage").GetString(), Environment.ProcessPath, StringComparison.Ordinal))
-        throw new InvalidDataException("Client registration mismatch.");
-    byte[] registered = Read(registration, registrationPath, 16384);
-    Guid store = CefLibraryRegistrationLease.Parse(registered, config.VolumeId, config.VolumeGuid,
-        root.GetProperty("profilePath").GetString() ?? "");
-    byte[] approved = Read(approval, approvalPath, CefLibraryEnrollmentApproval.Size);
-    byte[] reviewed = Read(review, reviewPath, CefLibraryEnrollmentApproval.ReviewSize);
-    CefLibraryEnrollmentApproval.RequireReview(approved, reviewed, store, registered);
-    RequireDetached();
-    using var image = Open(config.ImagePath);
-    if (image.Length <= 0 || !string.Equals(Path.GetExtension(config.ImagePath), ".vhdx", StringComparison.OrdinalIgnoreCase))
-        throw new InvalidDataException("Invalid registered image.");
-    long length = image.Length;
-    var observedIdentity = Native.ObserveRegisteredImageIdentity(image.SafeFileHandle, config.ImagePath);
-    if (expectedIdentity is { } expected && observedIdentity != expected)
-        throw new UnauthorizedAccessException("Reviewed image differs from attachment file.");
-    byte[] digest = expectedIdentity is null ? SHA256.HashData(image) :
-        CefLibraryEnrollmentApproval.HashDetachedForAttach(image, TimeSpan.FromSeconds(10));
-    if (image.Position != length || image.Length != length)
-        throw new IOException("Image length changed.");
-    Native.RequireCanonicalSingleLinkImage(image.SafeFileHandle, config.ImagePath);
-    AdminOnlyFile.RequireProtectedExecutable(config.ImagePath);
-    CefLibraryEnrollmentApproval.RequireDetachedImage(approved, reviewed, store, registered, digest);
-    RequireDetached();
-    if (!Read(registration, registrationPath, 16384).AsSpan().SequenceEqual(registered) ||
-        !Read(approval, approvalPath, CefLibraryEnrollmentApproval.Size).AsSpan().SequenceEqual(approved) ||
-        !Read(review, reviewPath, CefLibraryEnrollmentApproval.ReviewSize).AsSpan().SequenceEqual(reviewed) ||
-        !Read(client, clientPath, 16384).AsSpan().SequenceEqual(clientBytes) ||
-        !Read(configFile, BrokerConfig.DefaultPath, 65536).AsSpan().SequenceEqual(configBytes))
-        throw new IOException("Enrollment input changed.");
-    Native.RequireCanonicalSingleLinkImage(configFile.SafeFileHandle, BrokerConfig.DefaultPath);
+        RequireDetached();
+        using var client = Open(clientPath);
+        using var registration = Open(registrationPath);
+        using var approval = Open(approvalPath);
+        using var review = Open(reviewPath);
+        byte[] clientBytes = Read(client, clientPath, 16384);
+        using var doc = System.Text.Json.JsonDocument.Parse(clientBytes.AsMemory(
+            clientBytes.AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? 3 : 0));
+        var root = doc.RootElement;
+        if (root.GetProperty("volumeId").GetString() != config.VolumeId ||
+            root.GetProperty("pipeName").GetString() != config.PipeName ||
+            root.GetProperty("development").GetBoolean() ||
+            !root.GetProperty("requireWindowsService").GetBoolean() ||
+            !string.Equals(root.GetProperty("brokerImage").GetString(), Environment.ProcessPath, StringComparison.Ordinal))
+            throw new InvalidDataException("Client registration mismatch.");
+        byte[] registered = Read(registration, registrationPath, 16384);
+        Guid store = CefLibraryRegistrationLease.Parse(registered, config.VolumeId, config.VolumeGuid,
+            root.GetProperty("profilePath").GetString() ?? "");
+        byte[] approved = Read(approval, approvalPath, CefLibraryEnrollmentApproval.Size);
+        byte[] reviewed = Read(review, reviewPath, CefLibraryEnrollmentApproval.ReviewSize);
+        CefLibraryEnrollmentApproval.RequireReview(approved, reviewed, store, registered);
+        RequireDetached();
+        using var image = Open(config.ImagePath);
+        if (image.Length <= 0 || !string.Equals(Path.GetExtension(config.ImagePath), ".vhdx", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid registered image.");
+        long length = image.Length;
+        var observedIdentity = Native.ObserveRegisteredImageIdentity(image.SafeFileHandle, config.ImagePath);
+        if (expectedIdentity is { } expected && observedIdentity != expected)
+            throw new UnauthorizedAccessException("Reviewed image differs from attachment file.");
+        byte[] digest = expectedIdentity is null ? SHA256.HashData(image) :
+            CefLibraryEnrollmentApproval.HashDetachedForAttach(image, TimeSpan.FromSeconds(10));
+        if (image.Position != length || image.Length != length)
+            throw new IOException("Image length changed.");
+        Native.RequireCanonicalSingleLinkImage(image.SafeFileHandle, config.ImagePath);
+        AdminOnlyFile.RequireProtectedExecutable(config.ImagePath);
+        CefLibraryEnrollmentApproval.RequireDetachedImage(approved, reviewed, store, registered, digest);
+        RequireDetached();
+        if (!Read(registration, registrationPath, 16384).AsSpan().SequenceEqual(registered) ||
+            !Read(approval, approvalPath, CefLibraryEnrollmentApproval.Size).AsSpan().SequenceEqual(approved) ||
+            !Read(review, reviewPath, CefLibraryEnrollmentApproval.ReviewSize).AsSpan().SequenceEqual(reviewed) ||
+            !Read(client, clientPath, 16384).AsSpan().SequenceEqual(clientBytes) ||
+            !Read(configFile, BrokerConfig.DefaultPath, 65536).AsSpan().SequenceEqual(configBytes))
+            throw new IOException("Enrollment input changed.");
+        Native.RequireCanonicalSingleLinkImage(configFile.SafeFileHandle, BrokerConfig.DefaultPath);
     }
 
     private static FileStream Open(string path)
