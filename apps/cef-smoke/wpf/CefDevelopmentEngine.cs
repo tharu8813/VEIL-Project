@@ -45,6 +45,12 @@ internal sealed class CefDevelopmentEngine : IBrowserEngine
     }
 }
 
+internal enum CefDevelopmentShortcut
+{
+    Address = 1, NewTab = 2, CloseTab = 3, NextTab = 4, PreviousTab = 5,
+    Reload = 6, Back = 7, Forward = 8, Escape = 9, Find = 10, Fullscreen = 11
+}
+
 internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngineSiteDataReader, IEngineSiteDataWriter, IEngineSiteDataCapabilities
 {
     // Conservative metadata only: the native fixture checks remain authoritative.
@@ -81,6 +87,8 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
     private readonly CefNative.NavigationComplete onCompleted;
     private readonly CefNative.PageStateChanged onPageStateChanged;
     private readonly CefNative.RenderProcessFailed onRenderProcessFailed;
+    private readonly CefNative.BrowserShortcut onBrowserShortcut;
+    internal Func<CefDevelopmentShortcut, bool>? BrowserShortcutRequested { get; set; }
     public event EventHandler<EngineProcessFailedEventArgs>? ProcessFailed;
     // Native CEF denies popups until multi-view adoption and web-requested close are supported.
     public event Func<EngineNewWindowRequest, Task>? NewWindowRequested { add { } remove { } }
@@ -134,6 +142,13 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
 
     internal CefDevelopmentView()
     {
+        onBrowserShortcut = (id, command) =>
+        {
+            if (!Dispatcher.CheckAccess() || disposed || hwnd == 0 || id == 0 || NativeHandle != id ||
+                !Enum.IsDefined(typeof(CefDevelopmentShortcut), command)) return 0;
+            try { return BrowserShortcutRequested?.Invoke((CefDevelopmentShortcut)command) == true ? 1 : 0; }
+            catch (Exception) { return 0; }
+        };
         onRenderProcessFailed = code =>
         {
             if (disposed || hwnd == 0) return;
@@ -622,6 +637,11 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
             hwnd = 0;
             throw new InvalidOperationException("Cannot create the CEF browser.");
         }
+        if (CefNative.VeilCefSetBrowserShortcut(NativeHandle, hwnd, onBrowserShortcut) == 0)
+        {
+            DestroyWindowCore(new HandleRef(this, hwnd));
+            throw new InvalidOperationException("Cannot register CEF browser shortcuts.");
+        }
         return new HandleRef(this, hwnd);
     }
 
@@ -664,6 +684,10 @@ internal static class CefNative
     [DllImport(Module)]
     internal static extern ulong VeilCefOpen(nint parent, BeforeBrowse starting, NavigationComplete completed,
         PageStateChanged changed, RenderProcessFailed failed);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int BrowserShortcut(ulong id, int command);
+    [DllImport(Module)]
+    internal static extern int VeilCefSetBrowserShortcut(ulong id, nint parent, BrowserShortcut callback);
     [DllImport(Module)] internal static extern void VeilCefDetachCallbacks(ulong id, nint parent);
     [DllImport(Module)] internal static extern void VeilCefResize(ulong id, nint parent);
     [DllImport(Module, CharSet = CharSet.Unicode, ExactSpelling = true)]
