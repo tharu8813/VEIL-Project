@@ -1195,7 +1195,60 @@ try
             fixtureWindows, () => fixtureStatus, () => authority))
             Reject(() => missing.InspectLibraryRecovery(recoveryGenesis));
         Check(!Directory.Exists(recoveryRoot), "Missing recovery namespace was created.");
-        Directory.CreateDirectory(recoveryRoot);
+        using (var deniedApproval = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+            fixtureWindows, () => fixtureStatus, () => authority))
+            Reject(() => deniedApproval.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => false));
+        Check(!Directory.Exists(recoveryRoot), "Denied provisioning created namespace.");
+        using (var unownedProvision = CefProtectedProfileLease.Open(profileFixture, fixtureVolume,
+            fixtureWindows, () => fixtureStatus, () => authority))
+            Reject(() => unownedProvision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true));
+        Check(!Directory.Exists(recoveryRoot), "Unowned provisioning created namespace.");
+        File.WriteAllText(libraryPath, "existing legacy evidence");
+        try
+        {
+            using var legacyProvision = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+                fixtureWindows, () => fixtureStatus, () => authority);
+            Reject(() => legacyProvision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true));
+            Check(!Directory.Exists(recoveryRoot) && File.ReadAllText(libraryPath) == "existing legacy evidence",
+                "Legacy evidence changed during provisioning.");
+        }
+        finally { File.Delete(libraryPath); }
+        var provisionParent = new DirectoryInfo(profileLayout.EngineRoot);
+        var originalProvisionAcl = provisionParent.GetAccessControl(AccessControlSections.Access);
+        var deniedProvisionAcl = provisionParent.GetAccessControl(AccessControlSections.Access);
+        var provisionDeny = DenyRule(originalProvisionAcl, FileSystemRights.CreateDirectories);
+        deniedProvisionAcl.AddAccessRule(provisionDeny);
+        using (var deniedProvision = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+            fixtureWindows, () => fixtureStatus, () => authority))
+        {
+            try
+            {
+                provisionParent.SetAccessControl(deniedProvisionAcl);
+                Reject(() => deniedProvision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true));
+                Check(!Directory.Exists(recoveryRoot), "Denied user create-directory access was bypassed.");
+            }
+            finally
+            {
+                var liveAcl = provisionParent.GetAccessControl(AccessControlSections.Access);
+                liveAcl.RemoveAccessRuleSpecific(provisionDeny);
+                provisionParent.SetAccessControl(liveAcl);
+                RequireRestored(originalProvisionAcl, provisionParent.GetAccessControl(AccessControlSections.Access));
+            }
+            Reject(() => deniedProvision.RequireCurrent());
+        }
+        using (var provision = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+            fixtureWindows, () => fixtureStatus, () => authority))
+        {
+            provision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true);
+            provision.RequireEmptyLibraryForEnrollment();
+            Reject(() => Directory.Delete(recoveryRoot));
+            Reject(() => provision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true));
+        }
+        Check(Directory.Exists(recoveryRoot), "Provisioned namespace was lost.");
+        using (var duplicateProvision = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
+            fixtureWindows, () => fixtureStatus, () => authority))
+            Reject(() => duplicateProvision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true));
+        Console.WriteLine("PASS: explicit relative library generation provisioning and retained user access");
         using (var emptyProfile = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
             fixtureWindows, () => fixtureStatus, () => authority))
             emptyProfile.RequireEmptyLibraryForEnrollment();
