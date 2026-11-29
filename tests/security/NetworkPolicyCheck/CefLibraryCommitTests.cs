@@ -150,7 +150,71 @@ internal static class CefLibraryCommitTests
             gate.Release();
         }
         finally { CryptographicOperations.ZeroMemory(root); }
+        await RunOwnerLifetimeAsync();
         Console.WriteLine("PASS: serialized library commit, cancellation and terminal recovery quarantine");
+    }
+
+    private static async Task RunOwnerLifetimeAsync()
+    {
+        var gate = new CefBrokerOperationGate();
+        object owner = new();
+        object? currentOwner = owner;
+        var old = new CefLibraryCommitCoordinator(gate, () => ReferenceEquals(owner, currentOwner));
+        var store = Guid.NewGuid();
+        byte[] root = RandomNumberGenerator.GetBytes(32);
+        byte[] blob = "owner-lifetime-root"u8.ToArray();
+        var genesis = CefLibraryAnchorState.CreateGenesis(store, blob);
+        try
+        {
+            using var staleKey = CefLibraryKeyLease.Open(store, root, () => true);
+            int attempts = 0;
+            Task<CefLibraryCommitResult> Attempt(CefLibraryCommitCoordinator coordinator, CefLibraryKeyLease key) =>
+                coordinator.CommitAsync(key, () => true, _ =>
+                {
+                    attempts++;
+                    return CefLibraryCommitResult.Committed;
+                });
+            Task<CefLibraryCommitResult> queued;
+            await gate.WaitAsync();
+            try
+            {
+                queued = Attempt(old, staleKey);
+                Check(!queued.IsCompleted, "Owner-bound request bypassed broker gate.");
+                old.Revoke(); // same serialized path as explicit lock/session clear
+                currentOwner = new object();
+            }
+            finally { gate.Release(); }
+            Check(await queued.WaitAsync(TimeSpan.FromSeconds(5)) == CefLibraryCommitResult.Refused &&
+                staleKey.IsRevoked && attempts == 0, "Retired owner admitted queued commit.");
+            currentOwner = owner; // matching snapshot must never revive old lifetime
+            using var oldRetry = CefLibraryKeyLease.Open(store, root, () => true);
+            Check(await Attempt(old, oldRetry) == CefLibraryCommitResult.Refused &&
+                oldRetry.IsRevoked && attempts == 0, "Retired owner lifetime revived.");
+
+            object freshOwner = new();
+            currentOwner = freshOwner;
+            var fresh = new CefLibraryCommitCoordinator(gate, () => ReferenceEquals(freshOwner, currentOwner));
+            using var freshKey = CefLibraryKeyLease.Open(store, root, () => true);
+            var storage = new Storage(genesis, freshKey);
+            storage.OnStage = () => currentOwner = null; // lost live authority after durable stage
+            var interrupted = await fresh.CommitAsync(freshKey, () => true, current =>
+                new CefLibraryCommitTransaction().Commit(freshKey, genesis, blob, "owner stage"u8, storage, current));
+            Check(interrupted == CefLibraryCommitResult.RecoveryRequired && freshKey.IsRevoked &&
+                storage.Stage is not null && storage.Files.Count == 0 && storage.Anchor.Matches(genesis),
+                "Owner loss during stage failed to preserve evidence.");
+            currentOwner = freshOwner;
+            using var retryKey = CefLibraryKeyLease.Open(store, root, () => true);
+            Check(await Attempt(fresh, retryKey) == CefLibraryCommitResult.RecoveryRequired &&
+                retryKey.IsRevoked && attempts == 0, "Owner recovery quarantine was bypassed.");
+
+            CefLibraryCommitCoordinator? reentrant = null;
+            reentrant = new CefLibraryCommitCoordinator(gate, () => { reentrant!.Revoke(); return true; });
+            using var reentrantKey = CefLibraryKeyLease.Open(store, root, () => true);
+            Check(await Attempt(reentrant, reentrantKey) == CefLibraryCommitResult.Refused &&
+                reentrantKey.IsRevoked && attempts == 0, "Reentrant owner revocation accepted.");
+        }
+        finally { CryptographicOperations.ZeroMemory(root); }
+        Console.WriteLine("PASS: owner-bound library lifetime, queued retirement and stage interruption");
     }
 
     internal static void Run()
