@@ -592,7 +592,7 @@ foreach ($mode in @('valid','original-refusal','stage-refusal','installed-refusa
 
 # Owner lifecycle orchestration tests: no real processes or volume changes.
 . (Join-Path $PSScriptRoot '..\vm\cef-recovery-owner-vm-trial.ps1')
-foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure','no-attach','no-detach','exit-failure','broker-change','disable-failure','stop-failure','final-idle-failure')) {
+foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure','no-attach','no-detach','exit-failure','broker-change','disable-failure','stop-failure','final-idle-failure','missing-evidence','invalid-evidence')) {
     $script:ownerTrialEvents = [Collections.Generic.List[string]]::new()
     $script:ownerTrialBrokerReads = 0
     $invoke = {
@@ -616,7 +616,8 @@ foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure
             Check ($brokerId -eq 123) 'expected broker identity passed to observer'
             if ($mode -eq 'observe-failure') { throw 'Synthetic observer refusal.' }
             return [pscustomobject]@{ownerPid=321;exitCode=[int]($mode -eq 'exit-failure');
-                attachedObserved=($mode -ne 'no-attach');detachedObserved=($mode -ne 'no-detach')}
+                attachedObserved=($mode -ne 'no-attach');detachedObserved=($mode -ne 'no-detach');
+                brokerEvidenceSha256=$(if ($mode -eq 'missing-evidence') { $null } elseif ($mode -eq 'invalid-evidence') { 'invalid' } else { 'e'*64 })}
         } {
             $script:ownerTrialEvents.Add('disable')
             if ($mode -eq 'disable-failure') { throw 'Synthetic disable failure.' }
@@ -627,6 +628,9 @@ foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure
             param($name,$record)
             $script:ownerTrialEvents.Add($name)
             Check ($record.startupEnabled -eq $false -and $record.recoveryTest -ceq 'NOT RUN') 'owner trial never claims recovery'
+            if ($name -eq '02-owner-observed.json') {
+                Check ($record.brokerAuthorityCorrelated -eq $true -and $record.brokerEvidenceSha256 -ceq ('e'*64)) 'correlated broker evidence retained'
+            }
             if ($name -ne '01-intent.json') {
                 Check ($record.independentAuthorityProof -is [bool] -and -not $record.independentAuthorityProof) 'owner trial is not independent authority proof'
             }
@@ -645,3 +649,33 @@ foreach ($mode in @('valid','preflight-failure','start-failure','observe-failure
         }
     }
 }
+
+
+# Correlate a separate broker observation with retained process identities.
+$intentSha = 'a'*64
+$brokerTime = [long]133900000000000000
+$ownerTime = $brokerTime + [long]10000000
+$expectedReceipt = [ordered]@{kind='VEIL-CEF-VM-OWNER-OBSERVATION-1';intentSha256=$intentSha;
+    brokerPid=123;brokerCreatedFileTime=$brokerTime;ownerPid=321;ownerCreatedFileTime=$ownerTime;
+    ownerSessionId=2;result='authenticated-owner-observed';startupEnabled=$false;recoveryTest='NOT RUN'}
+$validate = { param($receipt) Assert-VeilRecoveryOwnerVmEvidence $receipt $intentSha 123 $brokerTime 321 $ownerTime 2 }
+& $validate ([pscustomobject]$expectedReceipt)
+Check (Refused { & $validate $null }) 'missing broker receipt refused'
+foreach ($field in $expectedReceipt.Keys) {
+    $copy = [ordered]@{}
+    foreach ($name in $expectedReceipt.Keys) { $copy[$name] = $expectedReceipt[$name] }
+    $copy[$field] = switch ($field) {
+        'startupEnabled' { $true }
+        'brokerPid' { 124 }
+        'ownerPid' { 322 }
+        'brokerCreatedFileTime' { $brokerTime + [long]1 }
+        'ownerCreatedFileTime' { $ownerTime + [long]1 }
+        'ownerSessionId' { 3 }
+        default { 'wrong' }
+    }
+    Check (Refused { & $validate ([pscustomobject]$copy) }) "wrong receipt field refused: $field"
+}
+$extraReceipt = [ordered]@{}
+foreach ($name in $expectedReceipt.Keys) { $extraReceipt[$name] = $expectedReceipt[$name] }
+$extraReceipt['extra'] = $true
+Check (Refused { & $validate ([pscustomobject]$extraReceipt) }) 'unexpected receipt field refused'
