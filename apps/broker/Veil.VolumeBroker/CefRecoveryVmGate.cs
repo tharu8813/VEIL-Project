@@ -56,16 +56,26 @@ internal static class CefRecoveryVmGate
         AdminOnlyFile.RequireProtectedExecutable(exe);
         AdminOnlyFile.RequireProtectedExecutable(dll);
         AdminOnlyFile.RequireProtectedExecutable(marker);
+        using var cryptography = machine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography", writable: false);
+        if (cryptography?.GetValue("MachineGuid") is not string machineGuid ||
+            !Guid.TryParse(machineGuid, out Guid guest) || guest == Guid.Empty)
+            throw new UnauthorizedAccessException("VM instance identity unavailable.");
+        using var executable = new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var image = new FileStream(dll, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var approval = new FileStream(marker, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Native.RequireCanonicalSingleLinkImage(executable.SafeFileHandle, exe);
         Native.RequireCanonicalSingleLinkImage(image.SafeFileHandle, dll);
         Native.RequireCanonicalSingleLinkImage(approval.SafeFileHandle, marker);
-        if (image.Length is <= 0 or > 16777216 || approval.Length != 32)
+        if (executable.Length is <= 0 or > 16777216 || image.Length is <= 0 or > 16777216 || approval.Length != 88)
             throw new UnauthorizedAccessException("Invalid VM candidate binding.");
-        byte[] expected = new byte[32];
+        byte[] expected = new byte[88];
         approval.ReadExactly(expected);
-        if (approval.ReadByte() != -1 || !CryptographicOperations.FixedTimeEquals(expected, SHA256.HashData(image)))
-            throw new UnauthorizedAccessException("VM candidate digest mismatch.");
+        if (approval.ReadByte() != -1 || !expected.AsSpan(0, 8).SequenceEqual("VEILVMR1"u8) ||
+            new Guid(expected.AsSpan(8, 16)) != guest ||
+            !CryptographicOperations.FixedTimeEquals(expected.AsSpan(24, 32), SHA256.HashData(executable)) ||
+            !CryptographicOperations.FixedTimeEquals(expected.AsSpan(56, 32), SHA256.HashData(image)))
+            throw new UnauthorizedAccessException("VM candidate digest or instance mismatch.");
+        Native.RequireCanonicalSingleLinkImage(executable.SafeFileHandle, exe);
         Native.RequireCanonicalSingleLinkImage(image.SafeFileHandle, dll);
         Native.RequireCanonicalSingleLinkImage(approval.SafeFileHandle, marker);
         AdminOnlyFile.RequireProtectedExecutable(marker);
