@@ -669,6 +669,7 @@ CefLibraryEnrollmentWindowsFixture.Run();
 CefLibraryEnrollmentApprovalTests.Run();
 CefLibraryRecoveryJournalRegistryTests.Run();
 CefLibraryRecoveryClaimRegistryTests.Run();
+CefLibraryRecoveryReviewerTrustTests.Run();
 CefLibraryJournalCrashFixture.Run(fixtureVolume);
 string fixtureWindows = Path.Combine(driveRoot, "veil-synthetic-system-" + Guid.NewGuid().ToString("N"));
 CefLibraryInitializationWindowsFixture.Run(fixtureVolume, fixtureStatus, fixtureWindows);
