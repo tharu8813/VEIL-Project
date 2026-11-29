@@ -254,6 +254,73 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
         }
     }
 
+    // Explicit existing-store finalization only. All leases are nested
+    // under the same synchronous journal writer mutex; no startup caller.
+    internal CefLibraryRecoveryFinalizationResult FinalizeRecoveryInstalled(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, ReadOnlyMemory<byte> registration, Func<bool> transactionCurrent)
+    {
+        RequireServiceIdentity();
+        return FinalizeRecoveryBound(profile, access, registration, transactionCurrent,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check),
+            check => CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenInstalled(check),
+            (evidence, trust, check) => CefLibraryRecoveryPackageLease.OpenInstalled(evidence, trust, check),
+            (evidence, check) => CefLibraryAnchorRegistryReader.RecoveryClaimLease.OpenInstalled(evidence, check));
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal CefLibraryRecoveryFinalizationResult FinalizeRecoveryFixture(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, ReadOnlyMemory<byte> registration, Func<bool> transactionCurrent,
+        Guid fixture, SecurityIdentifier sid, string packageDirectory)
+    {
+        if (fixtureSid?.Value != sid.Value) throw new UnauthorizedAccessException("Fixture root identity mismatch.");
+        return FinalizeRecoveryBound(profile, access, registration, transactionCurrent,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture, sid.Value, store, blob, check),
+            check => CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenFixture(fixture, sid.Value, check),
+            (evidence, trust, check) => CefLibraryRecoveryPackageLease.OpenFixture(packageDirectory, evidence, sid, check, trust.ReadTrustedDigest),
+            (evidence, check) => CefLibraryAnchorRegistryReader.RecoveryClaimLease.OpenFixture(fixture, sid.Value, evidence, check));
+    }
+#endif
+
+    private CefLibraryRecoveryFinalizationResult FinalizeRecoveryBound(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, ReadOnlyMemory<byte> registration, Func<bool> transactionCurrent,
+        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease> openJournal,
+        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease> openTrust,
+        Func<CefLibraryRecoveryEvidence, CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease, Func<bool>, CefLibraryRecoveryPackageLease> openPackage,
+        Func<CefLibraryRecoveryEvidence, Func<bool>, CefLibraryAnchorRegistryReader.RecoveryClaimLease> openClaims)
+    {
+        var receipt = CefLibraryRecoveryFinalizationResult.Refused;
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                return transactionCurrent();
+            }
+            if (!Current() || registration.Length is <= 0 or > 16384) return receipt;
+            using var journal = openJournal(Current);
+            using var inspection = profile.InspectLibraryRecoveryEvidence(ReadAnchor());
+            inspection.RequireUserAccess(access);
+            receipt = inspection.FinalizeEvidence(Key, store, blob, ReadAnchor, journal, (reviewed, storage, check) =>
+            {
+                using var trust = openTrust(check);
+                using var package = openPackage(reviewed, trust, check);
+                using var claims = openClaims(reviewed, check);
+                receipt = new CefLibraryRecoveryFinalization().Run(Key, store, blob, registration.Span,
+                    storage, journal, package, claims, check);
+                return receipt;
+            }, Current);
+            return receipt;
+        }
+        catch when (receipt is CefLibraryRecoveryFinalizationResult.Finalized or
+            CefLibraryRecoveryFinalizationResult.CompletionUncertain or CefLibraryRecoveryFinalizationResult.RecoveryRequired)
+        {
+            // Preserve the irreversible outcome across disposal exceptions.
+            return receipt;
+        }
+        finally { retired = true; key?.Revoke(); }
+    }
+
     // One synchronous operation under the external broker gate. The
     // caller must retain verified user/registered profile custody and a
     // stage-safe authority callback (no general tree walk during writes).
