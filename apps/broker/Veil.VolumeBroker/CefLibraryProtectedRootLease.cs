@@ -205,6 +205,129 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
         }
     }
 
+    // One synchronous operation under the external broker gate. The
+    // caller must retain verified user/registered profile custody and a
+    // stage-safe authority callback (no general tree walk during writes).
+    internal CefLibraryCommitResult CommitInstalled(CefProtectedProfileLease.LibraryAppendAccess access,
+        ReadOnlySpan<byte> payload, Func<bool> transactionCurrent)
+    {
+        RequireServiceIdentity();
+        return CommitBound(access, payload, transactionCurrent,
+            (expected, published, check) => CefLibraryAnchorRegistryReader.AdvanceExisting(expected, blob,
+                Key, published, check) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved);
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal CefLibraryCommitResult CommitFixture(CefProtectedProfileLease.LibraryAppendAccess access,
+        ReadOnlySpan<byte> payload, Func<bool> transactionCurrent, Guid fixture, string sid)
+    {
+        if (fixtureSid?.Value != sid) throw new UnauthorizedAccessException("Fixture root identity mismatch.");
+        return CommitBound(access, payload, transactionCurrent,
+            (expected, published, check) => CefLibraryAnchorRegistryReader.AdvanceFixture(fixture, sid, expected,
+                blob, Key, published, check) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved);
+    }
+#endif
+
+    private delegate bool AdvanceBoundAnchor(CefLibraryAnchorState expected, ReadOnlySpan<byte> published,
+        Func<bool> current);
+
+    private CefLibraryCommitResult CommitBound(CefProtectedProfileLease.LibraryAppendAccess access,
+        ReadOnlySpan<byte> payload, Func<bool> transactionCurrent, AdvanceBoundAnchor advance)
+    {
+        ArgumentNullException.ThrowIfNull(access);
+        ArgumentNullException.ThrowIfNull(transactionCurrent);
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                return access.RequireCurrent() && transactionCurrent();
+            }
+            if (!Current()) return CefLibraryCommitResult.Refused;
+            var expected = ReadAnchor();
+            using var storage = new BoundCommitStorage(this, access, expected, Current, advance);
+            return new CefLibraryCommitTransaction().Commit(Key, expected, blob, payload, storage, Current);
+        }
+        catch
+        {
+            retired = true;
+            key?.Revoke();
+            throw;
+        }
+    }
+
+    private sealed class BoundCommitStorage(CefLibraryProtectedRootLease owner,
+        CefProtectedProfileLease.LibraryAppendAccess access, CefLibraryAnchorState expected,
+        Func<bool> current, AdvanceBoundAnchor advance) : ICefLibraryCommitStorage, IDisposable
+    {
+        private CefProtectedDirectoryLease.LibraryStage? stage;
+        private int phase;
+        private bool disposed;
+
+        private string[] Observe()
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (!current()) throw new UnauthorizedAccessException("Bound commit authority lost.");
+            return access.Observe(expected.Generation, phase);
+        }
+
+        public CefLibraryAnchorState ReadAnchor()
+        {
+            _ = Observe();
+            return owner.ReadAnchor();
+        }
+
+        public IEnumerable<string> ReadNames() => Observe();
+
+        public byte[]? ReadOwnedGeneration(int generation)
+        {
+            _ = Observe();
+            if (generation >= 1 && generation <= expected.Generation)
+                return access.ReadPrefix(generation);
+            if (phase == 2 && generation == expected.Generation + 1 && stage is not null)
+                return stage.ReadPublished(generation);
+            throw new InvalidDataException("Unretained bound commit generation.");
+        }
+
+        public void StageNew(int generation, ReadOnlySpan<byte> encoded)
+        {
+            if (phase != 0 || stage is not null || generation != expected.Generation + 1)
+                throw new InvalidOperationException("Unexpected bound commit stage.");
+            _ = Observe();
+            stage = access.CreateStage(generation, encoded, current);
+            phase = 1;
+            _ = Observe();
+        }
+
+        public void PublishNew(int generation)
+        {
+            if (phase != 1 || stage is null || generation != expected.Generation + 1)
+                throw new InvalidOperationException("Unexpected bound commit publication.");
+            _ = Observe();
+            stage.Publish();
+            phase = 2;
+            _ = Observe();
+        }
+
+        public bool AdvanceAnchor(CefLibraryAnchorState original, ReadOnlySpan<byte> published)
+        {
+            if (phase != 2 || stage is null || !expected.Matches(original))
+                throw new InvalidOperationException("Unexpected bound commit anchor.");
+            _ = Observe();
+            // Keep the actual published handle through flush and exact
+            // registry readback. Never trust bytes from an external path.
+            return advance(original, published, () => { _ = Observe(); return current(); });
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            stage?.Dispose();
+        }
+    }
+
     private static byte[] Unprotect(Guid store, byte[] protectedRoot)
     {
         byte[] entropy = new byte[16 + "VEIL-CEF-ROOT-DPAPI-v1"u8.Length];
