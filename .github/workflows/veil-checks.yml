@@ -62,6 +62,40 @@ jobs:
           dotnet run --project tests/security/CefProcessBindingCheck/CefProcessBindingCheck.csproj -c CefDiagnostic -- --diagnostic-wire-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Compile recovery VM candidate and verify isolation outside install
+        shell: pwsh
+        run: |
+          dotnet build apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj -c CefRecoveryVm --no-restore --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root = 'apps/broker/Veil.VolumeBroker/bin'
+          $candidate = Resolve-Path "$root/CefRecoveryVm/net10.0-windows/Veil.VolumeBroker.dll"
+          $release = Resolve-Path "$root/Release/net10.0-windows/Veil.VolumeBroker.dll"
+          $marker = 'VEIL CEF Recovery VM Validation Only'
+          if ([Diagnostics.FileVersionInfo]::GetVersionInfo($candidate.Path).ProductName -cne $marker -or
+              [Diagnostics.FileVersionInfo]::GetVersionInfo($release.Path).ProductName -ceq $marker) {
+            throw 'Recovery VM build marker mismatch.'
+          }
+          $exe = Join-Path (Split-Path $candidate.Path) 'Veil.VolumeBroker.exe'
+          foreach ($argsText in @('--unknown','--service','--cef-recovery-export --confirm-maintenance','--cef-recovery-finalize --confirm-maintenance')) {
+            $child = Start-Process -FilePath $exe -ArgumentList $argsText -PassThru
+            try {
+              if (-not $child.WaitForExit(10000)) { $child.Kill(); throw 'VM candidate refusal timed out.' }
+              if ($child.ExitCode -ne 2) { throw "Expected VM refusal exit 2, got $($child.ExitCode)." }
+            } finally { $child.Dispose() }
+          }
+          . ./scripts/package-common.ps1
+          $refused = $false
+          # Build output layout mirrors a Broker subdirectory only in a temporary fixture.
+          $lab = Join-Path $env:RUNNER_TEMP ('veil-vm-marker-' + [guid]::NewGuid().ToString('N'))
+          try {
+            [void][IO.Directory]::CreateDirectory((Join-Path $lab 'Broker'))
+            Copy-Item -LiteralPath $candidate.Path -Destination (Join-Path $lab 'Broker/Veil.VolumeBroker.dll')
+            try { Assert-VeilNotRecoveryVmBroker $lab } catch { $refused = $true }
+            if (-not $refused) { throw 'Ordinary package accepted VM candidate.' }
+            Copy-Item -LiteralPath $release.Path -Destination (Join-Path $lab 'Broker/Veil.VolumeBroker.dll') -Force
+            Assert-VeilNotRecoveryVmBroker $lab
+          } finally { Remove-Item -LiteralPath $lab -Recurse -Force }
+
       - name: Compile isolated CEF preflight entry and verify refusal outside install
         shell: pwsh
         run: |
