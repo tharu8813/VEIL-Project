@@ -50,3 +50,25 @@ function Read-VeilLibraryReviewBytes([IO.FileStream]$Stream,[int]$Limit) {
     if ($Stream.ReadByte() -ne -1 -or $Stream.Length -ne $bytes.Length) { throw 'Review input changed.' }
     return ,$bytes
 }
+
+
+# Public review inputs only. A detached image hash and an empty prepared
+# namespace cannot prove that the image has no historical library data.
+function Get-VeilLibraryReviewInputs([byte[]]$Registration,[guid]$StoreId,[byte[]]$ImageDigest) {
+    if ($StoreId -eq [guid]::Empty -or $Registration.Length -lt 1 -or $Registration.Length -gt 16384 -or
+        $ImageDigest.Length -ne 32 -or @($ImageDigest | Where-Object { $_ -ne 0 }).Count -eq 0) {
+        throw 'Invalid enrollment review input.'
+    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [pscustomobject]@{
+            kind='VEIL-CEF-ENROLLMENT-REVIEW-INPUTS-1'
+            storeId=$StoreId.ToString('N')
+            registrationSha256=[BitConverter]::ToString($sha.ComputeHash($Registration)).Replace('-','').ToLowerInvariant()
+            imageSha256=[BitConverter]::ToString($ImageDigest).Replace('-','').ToLowerInvariant()
+            historicalFreshnessVerified=$false
+            approvalIssued=$false
+            startupEnabled=$false
+        }
+    } finally { $sha.Dispose() }
+}
