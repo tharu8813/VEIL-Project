@@ -2019,3 +2019,21 @@ test('service root enrollment uses explicit fresh authority and retains create-o
     assert.doesNotMatch(enrollment, /FileMode.OpenOrCreate|FileMode.Truncate|File.Delete|Directory.CreateDirectory|RegistryHive.CurrentUser/);
     assert.doesNotMatch(broker, /EnrollInstalled\(|EnrollExplicitly\(/);
 });
+
+
+test('dormant explicit enrollment is serialized with authenticated owner retirement', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const transaction = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentTransaction.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefLibraryEnrollmentCoordinatorTests.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(broker, /libraryEnrollmentCoordinator = new CefLibraryEnrollmentCoordinator\(\s*\(\) => ReferenceEquals\(authenticatedGeneration, authority\) &&\s*CandidateAuthorityCurrent\(libraryGeneration\)\)/);
+    assert.match(broker, /libraryEnrollmentCoordinator\?\.Revoke\(\);\s*libraryEnrollmentCoordinator = null;\s*authenticatedGeneration\?\.Revoke\(\)/);
+    const entry = broker.slice(broker.indexOf('private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync'), broker.indexOf('private static string? LockCode'));
+    assert.match(entry, /await serial.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\)[\s\S]*?coordinator.EnrollUnderGate\(\(\) => IdleOwner\(\) && independentlyFresh\(\), current =>/);
+    assert.match(entry, /LaunchTokenLease.Acquire\(ownerHandle, owner\)[\s\S]*?token.RequireCurrent\(\);[\s\S]*?CefRegisteredProfileLease.OpenInstalled\(config.VolumeId, config.VolumeGuid,\s*config.PipeName, backend.Status, Current\);[\s\S]*?profile.GetEnvironmentSnapshot\(token\);[\s\S]*?profile.EnrollLibraryExplicitly\(Current\)/);
+    assert.match(entry, /result == CefLibraryEnrollmentResult.RecoveryRequired[\s\S]*?ClearAuthenticatedOwner\(\);[\s\S]*?finally \{ serial.Release\(\); \}/);
+    assert.match(transaction, /if \(recoveryRequired\) return CefLibraryEnrollmentResult.RecoveryRequired;[\s\S]*?if \(retired \|\| attempted \|\| cancellation.IsCancellationRequested\)[\s\S]*?attempted = true;[\s\S]*?var result = enroll\(Current\);[\s\S]*?finally \{ Revoke\(\); \}/);
+    assert.match(fixture, /Canceled enrollment reached storage[\s\S]*?Revoked queued enrollment reached storage[\s\S]*?Missing independent freshness permitted enrollment or retry[\s\S]*?Duplicate enrollment executed[\s\S]*?Interrupted enrollment admitted retry[\s\S]*?Late cancellation changed exact receipt[\s\S]*?Reentrant owner retirement bypassed[\s\S]*?Thrown enrollment did not quarantine/);
+    assert.equal([...broker.matchAll(/\bEnrollRegisteredLibraryAsync\(/g)].length, 1);
+    assert.doesNotMatch(protocol, /EnrollRegisteredLibrary|EnrollLibraryExplicitly|CefLibraryEnrollment/);
+});
