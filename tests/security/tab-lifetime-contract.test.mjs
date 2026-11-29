@@ -1007,3 +1007,18 @@ test('CEF native keyboard commands use opt-in view-bound deferred host dispatch'
     assert.match(cefTabbed, /tab.Closing = true;\s*tab.View.BrowserShortcutRequested = null;/);
     assert.match(cefTabbed, /case CefDevelopmentShortcut.Escape:\s*if \(tab.View.IsPageFullScreen == true\) await ExitActivePageFullscreenAsync\(\);[\s\S]*?else StopActiveNavigation\(\);/);
 });
+
+
+test('CEF development tab management keeps HWNDs parented and uses normal close lifecycle', () => {
+    assert.match(cefTabbed,/header.Click \+= \(_, _\) => Select\(tab\);\s*AttachTabMenu\(tab\);/);
+    assert.match(cefTabbed,/private void AttachTabMenu\(Tab tab\)[\s\S]*?left.IsEnabled = CanMoveTab\(tab, -1\);[\s\S]*?right.IsEnabled = CanMoveTab\(tab, 1\);[\s\S]*?closeOthers.Click \+= \(_, _\) => CloseOtherTabs\(tab\);[\s\S]*?MouseButton.Middle[\s\S]*?RequestClose\(tab\);/);
+    assert.match(cefTabbed,/private bool CanMoveTab\(Tab tab, int direction\)[\s\S]*?!AcceptTabEvent\(tab\) \|\| direction is not \(1 or -1\)[\s\S]*?target >= 0 && target < tabs.Count && !tabs\[target\].Closing/);
+    const move = cefTabbed.slice(cefTabbed.indexOf('private bool MoveTab('), cefTabbed.indexOf('private void CloseOtherTabs('));
+    assert.match(move,/if \(!CanMoveTab\(tab, direction\)\) return false;[\s\S]*?shortcutEpoch = new\(\);\s*tabs.RemoveAt\(index\);\s*tabs.Insert\(target, tab\);\s*strip.Children.Remove\(tab.Header\);\s*strip.Children.Insert\(target, tab.Header\);/);
+    assert.doesNotMatch(move,/pages\.Children|\.Dispose\(|CreateView\(|\.Navigate\(|Select\(/);
+    assert.match(cefTabbed,/private void CloseOtherTabs\(Tab keep\)\s*\{\s*if \(!AcceptTabEvent\(keep\)\) return;\s*Select\(keep\);\s*foreach \(var tab in tabs.ToArray\(\)\)\s*if \(!ReferenceEquals\(tab, keep\) && !tab.Closing\) RequestClose\(tab\);/);
+    assert.match(cefTabbed,/private Tab\? AdjacentTab\(int removedIndex\) =>\s*tabs.Skip\(removedIndex\).FirstOrDefault\(candidate => !candidate.Closing\) \?\?\s*tabs.Take\(removedIndex\).LastOrDefault\(candidate => !candidate.Closing\);/);
+    assert.match(cefTabbed,/int removedIndex = tabs.IndexOf\(tab\);\s*tabs.RemoveAt\(removedIndex\);[\s\S]*?var next = AdjacentTab\(removedIndex\);/);
+    assert.match(cefTabbed,/Tab header reorder preserved both HWND identities and active navigation/);
+    assert.match(cefTabbed,/Close other tabs retained the selected view and requested normal closure/);
+});
