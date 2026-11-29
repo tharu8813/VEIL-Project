@@ -1803,7 +1803,7 @@ test('Windows commit fixture uses disposable real files and HKCU anchor without 
     const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
     const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
-    assert.match(fixture, /FileMode.CreateNew[\s\S]*?file.Flush\(flushToDisk: true\)[\s\S]*?File.Move\(Name\(generation, true\), Name\(generation\), overwrite: false\)/);
+    assert.match(fixture, /LibraryStageFixture.Create\(directory, volume,[\s\S]*?stage.Publish\(\)/);
     assert.match(fixture, /AdvanceFixture\(fixture, sid, expected, blob,[\s\S]*?interruptAfterWrite: fault == "anchor-write"/);
     assert.match(fixture, /RegistryHive.CurrentUser, RegistryView.Registry64[\s\S]*?Directory.CreateTempSubdirectory\("veil-cef-commit-"\)[\s\S]*?EnrollFixture\(/);
     assert.match(fixture, /Windows commit did not preserve interruption evidence[\s\S]*?using var reopened = CefLibraryKeyLease.Open[\s\S]*?Unexpected reopened Windows recovery state[\s\S]*?Second Windows generation append failed/);
@@ -1829,4 +1829,23 @@ test('retained recovery snapshot pins real committed file identities and refuses
     assert.match(program, /CreateHardLinkW\(linkedGeneration, GenerationPath\(1\), IntPtr.Zero\)[\s\S]*?Reject\(\(\) => CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open/);
     assert.doesNotMatch(snapshot, /FileMode.Create|FileMode.Truncate|File\.Move|File\.Delete|File\.Write/);
     assert.doesNotMatch(broker, /LibraryRecoverySnapshot/);
+});
+
+
+test('retained stage fixture writes, flushes, renames and reads the original source handle only', async () => {
+    const pin = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedDirectoryLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
+    const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const start = pin.indexOf('internal sealed class LibraryStageFixture');
+    const end = pin.indexOf('// Synthetic Windows handle experiment only.', start);
+    assert.ok(start > pin.indexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST') && end > start && end < pin.indexOf('#endif'));
+    const stage = pin.slice(start, end);
+    assert.match(stage, /CreateFileW\(Path.Combine\(root, name\), 0xC0010000, FileShare.None,\s*IntPtr.Zero, FileMode.CreateNew, 0x00200000[\s\S]*?stage.RequireCurrent\(\);\s*RandomAccess.Write\(source, encoded, 0\);\s*RandomAccess.FlushToDisk\(source\);\s*stage.RequireCurrent\(\)/);
+    assert.match(stage, /attempted = true;[\s\S]*?RequireCurrent\(\);[\s\S]*?NtSetInformationFile\(source, out _, buffer, \(uint\)buffer.Length, 10\)[\s\S]*?published = true;\s*RequireCurrent\(\);\s*RandomAccess.FlushToDisk\(source\)/);
+    assert.match(stage, /RandomAccess.GetLength\(source\)[\s\S]*?RandomAccess.Read\(source, bytes.AsSpan\(offset\), offset\)[\s\S]*?RequireCurrent\(\);\s*return bytes/);
+    assert.doesNotMatch(stage, /buffer\[0\]\s*=|File\.Move|File\.Delete|FileMode.OpenOrCreate|FileMode.Truncate/);
+    assert.match(fixture, /stage.ReadPublished\(generation\)[\s\S]*?Retained stage permitted competing write[\s\S]*?Retained publication permitted delete before anchor write[\s\S]*?storage.Dispose\(\);/);
+    assert.match(program, /Retained stage collision modified evidence[\s\S]*?Revoked stage publication modified evidence/);
+    assert.doesNotMatch(broker, /LibraryStageFixture/);
 });
