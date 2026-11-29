@@ -270,3 +270,17 @@ test('VM enrollment detached observation is read-only and not enrollment authori
     assert.match(approval,/RequireDetachedImage\([\s\S]*?RequireReview\(approval, review, store, registration\)[\s\S]*?FixedTimeEquals\(review.Slice\(56, 32\), observedDigest\)/);
     assert.doesNotMatch(preflight,/FileMode.Create|File.Write|\.Attach\(|\.Unlock\(|\.Detach\(|ClaimInstalled\(|EnrollRegisteredLibraryAsync\(|EnrollLibraryExplicitly\(|BrokerService.Run\(/);
 });
+
+
+test('VM-only native image identity samples guard attach and unlock without enrollment authority', async () => {
+    const native = await readFile('apps/broker/Veil.VolumeBroker/Native.cs','utf8');
+    const backend = await readFile('apps/broker/Veil.VolumeBroker/Backends.cs','utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryEnrollmentApprovalTests.cs','utf8');
+    assert.match(native,/#if VEIL_CEF_RECOVERY_VM \|\| VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?RegisteredImageIdentity\(uint VolumeSerial, ulong FileIndex\)[\s\S]*?readAttributes = 0x80, shareReadWrite = 3[\s\S]*?RequireCanonicalSingleLinkImage\(handle, path\)[\s\S]*?GetFileInformationByHandle[\s\S]*?info.IndexHigh[\s\S]*?info.VolumeSerial/);
+    assert.match(backend,/#if VEIL_CEF_RECOVERY_VM[\s\S]*?RequireAttachedImage\(\)[\s\S]*?RequireRegisteredImageIdentity\(config.ImagePath, expected\)[\s\S]*?catch \{ attachedImage = null; throw; \}/);
+    assert.match(backend,/#if VEIL_CEF_RECOVERY_VM\s*attachedImage = null;[\s\S]*?using var pin = Native.OpenRegisteredImageIdentity\(config.ImagePath\)[\s\S]*?ObserveRegisteredImageIdentity\(pin, config.ImagePath\)[\s\S]*?Native.AttachRegisteredImage\(config.ImagePath, config.UserSid\)[\s\S]*?ObserveRegisteredImageIdentity\(pin, config.ImagePath\) != expected[\s\S]*?RequireRegisteredImageIdentity\(config.ImagePath, expected\)[\s\S]*?attachedImage = expected;\s*#else\s*Native.AttachRegisteredImage\(config.ImagePath, config.UserSid\);\s*#endif/);
+    assert.match(backend,/public void Detach\(\)\s*\{\s*#if VEIL_CEF_RECOVERY_VM\s*attachedImage = null;\s*#endif[\s\S]*?Dismount-DiskImage/);
+    assert.match(backend,/public bool Unlock\(ReadOnlySpan<char> secret\)\s*\{\s*#if VEIL_CEF_RECOVERY_VM\s*_ = RequireAttachedImage\(\);\s*#endif\s*string result = Run[\s\S]*?#if VEIL_CEF_RECOVERY_VM\s*_ = RequireAttachedImage\(\);\s*#endif\s*return result.Trim\(\) == "0";/);
+    assert.doesNotMatch(backend,/EnrollRegisteredLibraryAsync|ClaimInstalled\(|EnrollLibraryExplicitly\(/);
+    assert.match(fixture,/CheckRegisteredImageIdentity\(\)[\s\S]*?File.WriteAllText\(image, "changed synthetic bytes"\)[\s\S]*?File.Move\(replacement, image\)[\s\S]*?Reject\(\(\) => Native.RequireRegisteredImageIdentity\(image, expected\)\)/);
+});
