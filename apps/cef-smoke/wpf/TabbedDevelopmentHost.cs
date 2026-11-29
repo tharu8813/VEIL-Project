@@ -94,6 +94,8 @@ internal sealed class TabbedDevelopmentHost
     private readonly bool freshProfileProbe;
     private readonly System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
     private Tab? active;
+    private object shortcutEpoch = new();
+    private bool nativeShortcutQueued;
     private Tab? first, second;
     private ulong firstId, secondId;
     private Task<IReadOnlyList<string>>? emptyDomains, firstDomains, secondDomains;
@@ -255,6 +257,7 @@ internal sealed class TabbedDevelopmentHost
         {
             if (e.Key == Key.Enter) { NavigateAddress(); e.Handled = true; }
         };
+        window.Deactivated += (_, _) => shortcutEpoch = new();
         window.Loaded += (_, _) => first = AddTab();
         window.Closing += (_, e) =>
         {
@@ -293,6 +296,7 @@ internal sealed class TabbedDevelopmentHost
         catch (InvalidOperationException) { status.Text = "Development view limit reached; wait for closing views."; return null; }
         var header = new Button { Content = "New tab", MinWidth = 95, MaxWidth = 240 };
         var tab = new Tab(view, header);
+        view.BrowserShortcutRequested = command => QueueNativeShortcut(tab, command);
         header.Click += (_, _) => Select(tab);
         view.NavigationStarting += (_, request) =>
         {
@@ -371,6 +375,7 @@ internal sealed class TabbedDevelopmentHost
         if (shuttingDown || tab.Closing || !tabs.Contains(tab)) return;
         if (!ReferenceEquals(active, tab))
         {
+            shortcutEpoch = new();
             active?.View.InvalidateFixtureLoginContext();
             tab.View.InvalidateFixtureLoginContext();
             InvalidateFindUi();
@@ -658,6 +663,52 @@ internal sealed class TabbedDevelopmentHost
 
     // WPF-routed keyboard commands only. Native HWND focus routing remains
     // a separate integration task; visible toolbar controls work without it.
+    private bool QueueNativeShortcut(Tab tab, CefDevelopmentShortcut command)
+    {
+        if (!window.IsActive || !AcceptTabEvent(tab) || !ReferenceEquals(active, tab) ||
+            tab.View.NativeHandle == 0 || CefNative.VeilCefClosed(tab.View.NativeHandle) != 0) return false;
+        if (command == CefDevelopmentShortcut.Find && (fixture is null || browserFullscreen)) return false;
+        if (command == CefDevelopmentShortcut.Escape && tab.View.IsPageFullScreen != true &&
+            !browserFullscreen && findBar.Visibility != Visibility.Visible && !CanStopNavigation(tab)) return false;
+        // Never call CEF or destroy its HWND synchronously from a keyboard callback.
+        if (nativeShortcutQueued) return true;
+        nativeShortcutQueued = true;
+        var epoch = shortcutEpoch;
+        ulong id = tab.View.NativeHandle;
+        window.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(async () =>
+        {
+            try
+            {
+                if (!ReferenceEquals(epoch, shortcutEpoch) || !window.IsActive ||
+                    !AcceptTabEvent(tab) || !ReferenceEquals(active, tab) ||
+                    tab.View.NativeHandle != id || CefNative.VeilCefClosed(id) != 0) return;
+                switch (command)
+                {
+                    case CefDevelopmentShortcut.Address: HandleNavigationShortcut(Key.L, ModifierKeys.Control); break;
+                    case CefDevelopmentShortcut.NewTab: HandleNavigationShortcut(Key.T, ModifierKeys.Control); break;
+                    case CefDevelopmentShortcut.CloseTab: HandleNavigationShortcut(Key.W, ModifierKeys.Control); break;
+                    case CefDevelopmentShortcut.NextTab: SelectRelativeTab(1); break;
+                    case CefDevelopmentShortcut.PreviousTab: SelectRelativeTab(-1); break;
+                    case CefDevelopmentShortcut.Reload: HandleNavigationShortcut(Key.F5, ModifierKeys.None); break;
+                    case CefDevelopmentShortcut.Back: HandleNavigationShortcut(Key.Left, ModifierKeys.Alt); break;
+                    case CefDevelopmentShortcut.Forward: HandleNavigationShortcut(Key.Right, ModifierKeys.Alt); break;
+                    case CefDevelopmentShortcut.Find: ShowFindBar(true); break;
+                    case CefDevelopmentShortcut.Fullscreen: SetBrowserFullscreen(!browserFullscreen); break;
+                    case CefDevelopmentShortcut.Escape:
+                        if (tab.View.IsPageFullScreen == true) await ExitActivePageFullscreenAsync();
+                        else if (browserFullscreen) SetBrowserFullscreen(false);
+                        else if (findBar.Visibility == Visibility.Visible) ShowFindBar(false);
+                        else StopActiveNavigation();
+                        break;
+                }
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException)
+            { SetTabStatus(tab, "Browser shortcut unavailable."); }
+            finally { nativeShortcutQueued = false; }
+        }));
+        return true;
+    }
+
     private bool HandleNavigationShortcut(Key key, ModifierKeys modifiers)
     {
         if (shuttingDown) return false;
@@ -727,6 +778,7 @@ internal sealed class TabbedDevelopmentHost
     {
         if (tab.Closing || !tabs.Contains(tab)) return;
         tab.Closing = true;
+        tab.View.BrowserShortcutRequested = null;
         tab.View.InvalidateFixtureLoginContext();
         tab.PendingNavigationId = 0;
         tab.PendingNavigationUrl = "";
