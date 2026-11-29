@@ -169,3 +169,14 @@ test('enrollment review inspection is mutually exclusive with signed approval an
     assert.match(inspection,/ComputeHash\(\$Registration\)[\s\S]*?historicalFreshnessVerified=\$false[\s\S]*?approvalIssued=\$false[\s\S]*?startupEnabled=\$false/);
     assert.doesNotMatch(inspection,/VEILNEW1|ComputeSignature|FileMode|WriteAllBytes|Start-Service/);
 });
+
+
+test('unsigned enrollment review writer cannot publish or sign an approval', async () => {
+    const entry = await readFile('scripts/new-cef-library-enrollment-review.ps1','utf8');
+    const helper = await readFile('scripts/cef-library-review.ps1','utf8');
+    const builder = helper.slice(helper.indexOf('function New-VeilUnsignedLibraryReview'));
+    assert.match(builder,/byte\[\]\]::new\(120\)[\s\S]*?VEILREV1[\s\S]*?StoreId.ToByteArray\(\)[\s\S]*?\$offset = 24[\s\S]*?RegistrationSha256,\$ImageSha256,\$HistoricalEvidenceSha256[\s\S]*?ToByte\(\$digest.Substring/);
+    assert.match(entry,/IndependentlyVerifiedEvidenceSha256[\s\S]*?FileMode\]::Open,[\s\S]*?ComputeHash\(\$stream\)[\s\S]*?Independent evidence digest mismatch[\s\S]*?New-VeilUnsignedLibraryReview[\s\S]*?ShouldProcess[\s\S]*?FileMode\]::CreateNew[\s\S]*?Flush\(\$true\)[\s\S]*?Read-VeilLibraryReviewBytes/);
+    assert.match(entry,/signed=\$false;historicalFreshnessVerified=\$false;approvalIssued=\$false;startupEnabled=\$false/);
+    assert.doesNotMatch(entry+builder,/ComputeSignature|Set-AuthenticodeSignature|VEILNEW1|library-enrollment\.approval|Start-Service|Mount-DiskImage|Remove-Item|FileMode\]::OpenOrCreate/);
+});
