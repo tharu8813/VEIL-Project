@@ -104,7 +104,8 @@ internal static class CefLibraryEnrollmentWindowsFixture
         using var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
         using var software = hive.OpenSubKey("SOFTWARE", writable: true)!;
         foreach (string fault in new[] { "", "denied", "existing-root", "existing-anchor", "existing-generation",
-            "root-write", "revoke-root", "tamper-read", "anchor-create", "anchor-write", "anchor-flush" })
+            "root-write", "revoke-root", "tamper-read", "anchor-create", "anchor-write", "anchor-flush",
+            "shared", "shared-denied", "shared-existing", "shared-anchor", "shared-revoke" })
         {
             var fixture = Guid.NewGuid();
             var store = Guid.NewGuid();
@@ -125,6 +126,45 @@ internal static class CefLibraryEnrollmentWindowsFixture
                 try
                 {
                     byte[] sentinel = "existing enrollment evidence"u8.ToArray();
+                    if (fault.StartsWith("shared", StringComparison.Ordinal))
+                    {
+                        if (fault == "shared-existing") File.WriteAllBytes(rootPath, sentinel);
+                        if (fault == "shared-anchor")
+                            Check(CefLibraryAnchorRegistryReader.EnrollFixture(fixture, sid.Value, store, sentinel,
+                                SHA256.HashData(sentinel), () => true) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+                                "Cannot seed shared adapter anchor.");
+                        bool Fresh() => fault != "shared-denied" &&
+                            (fault != "shared-revoke" || !File.Exists(rootPath));
+                        var receipt = CefLibraryProtectedRootLease.EnrollRootFixture(root, store, fixture, sid, Fresh);
+                        Check(receipt == (fault == "shared" ? CefLibraryEnrollmentResult.Enrolled :
+                            fault == "shared-denied" ? CefLibraryEnrollmentResult.Refused : CefLibraryEnrollmentResult.RecoveryRequired),
+                            "Shared enrollment adapter receipt mismatch: " + fault);
+                        Check(File.Exists(rootPath) == (fault is "shared" or "shared-existing" or "shared-revoke") &&
+                            CefLibraryAnchorRegistryReader.EnrollmentAnchorExistsFixture(fixture, sid.Value, store) ==
+                            (fault is "shared" or "shared-anchor"), "Shared enrollment evidence mismatch: " + fault);
+                        if (fault == "shared-existing")
+                            Check(File.ReadAllBytes(rootPath).SequenceEqual(sentinel), "Shared enrollment overwrote root.");
+                        if (fault == "shared-anchor")
+                            Check(CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, sentinel).Matches(
+                                CefLibraryAnchorState.CreateGenesis(store, sentinel)), "Shared enrollment overwrote anchor.");
+                        if (fault != "shared-denied")
+                        {
+                            byte[]? originalRoot = File.Exists(rootPath) ? File.ReadAllBytes(rootPath) : null;
+                            Check(CefLibraryProtectedRootLease.EnrollRootFixture(root, store, fixture, sid, () => true) ==
+                                CefLibraryEnrollmentResult.RecoveryRequired, "Shared enrollment allowed retry.");
+                            if (originalRoot is not null)
+                                Check(File.ReadAllBytes(rootPath).SequenceEqual(originalRoot), "Shared retry altered root.");
+                        }
+                        if (fault == "shared")
+                        {
+                            using var reopened = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                                bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes));
+                            Check(reopened.ReadAnchor().Generation == 0 &&
+                                reopened.Key.Encode(1, new byte[32], "shared enrollment"u8).Length > 0,
+                                "Shared enrollment failed independent DPAPI reopen.");
+                        }
+                        continue;
+                    }
                     if (fault == "existing-root") File.WriteAllBytes(rootPath, sentinel);
                     if (fault == "existing-generation") File.WriteAllBytes(generationPath, sentinel);
                     if (fault == "existing-anchor")
