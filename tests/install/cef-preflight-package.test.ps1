@@ -64,6 +64,37 @@ function Reject([scriptblock]$Action) {
     if (-not $rejected) { throw ('Invalid preflight package accepted at line {0}: {1}' -f $Action.Ast.Extent.StartLineNumber,$Action.ToString()) }
 }
 try {
+    # Pure registration/ACL checks only: never invoke the installed preparation
+    # or any native directory/registry mutation on the CI runner.
+    . (Join-Path $dir 'cef-library-preparation.ps1')
+    Add-Type -Path (Join-Path $dir 'CefLibraryPreparation.cs')
+    $libraryId = [guid]::NewGuid()
+    $libraryVolume = '\\?\Volume{' + [guid]::NewGuid().ToString() + '}\'
+    $libraryProfile = Join-Path $work 'profile'
+    $libraryPlan = New-VeilLibraryPreparationPlan 'synthetic' $libraryVolume $libraryProfile $libraryId
+    if ($libraryPlan.Count -ne 5 -or $libraryPlan.version -ne 1 -or
+        $libraryPlan.storeId -cne $libraryId.ToString('N') -or $libraryPlan.volumeId -cne 'synthetic' -or
+        $libraryPlan.volumeGuid -cne $libraryVolume -or $libraryPlan.profilePath -cne $libraryProfile) {
+        throw 'Library preparation plan mismatch.'
+    }
+    Reject { New-VeilLibraryPreparationPlan 'synthetic' $libraryVolume $libraryProfile ([guid]::Empty) }
+    Reject { New-VeilLibraryPreparationPlan 'bad id' $libraryVolume $libraryProfile $libraryId }
+    Reject { New-VeilLibraryPreparationPlan 'synthetic' 'bad-volume' $libraryProfile $libraryId }
+    Reject { New-VeilLibraryPreparationPlan 'synthetic' $libraryVolume 'relative' $libraryId }
+    Reject { New-VeilLibraryPreparationPlan 'synthetic' $libraryVolume ($libraryProfile + '\') $libraryId }
+    foreach ($registryAcl in @($false,$true)) {
+        $rights = if ($registryAcl) { 'KA' } else { 'FA' }
+        $descriptor = 'O:BAG:BAD:P(A;;' + $rights + ';;;SY)(A;;' + $rights + ';;;BA)'
+        foreach ($bad in @($false,$true)) {
+            $sddl = if ($bad) { $descriptor + '(A;;GR;;;BU)' } else { $descriptor }
+            $raw = [Security.AccessControl.RawSecurityDescriptor]::new($sddl)
+            $descriptorBytes = New-Object byte[] $raw.BinaryLength
+            $raw.GetBinaryForm($descriptorBytes,0)
+            if ($bad) { Reject { [Veil.Install.LibraryPreparation]::ValidateDescriptor($descriptorBytes,$registryAcl) } }
+            else { [Veil.Install.LibraryPreparation]::ValidateDescriptor($descriptorBytes,$registryAcl) }
+        }
+    }
+    Write-Host 'PASS: library preparation identity and strict descriptor policy (pure)'
     foreach ($file in @('Desktop/Veil.Desktop.exe','Desktop/Veil.Desktop.dll','Desktop/Veil.Desktop.deps.json','Desktop/Veil.Desktop.runtimeconfig.json',
         'Broker/Veil.VolumeBroker.exe','Broker/Veil.VolumeBroker.dll','Broker/Veil.VolumeBroker.deps.json','Broker/Veil.VolumeBroker.runtimeconfig.json',
         'Cef/veil-cef-product.exe','Cef/veil-cef-product.dll','Cef/libcef.dll','Cef/icudtl.dat')) {
