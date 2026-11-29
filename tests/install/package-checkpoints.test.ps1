@@ -327,3 +327,86 @@ foreach ($mode in @('valid','pre-move-failure','post-move-failure','marker-failu
         if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
     }
 }
+
+
+# Exercise unsigned inventory and signed candidate transaction using synthetic
+# runtime bytes and a transient CMS certificate, not Authenticode or live trust.
+Add-Type -AssemblyName System.Security
+. (Join-Path $PSScriptRoot '..\vm\cef-recovery-vm-packaging.ps1')
+$lab = Join-Path ([IO.Path]::GetTempPath()) ('veil-vm-sign-'+[guid]::NewGuid().ToString('N'))
+$rsa = [Security.Cryptography.RSA]::Create(2048)
+$request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=VEIL synthetic candidate',$rsa,
+    [Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
+$certificate = $request.CreateSelfSigned([DateTimeOffset]::Now.AddMinutes(-5),[DateTimeOffset]::Now.AddHours(1))
+try {
+    $source = Join-Path $lab 'unsigned'
+    [void][IO.Directory]::CreateDirectory($source)
+    foreach ($name in $script:VeilRecoveryVmFiles) {
+        [IO.File]::WriteAllText((Join-Path $source $name),$name)
+    }
+    $commit = 'c'*40
+    $manifest = Join-Path $source 'unsigned.json'
+    [IO.File]::WriteAllBytes($manifest,(Get-VeilRecoveryVmManifestBytes $source $commit -Unsigned))
+    $pin = (Get-FileHash -LiteralPath $manifest).Hash.ToLowerInvariant()
+    Check ((Get-VeilRecoveryVmUnsigned $source $commit $pin) -ceq $pin) 'unsigned manifest exact roundtrip'
+    Check (Refused { Get-VeilRecoveryVmUnsigned $source ('d'*40) $pin }) 'wrong source commit refused'
+    Check (Refused { Get-VeilRecoveryVmUnsigned $source $commit ('d'*64) }) 'wrong manifest pin refused'
+    $dll = Join-Path $source 'Veil.VolumeBroker.dll'
+    [IO.File]::AppendAllText($dll,'tampered')
+    Check (Refused { Get-VeilRecoveryVmUnsigned $source $commit $pin }) 'tampered unsigned file refused'
+    [IO.File]::WriteAllText($dll,'Veil.VolumeBroker.dll')
+    $extra = Join-Path $source 'extra.dll'
+    [IO.File]::WriteAllText($extra,'unexpected')
+    Check (Refused { Get-VeilRecoveryVmUnsigned $source $commit $pin }) 'extra unsigned file refused'
+    Remove-Item -LiteralPath $extra
+    foreach ($mode in @('valid','sign-failure','non-image-change','guest-failure')) {
+        $destination = Join-Path $lab $mode
+        $script:signCount = 0
+        $idle = {
+            if ($mode -eq 'guest-failure' -and $script:signCount -eq 1) { throw 'Synthetic guest isolation loss.' }
+        }
+        $sign = {
+            param($path)
+            $script:signCount++
+            if ($mode -eq 'sign-failure' -and $script:signCount -eq 2) { throw 'Synthetic signing failure.' }
+            [IO.File]::AppendAllText($path,'signed-fixture')
+            if ($mode -eq 'non-image-change') {
+                [IO.File]::AppendAllText((Join-Path $destination 'Veil.VolumeBroker.deps.json'),'changed')
+            }
+        }
+        $cms = { param($bytes) New-VeilRecoveryVmCms $bytes $certificate }
+        $verify = {
+            param($root,$digest)
+            $json = Join-Path $root 'candidate.json'
+            $actual = [IO.File]::ReadAllBytes($json)
+            $expected = Get-VeilRecoveryVmManifestBytes $root $commit -Restricted
+            Check ([Convert]::ToBase64String($actual) -ceq [Convert]::ToBase64String($expected)) 'signed candidate exact inventory'
+            $signedCms = [Security.Cryptography.Pkcs.SignedCms]::new([Security.Cryptography.Pkcs.ContentInfo]::new($actual),$true)
+            $signedCms.Decode([IO.File]::ReadAllBytes((Join-Path $root 'candidate.p7s')))
+            $signedCms.CheckSignature($true)
+            Check ($signedCms.SignerInfos.Count -eq 1 -and $signedCms.SignerInfos[0].Certificate.Thumbprint -eq $certificate.Thumbprint) 'candidate detached CMS verified'
+            Check ((Get-FileHash -LiteralPath $json).Hash -ieq $digest) 'signed manifest digest verified'
+        }
+        $write = { param($path,$bytes)
+            $stream = [IO.File]::Open($path,[IO.FileMode]::CreateNew)
+            try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) }
+            finally { $stream.Dispose() }
+        }
+        $invoke = { New-VeilRecoveryVmSignedCandidate $source $destination $commit $pin $idle $sign $cms $verify $write }
+        if ($mode -eq 'valid') {
+            $result = & $invoke
+            # Verify callback writes host output only; return value is digest.
+            Check ($result -cmatch '\A[0-9a-f]{64}\z') 'signed candidate digest returned'
+            Check (@(Get-ChildItem -LiteralPath $destination -Force).Count -eq 6) 'exact signed candidate inventory'
+            Check (Refused $invoke) 'signed candidate replay refused'
+        } else {
+            Check (Refused $invoke) "partial signing refused: $mode"
+            Check (-not (Test-Path -LiteralPath (Join-Path $destination 'candidate.json'))) 'failed signing never publishes manifest'
+        }
+        Check ((Get-FileHash -LiteralPath ($destination+'.unsigned.json')).Hash -ieq $pin) 'unsigned transfer evidence preserved'
+        Check ((Get-VeilRecoveryVmUnsigned $source $commit $pin) -ceq $pin) 'original unsigned candidate unchanged'
+    }
+} finally {
+    $certificate.Dispose(); $rsa.Dispose()
+    if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+}
