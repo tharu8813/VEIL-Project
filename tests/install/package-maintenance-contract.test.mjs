@@ -182,3 +182,22 @@ test('recovery VM service trial observes identity without sending a maintenance 
     assert.match(helper,/01-intent.json[\s\S]*?SetManual[\s\S]*?Start[\s\S]*?ObserveRunning[\s\S]*?Probe[\s\S]*?pidBefore -ne \$pidAfter[\s\S]*?requestSent=\$false[\s\S]*?finally[\s\S]*?try \{ & \$Disable \}[\s\S]*?finally \{ & \$Stop \}[\s\S]*?RequireIdle[\s\S]*?03-stopped-verified.json/);
     assert.doesNotMatch(guest+helper,/Mount-DiskImage|Dismount-DiskImage|Stop-Process|--cef-recovery-finalize|--cef-recovery-export/);
 });
+
+
+test('owner VM packaging binds complete runtime inventory and only plans a single client pin', async () => {
+    const build = await readFile('tests/vm/build-cef-recovery-owner-vm-candidate.ps1','utf8');
+    const sign = await readFile('tests/vm/guest-cef-recovery-owner-vm-sign.ps1','utf8');
+    const helper = await readFile('tests/vm/cef-recovery-owner-vm-packaging.ps1','utf8');
+    assert.match(build,/git -C \$repo rev-parse HEAD[\s\S]*?git -C \$repo status --porcelain[\s\S]*?dotnet restore \$project --locked-mode[\s\S]*?dotnet publish \$project -c CefRecoveryOwnerVm/);
+    assert.match(build,/Get-VeilOwnerVmPayload \$build[\s\S]*?Copy-VeilOwnerVmPayload[\s\S]*?Get-VeilOwnerVmManifest \$payload \$Commit -Unsigned/);
+    assert.match(helper,/Get-VeilTreeFiles \$Root -Restricted:\$Restricted -WithRelativePath[\s\S]*?Assert-VeilRelativeFile[\s\S]*?Unexpected owner runtime file/);
+    assert.match(helper,/Array\]::Sort\(\$names,\[StringComparer\]::Ordinal\)[\s\S]*?VEIL-CEF-RECOVERY-OWNER-UNSIGNED-1/);
+    assert.match(helper,/ComputeHash\(\$bytes\)[\s\S]*?Owner manifest digest mismatch[\s\S]*?Owner inventory mismatch/);
+    assert.match(helper,/CheckSignature\(\$false\)[\s\S]*?Assert-VeilSignedImage[\s\S]*?VEIL CEF Recovery Owner VM Only/);
+    assert.match(helper,/Copied owner inventory mismatch[\s\S]*?WriteRecord \$sidecar[\s\S]*?SignImage[\s\S]*?Non-image owner payload changed[\s\S]*?VerifyCandidate/);
+    assert.match(sign,/ExpectedGuest[\s\S]*?ExpectedMachine[\s\S]*?CN=VEIL VM disposable test signing[\s\S]*?New-VeilOwnerVmSignedCandidate[\s\S]*?Set-AuthenticodeSignature[\s\S]*?Get-VeilOwnerVmCandidate/);
+    const plan = helper.slice(helper.indexOf('function New-VeilOwnerVmClientPinPlan'));
+    assert.match(plan,/clientImages\).Count -ne 1[\s\S]*?clientSha256 -ine \$OldPin[\s\S]*?candidateSha256=\$image\[0\].sha256/);
+    assert.doesNotMatch(plan,/File\]::|Set-Content|clientSha256\s*=/);
+    assert.doesNotMatch(sign+helper,/Start-Service|Set-Service|Mount-DiskImage|Import-Certificate|New-SelfSignedCertificate/);
+});
