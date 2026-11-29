@@ -13,6 +13,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
     private CefAuthenticatedGeneration? authenticatedGeneration;
     // Dormant until an installed, independently verified storage adapter exists.
     private CefLibraryCommitCoordinator? libraryCommitCoordinator;
+    private CefLibraryEnrollmentCoordinator? libraryEnrollmentCoordinator;
     private SafeProcessHandle? authenticatedOwnerHandle;
     private CefPendingChild? pendingCefChild;
     private readonly CefDiagnosticSessionSlot<ICefDiagnosticLifetime> diagnosticSession = new();
@@ -584,6 +585,9 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                                 libraryCommitCoordinator = new CefLibraryCommitCoordinator(serial,
                                     () => ReferenceEquals(authenticatedGeneration, authority) &&
                                         CandidateAuthorityCurrent(libraryGeneration));
+                                libraryEnrollmentCoordinator = new CefLibraryEnrollmentCoordinator(
+                                    () => ReferenceEquals(authenticatedGeneration, authority) &&
+                                        CandidateAuthorityCurrent(libraryGeneration));
                                 _ = MonitorAuthenticatedGenerationAsync(authority);
                             }
                         }
@@ -633,6 +637,53 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             log.Write("command", new { client.ProcessId, command, result = "BackendFailure", type = error.GetType().Name });
             return Protocol.Error("BackendFailure");
         }
+    }
+
+    // Dormant internal entry, not an unlock side effect or IPC command.
+    // Only a future independently verified historical-freshness provider
+    // may call it. No default-true freshness or fallback to an empty profile.
+    private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync(
+        object expectedGeneration, Func<bool> independentlyFresh, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(independentlyFresh);
+        try { await serial.WaitAsync(cancellation).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        { return CefLibraryEnrollmentResult.Refused; }
+        try
+        {
+            bool IdleOwner() => !config.Development && !diagnosticRelock.Pending &&
+                !diagnosticSession.Occupied && pendingCefChild is null && completedPreflight is null &&
+                unresolvedCefStops.Count == 0 && CandidateAuthorityCurrent(expectedGeneration);
+            if (cancellation.IsCancellationRequested || !ReferenceEquals(unlockOwner, expectedGeneration) ||
+                libraryEnrollmentCoordinator is not { } coordinator || !IdleOwner() ||
+                authenticatedOwner is not { } owner || authenticatedOwnerHandle is not { } ownerHandle)
+                return CefLibraryEnrollmentResult.Refused;
+
+            var result = coordinator.EnrollUnderGate(() => IdleOwner() && independentlyFresh(), current =>
+            {
+                using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
+                bool Current()
+                {
+                    if (!current()) return false;
+                    token.RequireCurrent();
+                    return current();
+                }
+                using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
+                    config.PipeName, backend.Status, Current);
+                _ = profile.GetEnvironmentSnapshot(token);
+                return profile.EnrollLibraryExplicitly(Current);
+            }, cancellation);
+            if (result == CefLibraryEnrollmentResult.RecoveryRequired &&
+                ReferenceEquals(unlockOwner, expectedGeneration))
+                ClearAuthenticatedOwner();
+            return result;
+        }
+        catch
+        {
+            if (ReferenceEquals(unlockOwner, expectedGeneration)) ClearAuthenticatedOwner();
+            throw;
+        }
+        finally { serial.Release(); }
     }
 
     private static string? LockCode(LockResult result) => result switch
@@ -816,6 +867,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         // obligation to relock the volume after a diagnostic retirement.
         if (diagnosticSession.Occupied)
             diagnosticRelock.Request(unlockOwner);
+        libraryEnrollmentCoordinator?.Revoke();
+        libraryEnrollmentCoordinator = null;
         authenticatedGeneration?.Revoke();
         libraryCommitCoordinator?.Revoke();
         libraryCommitCoordinator = null;
