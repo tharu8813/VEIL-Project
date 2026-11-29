@@ -293,7 +293,7 @@ try {
   for (const route of loginValueFixtures.keys()) assert.equal(requests.filter(x => x === route).length, 1, route);
   for (const route of loginFillFixtures.keys()) assert.equal(requests.filter(x => x === route).length, 1, route);
   assert.match(fresh.evidence, /Synthetic login fill verified exact markers, input\/change events, existing values and revoked dispatch without submission/);
-  assert.match(fresh.evidence, /Duplicate login operation rejected without releasing original slot[\s\S]*A-B-A tab switch invalidated login authorization and preserved empty form[\s\S]*Navigation during native authorization rejected fill and preserved destination form/);
+  assert.match(fresh.evidence, /Duplicate login operation rejected without releasing original slot[\s\S]*A-B-A tab switch invalidated login authorization and preserved empty form[\s\S]*Close other tabs retained the selected view and requested normal closure[\s\S]*Navigation during native authorization rejected fill and preserved destination form/);
   assert.match(fresh.evidence, /Closing login target invalidated authorization and retired native identity[\s\S]*Reopened login view retained new identity and empty form/);
   assert.equal(requests.filter(x => x === '/tabs-login-renderer-failure').length, 1);
   assert.match(fresh.evidence, /Expected renderer failure invalidated the pending login observation[\s\S]*Failed renderer refused another login observation before recovery[\s\S]*Explicit recovery navigation restored login observation on the same view with empty form/);
