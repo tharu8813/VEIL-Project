@@ -380,6 +380,42 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             try { foreach (var file in committed.Values) file.Dispose(); }
             finally { directory.Dispose(); }
         }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+        // Test-only append adapter: keep the original authenticated prefix
+        // pinned, while allowing exactly the one expected namespace change.
+        // Neither this method nor the returned names authorize publication.
+        internal string[] ObserveAppendFixture(int baseGeneration, int phase)
+        {
+            try
+            {
+                RequireDirectoryCurrent();
+                if (baseGeneration != committed.Count || phase is < 0 or > 2 ||
+                    names.Length != committed.Count ||
+                    (phase != 0 && baseGeneration >= CefLibraryGenerationCatalog.MaximumGenerations))
+                    throw new InvalidDataException("Invalid retained append prefix.");
+                var expected = names.ToList();
+                if (phase != 0)
+                    expected.Add(CefLibraryGenerationCatalog.Name(baseGeneration + 1, staged: phase == 1));
+                expected.Sort(StringComparer.Ordinal);
+                var observed = ObserveNames(directory.path);
+                if (!expected.SequenceEqual(observed, StringComparer.Ordinal))
+                    throw new InvalidDataException("Retained append namespace changed.");
+                foreach (var (generation, file) in committed)
+                    RequireFileCurrent(generation, file);
+                RequireDirectoryCurrent();
+                return observed;
+            }
+            catch { retired = true; throw; }
+        }
+
+        internal byte[]? ReadAppendPrefixFixture(int generation)
+        {
+            try { return ReadOwned(generation); }
+            catch { retired = true; throw; }
+        }
+#endif
+
     }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
