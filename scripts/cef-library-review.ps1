@@ -72,3 +72,25 @@ function Get-VeilLibraryReviewInputs([byte[]]$Registration,[guid]$StoreId,[byte[
         }
     } finally { $sha.Dispose() }
 }
+
+
+# Construct only the unsigned VEILREV1 signing input from independently
+# supplied pins. Neither this format nor a digest proves historical facts.
+function New-VeilUnsignedLibraryReview([guid]$StoreId,[string]$RegistrationSha256,
+    [string]$ImageSha256,[string]$HistoricalEvidenceSha256) {
+    if ($StoreId -eq [guid]::Empty) { throw 'Nonempty store required.' }
+    $record = [byte[]]::new(120)
+    [Array]::Copy([Text.Encoding]::ASCII.GetBytes('VEILREV1'),0,$record,0,8)
+    [Array]::Copy($StoreId.ToByteArray(),0,$record,8,16)
+    $offset = 24
+    foreach ($digest in @($RegistrationSha256,$ImageSha256,$HistoricalEvidenceSha256)) {
+        if ($digest -cnotmatch '\A[0-9a-f]{64}\z' -or $digest -ceq ('0'*64)) {
+            throw 'Exact nonzero lowercase SHA-256 required.'
+        }
+        for ($i=0; $i -lt 32; $i++) {
+            $record[$offset+$i] = [Convert]::ToByte($digest.Substring($i*2,2),16)
+        }
+        $offset += 32
+    }
+    return ,$record
+}
