@@ -127,7 +127,7 @@ if ($Remove) {
     Remove-VeilTree $binRoot $env:ProgramFiles
     # Preserve all registration and root evidence, including partial preparation.
     if (@(Get-ChildItem -LiteralPath $dataRoot -Force | Where-Object {
-        $_.Name -iin @('library-registration.json','library-roots') }).Count -eq 0) {
+        $_.Name -iin @('library-registration.json','library-roots','library-enrollment.approval','library-enrollment.claim') }).Count -eq 0) {
         Remove-VeilTree $dataRoot $env:ProgramData
     }
     else { Write-Host 'CEF library registration and root evidence retained.' }
