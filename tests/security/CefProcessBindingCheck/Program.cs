@@ -1182,9 +1182,9 @@ try
                     if (target is DirectoryInfo dir) dir.SetAccessControl((DirectorySecurity)acl);
                     else ((FileInfo)target).SetAccessControl((FileSecurity)acl);
                 }
-                var originalAcl = ReadAcl();
+                var originalRecoveryAcl = ReadAcl();
                 var changedAcl = ReadAcl();
-                var deny = DenyRule(originalAcl, denyDirectory ? FileSystemRights.ListDirectory : FileSystemRights.ReadData);
+                var deny = DenyRule(originalRecoveryAcl, denyDirectory ? FileSystemRights.ListDirectory : FileSystemRights.ReadData);
                 changedAcl.AddAccessRule(deny);
                 using var recoveryProfile = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
                     fixtureWindows, () => fixtureStatus, () => authority);
@@ -1199,7 +1199,7 @@ try
                     var live = ReadAcl();
                     live.RemoveAccessRuleSpecific(deny);
                     WriteAcl(live);
-                    RequireRestored(originalAcl, ReadAcl());
+                    RequireRestored(originalRecoveryAcl, ReadAcl());
                 }
                 Reject(() => inspection.RequireCurrent());
             }
