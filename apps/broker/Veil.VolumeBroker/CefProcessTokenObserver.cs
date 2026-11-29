@@ -348,6 +348,36 @@ internal static class CefProcessTokenObserver
                 RequireCurrent();
             }
         }
+        // Dormant provisioning bridge. Only a future serialized caller
+        // holding independent approval custody may invoke this operation.
+        internal void ProvisionLibraryGenerationRoot(CefProtectedProfileLease profile, Func<bool> approved)
+        {
+            ArgumentNullException.ThrowIfNull(profile);
+            ArgumentNullException.ThrowIfNull(approved);
+            RequireCurrent();
+            if (!DuplicateTokenEx(duplicate, 0x000C, IntPtr.Zero, 2, 2, out var access))
+            {
+                int error = Marshal.GetLastWin32Error();
+                access?.Dispose();
+                throw new Win32Exception(error, "CEF provisioning token unavailable.");
+            }
+            using (access)
+            {
+                var snapshot = ReadTokenSnapshot(access, sourceSnapshot.Token.Identity, true, impersonation: true);
+                CefLaunchTokenPolicy.RequireDuplicate(duplicateSnapshot, snapshot);
+                RequireCurrent();
+                bool Approved()
+                {
+                    RequireCurrent();
+                    return approved();
+                }
+                profile.ProvisionLibraryGenerationRoot(access, Approved);
+                CefLaunchTokenPolicy.RequireSame(snapshot,
+                    ReadTokenSnapshot(access, sourceSnapshot.Token.Identity, true, impersonation: true));
+                RequireCurrent();
+            }
+        }
+
         // Read-only fixed generation access; retained launch-token identity
         // must remain unchanged across the narrow impersonation probe.
         internal void RequireLibraryRecoveryAccess(CefProtectedProfileLease.LibraryRecoveryInspection inspection)
