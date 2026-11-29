@@ -2024,7 +2024,7 @@ test('service root enrollment uses explicit fresh authority and retains create-o
     assert.match(enrollment, /!Observe\(\).Empty[\s\S]*?FileMode.CreateNew, FileSystemRights.FullControl,\s*FileShare.Read, 4096, FileOptions.None, security\);\s*RequireCurrent\(\);\s*retained.Write\(protectedRoot\);\s*retained.Flush\(flushToDisk: true\)/);
     assert.match(enrollment, /RandomNumberGenerator.GetBytes\(CefLibraryGenerationChain.TagSize\)[\s\S]*?CryptProtectData\(ref data, null, ref context, IntPtr.Zero, IntPtr.Zero, 1, out output\)[\s\S]*?Unprotect\(store, result\)[\s\S]*?FixedTimeEquals\(plaintext, roundtrip\)[\s\S]*?ZeroMemory\(roundtrip\)[\s\S]*?ZeroMemory\(plaintext\)/);
     assert.match(registry, /EnrollmentAnchorExists\(Guid store\)[\s\S]*?RegistryHive.LocalMachine, RegistryView.Registry64[\s\S]*?RegOpenKeyExW\(root.Handle, name, OpenLink, Read64, out var leaf\);[\s\S]*?if \(error != 0 && error != 2\) throw new Win32Exception/);
-    assert.match(registration, /EnrollExplicitly\(Action requireEmptyProfile, Func<bool> freshAuthority\)[\s\S]*?if \(!freshAuthority\(\)\) return false;\s*requireEmptyProfile\(\);\s*RequireCurrent\(\);\s*return freshAuthority\(\);[\s\S]*?EnrollInstalled\(store, Fresh\)[\s\S]*?finally \{ retired = true; \}/);
+    assert.match(registration, /EnrollExplicitly\(Action requireEmptyProfile, Func<bool> freshAuthority\)[\s\S]*?if \(!freshAuthority\(\)\) return false;\s*requireEmptyProfile\(\);\s*RequireCurrent\(\);\s*return freshAuthority\(\);[\s\S]*?CefLibraryEnrollmentApprovalLease.ClaimInstalled\(store, original, Fresh\)[\s\S]*?approval.RequireCurrent\(\);[\s\S]*?EnrollInstalled\(store, ApprovedFresh\)[\s\S]*?finally \{ retired = true; \}/);
     assert.match(profile, /EnrollLibraryExplicitly\(Func<bool> independentlyFresh\)[\s\S]*?if \(!independentlyFresh\(\)\) return CefLibraryEnrollmentResult.Refused;[\s\S]*?registration.EnrollExplicitly\(RequireEmptyLibraryForEnrollment, independentlyFresh\)/);
     assert.match(fixture, /Shared enrollment adapter receipt mismatch[\s\S]*?Shared enrollment evidence mismatch[\s\S]*?Shared enrollment overwrote root[\s\S]*?Shared enrollment overwrote anchor[\s\S]*?Shared enrollment allowed retry[\s\S]*?Shared enrollment failed independent DPAPI reopen/);
     assert.doesNotMatch(enrollment, /FileMode.OpenOrCreate|FileMode.Truncate|File.Delete|Directory.CreateDirectory|RegistryHive.CurrentUser/);
@@ -2047,4 +2047,23 @@ test('dormant explicit enrollment is serialized with authenticated owner retirem
     assert.match(fixture, /Canceled enrollment reached storage[\s\S]*?Revoked queued enrollment reached storage[\s\S]*?Missing independent freshness permitted enrollment or retry[\s\S]*?Duplicate enrollment executed[\s\S]*?Interrupted enrollment admitted retry[\s\S]*?Late cancellation changed exact receipt[\s\S]*?Reentrant owner retirement bypassed[\s\S]*?Thrown enrollment did not quarantine/);
     assert.equal([...broker.matchAll(/\bEnrollRegisteredLibraryAsync\(/g)].length, 1);
     assert.doesNotMatch(protocol, /EnrollRegisteredLibrary|EnrollLibraryExplicitly|CefLibraryEnrollment/);
+});
+
+
+test('independent enrollment approval is consumed durably before creating any root', async () => {
+    const approval = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentApproval.cs', 'utf8');
+    const lease = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentApprovalLease.cs', 'utf8');
+    const registration = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRegistrationLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryEnrollmentApprovalTests.cs', 'utf8');
+    const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    assert.match(approval, /approval.Length != Size[\s\S]*?VEILNEW1[\s\S]*?new Guid\(approval.Slice\(8, 16\)\) != store[\s\S]*?FixedTimeEquals\(approval.Slice\(24, 32\), SHA256.HashData\(registration\)\)[\s\S]*?approval\[56\.\.\].IndexOfAnyExcept/);
+    assert.match(approval, /VEILUSE1[\s\S]*?SHA256.HashData\(approval, claim.AsSpan\(8\)\)/);
+    assert.match(lease, /ClaimInstalled\(Guid store,[\s\S]*?RequireService\(\);[\s\S]*?SpecialFolder.CommonApplicationData[\s\S]*?ClaimCore/);
+    assert.match(lease, /library-enrollment.approval[\s\S]*?library-enrollment.claim[\s\S]*?FileMode.Open, FileAccess.Read, FileShare.Read[\s\S]*?CefLibraryEnrollmentApproval.Require\(approved, store, registration\)[\s\S]*?FileMode.CreateNew, FileSystemRights.FullControl,[\s\S]*?claim.Write\(claimed\);\s*claim.Flush\(flushToDisk: true\);[\s\S]*?lease.RequireCurrent\(\)/);
+    assert.match(lease, /Native.RequireCanonicalSingleLinkImage\(file.SafeFileHandle, path\)[\s\S]*?DiscretionaryAclProtected[\s\S]*?common.AccessMask != 0x1f01ff/);
+    assert.match(lease, /ReadExact\(approval, approvalPath, approved.Length, fixtureSid\)[\s\S]*?ReadExact\(claim, claimPath, claimed.Length, fixtureSid\)/);
+    assert.match(registration, /if \(!Fresh\(\)\) return CefLibraryEnrollmentResult.Refused;\s*using var approval = CefLibraryEnrollmentApprovalLease.ClaimInstalled\(store, original, Fresh\);[\s\S]*?approval.RequireCurrent\(\);[\s\S]*?EnrollInstalled\(store, ApprovedFresh\)/);
+    assert.doesNotMatch(lease, /File.Delete|FileMode.OpenOrCreate|FileMode.Truncate|Directory.CreateDirectory/);
+    assert.match(fixture, /"success", "missing", "wrong", "denied", "partial", "revoked"[\s\S]*?Unexpected enrollment claim evidence[\s\S]*?Consumed approval claim was modified/);
+    assert.match(program, /CefLibraryEnrollmentApprovalTests.Run\(\);/);
 });
