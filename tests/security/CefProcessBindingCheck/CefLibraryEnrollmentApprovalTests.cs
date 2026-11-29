@@ -40,6 +40,12 @@ internal static class CefLibraryEnrollmentApprovalTests
         SHA256.HashData("synthetic independent review only"u8, review.AsSpan(88, 32));
         SHA256.HashData(review, approval.AsSpan(56, 32));
         CefLibraryEnrollmentApproval.RequireReview(approval, review, store, registration);
+        byte[] observedImage = SHA256.HashData("synthetic image"u8);
+        CefLibraryEnrollmentApproval.RequireDetachedImage(approval, review, store, registration, observedImage);
+        Reject(() => CefLibraryEnrollmentApproval.RequireDetachedImage(approval, review, store, registration, new byte[32]));
+        Reject(() => CefLibraryEnrollmentApproval.RequireDetachedImage(approval, review, store, registration, observedImage[..^1]));
+        Reject(() => CefLibraryEnrollmentApproval.RequireDetachedImage(approval, review, Guid.NewGuid(), registration, observedImage));
+        Reject(() => CefLibraryEnrollmentApproval.RequireDetachedImage(approval, review, store, "different"u8, observedImage));
         foreach (int offset in new[] { 0, 8, 24, 56, 88, 119 })
         {
             byte[] altered = (byte[])review.Clone();
