@@ -230,6 +230,84 @@ internal static class CefLibraryInitializationWindowsFixture
                                 withJournal: true) == CefLibraryCommitResult.RecoveryRequired, "Fresh bound commit bypassed journal quarantine.");
                         Check(Directory.GetFileSystemEntries(layout.LibraryGenerationRoot).Length == 2,
                             "Quarantined bound commit modified generation namespace.");
+                        reopened.Dispose();
+                        profile.Dispose();
+                        using (var refusedProfile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
+                            () => status, () => true))
+                        using (var refusedRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                            bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
+                        {
+                            Check(refusedRoot.FinalizeRecoveryFixture(refusedProfile, identity.AccessToken, registration,
+                                () => true, fixture, sid, approvalDir) == CefLibraryRecoveryFinalizationResult.Refused,
+                                "Unanchored bound recovery did not refuse.");
+                        }
+                        // Fixture-only unjournaled commit models a crash AFTER
+                        // the anchored successor, leaving the already armed
+                        // journal intact. Production never uses this bypass.
+                        using (var seedProfile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
+                            () => status, () => true))
+                        using (var seedRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                            bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
+                        using (var append = seedProfile.AuthorizeLibraryAppend(identity.AccessToken, seedRoot.ReadAnchor()))
+                            Check(seedRoot.CommitFixture(append, "anchored fixture payload"u8, () => true, fixture, sid.Value) ==
+                                CefLibraryCommitResult.Committed, "Cannot seed anchored recovery fixture.");
+                        var anchored = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, beforeRoot!);
+                        CefLibraryRecoveryEvidence reviewed;
+                        using (var inspectProfile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
+                            () => status, () => true))
+                        using (var inspectRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                            bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
+                            reviewed = inspectRoot.InspectRecoveryEvidenceFixture(inspectProfile, identity.AccessToken,
+                                () => true, fixture, sid.Value) ?? throw new InvalidOperationException("Missing bound review evidence.");
+                        Check(anchored.Generation == 3 && reviewed.Disposition == CefLibraryRecoveryDisposition.ArmedAnchored,
+                            "Bound recovery review did not observe anchored successor.");
+                        string trustName = "VEIL.CefLibraryReviewer.AclFixture." + fixture.ToString("N");
+                        string recoveryClaimName = "VEIL.CefLibraryClaim.AclFixture." + fixture.ToString("N");
+                        try
+                        {
+                            using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                            byte[] spki = signer.ExportSubjectPublicKeyInfo(), pin = SHA256.HashData(spki);
+                            using var trustRoot = CefLibraryAnchorAclFixture.CreateNew(software, trustName, registrySddl);
+                            using var reviewer = CefLibraryAnchorAclFixture.CreateNew(trustRoot, "Reviewer", registrySddl);
+                            reviewer.SetValue("SpkiSha256", pin, RegistryValueKind.Binary);
+                            reviewer.Flush();
+                            using var claims = CefLibraryAnchorAclFixture.CreateNew(software, recoveryClaimName, registrySddl);
+                            byte[] signedApproval = CefLibraryRecoveryApprovalPackage.ReviewRecord(reviewed, registration,
+                                SHA256.HashData("synthetic bound review"u8));
+                            byte[] signature = signer.SignData(CefLibrarySignedRecoveryReview.SigningMessage(signedApproval),
+                                HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                            byte[] package = CefLibraryRecoveryApprovalPackage.Assemble(signedApproval, signature, spki,
+                                pin, registration, reviewed).CopyRecord();
+                            WritePrivate(Path.Combine(approvalDir, CefLibraryRecoveryPackageLease.FileName(reviewed)), package);
+                            var prior = Directory.EnumerateFiles(layout.LibraryGenerationRoot)
+                                .ToDictionary(path => path, File.ReadAllBytes);
+                            using (var recoveryProfile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
+                                () => status, () => true))
+                            using (var recoveryRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                                bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
+                            {
+                                Check(recoveryRoot.FinalizeRecoveryFixture(recoveryProfile, identity.AccessToken, registration,
+                                    () => true, fixture, sid, approvalDir) == CefLibraryRecoveryFinalizationResult.Finalized,
+                                    "Bound signed recovery failed.");
+                                bool retired = false;
+                                try { _ = recoveryRoot.Key; }
+                                catch (UnauthorizedAccessException) { retired = true; }
+                                Check(retired, "Bound recovery key remained usable.");
+                            }
+                            using var finalJournal = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(
+                                fixture, sid.Value, store, beforeRoot!, () => true);
+                            var completed = CefLibraryRecoveryJournalRecord.Parse(finalJournal.ReadRecord()!);
+                            Check(!completed.Armed && completed.Anchor.Matches(anchored) &&
+                                anchored.Matches(CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, beforeRoot!)) &&
+                                prior.Count == Directory.GetFiles(layout.LibraryGenerationRoot).Length &&
+                                prior.All(pair => File.ReadAllBytes(pair.Key).SequenceEqual(pair.Value)),
+                                "Bound recovery modified immutable evidence.");
+                        }
+                        finally
+                        {
+                            software.DeleteSubKeyTree(recoveryClaimName, throwOnMissingSubKey: false);
+                            software.DeleteSubKeyTree(trustName, throwOnMissingSubKey: false);
+                        }
                     }
                     if (fault == "success")
                     {
