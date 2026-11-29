@@ -277,10 +277,10 @@ test('VM-only native image identity samples guard attach and unlock without enro
     const backend = await readFile('apps/broker/Veil.VolumeBroker/Backends.cs','utf8');
     const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryEnrollmentApprovalTests.cs','utf8');
     assert.match(native,/#if VEIL_CEF_RECOVERY_VM \|\| VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?RegisteredImageIdentity\(uint VolumeSerial, ulong FileIndex\)[\s\S]*?readAttributes = 0x80, shareReadWrite = 3[\s\S]*?RequireCanonicalSingleLinkImage\(handle, path\)[\s\S]*?GetFileInformationByHandle[\s\S]*?info.IndexHigh[\s\S]*?info.VolumeSerial/);
-    assert.match(backend,/#if VEIL_CEF_RECOVERY_VM[\s\S]*?RequireAttachedImage\(\)[\s\S]*?RequireRegisteredImageIdentity\(config.ImagePath, expected\)[\s\S]*?catch \{ attachedImage = null; throw; \}/);
-    assert.match(backend,/#if VEIL_CEF_RECOVERY_VM\s*attachedImage = null;[\s\S]*?using var pin = Native.OpenRegisteredImageIdentity\(config.ImagePath\)[\s\S]*?ObserveRegisteredImageIdentity\(pin, config.ImagePath\)[\s\S]*?Native.AttachRegisteredImage\(config.ImagePath, config.UserSid\)[\s\S]*?ObserveRegisteredImageIdentity\(pin, config.ImagePath\) != expected[\s\S]*?RequireRegisteredImageIdentity\(config.ImagePath, expected\)[\s\S]*?attachedImage = expected;\s*#else\s*Native.AttachRegisteredImage\(config.ImagePath, config.UserSid\);\s*#endif/);
-    assert.match(backend,/public void Detach\(\)\s*\{\s*#if VEIL_CEF_RECOVERY_VM\s*attachedImage = null;\s*#endif[\s\S]*?Dismount-DiskImage/);
-    assert.match(backend,/public bool Unlock\(ReadOnlySpan<char> secret\)\s*\{\s*#if VEIL_CEF_RECOVERY_VM\s*_ = RequireAttachedImage\(\);\s*#endif\s*string result = Run[\s\S]*?#if VEIL_CEF_RECOVERY_VM\s*_ = RequireAttachedImage\(\);\s*#endif\s*return result.Trim\(\) == "0";/);
+    assert.match(backend,/#if VEIL_CEF_RECOVERY_VM[\s\S]*?RequireAttachedImage\(\)[\s\S]*?RequireRegisteredImageIdentity\(config.ImagePath, expected\)[\s\S]*?catch \{ RetireAttachment\(\); throw; \}/);
+    assert.match(backend,/#if VEIL_CEF_RECOVERY_VM\s*RetireAttachment\(\);[\s\S]*?using var pin = Native.OpenRegisteredImageIdentity\(config.ImagePath\)[\s\S]*?ObserveRegisteredImageIdentity\(pin, config.ImagePath\)[\s\S]*?Native.AttachRegisteredImage\(config.ImagePath, config.UserSid\)[\s\S]*?ObserveRegisteredImageIdentity\(pin, config.ImagePath\) != expected[\s\S]*?RequireRegisteredImageIdentity\(config.ImagePath, expected\)[\s\S]*?attachedImage = expected;\s*attachedDevice = device;\s*#else\s*Native.AttachRegisteredImage\(config.ImagePath, config.UserSid\);\s*#endif/);
+    assert.match(backend,/public void Detach\(\)\s*\{\s*#if VEIL_CEF_RECOVERY_VM\s*RetireAttachment\(\);\s*#endif[\s\S]*?Dismount-DiskImage/);
+    assert.match(backend,/public bool Unlock\(ReadOnlySpan<char> secret\)\s*\{\s*#if VEIL_CEF_RECOVERY_VM\s*_ = RequireAttachedImage\(\);[\s\S]*?string result = Run[\s\S]*?#if VEIL_CEF_RECOVERY_VM\s*_ = RequireAttachedImage\(\);\s*#endif\s*return result.Trim\(\) == "0";/);
     assert.doesNotMatch(backend,/EnrollRegisteredLibraryAsync|ClaimInstalled\(|EnrollLibraryExplicitly\(/);
     assert.match(fixture,/CheckRegisteredImageIdentity\(\)[\s\S]*?File.WriteAllText\(image, "changed synthetic bytes"\)[\s\S]*?File.Move\(replacement, image\)[\s\S]*?Reject\(\(\) => Native.RequireRegisteredImageIdentity\(image, expected\)\)/);
 });
@@ -295,4 +295,18 @@ test('VM attach rechecks reviewed detached bytes under the native image identity
     assert.match(preflight,/ObserveRegisteredImageIdentity\(image.SafeFileHandle, config.ImagePath\)[\s\S]*?observedIdentity != expected[\s\S]*?HashDetachedForAttach\(image, TimeSpan.FromSeconds\(10\)\)[\s\S]*?RequireDetachedImage\(approved, reviewed, store, registered, digest\)/);
     assert.match(approval,/HashDetachedForAttach\(Stream image, TimeSpan budget\)[\s\S]*?Stopwatch.GetElapsedTime\(started\) >= budget[\s\S]*?while \(total < length\)[\s\S]*?CheckBudget\(\);\s*int count = image.Read[\s\S]*?CheckBudget\(\);[\s\S]*?image.ReadByte\(\) != -1[\s\S]*?CheckBudget\(\);\s*return hash.GetHashAndReset\(\)/);
     assert.doesNotMatch(preflight,/ClaimInstalled\(|EnrollRegisteredLibraryAsync\(|EnrollLibraryExplicitly\(/);
+});
+
+
+test('VM attachment binds native physical device and WMI disk number without suppressing cleanup state', async () => {
+    const native = await readFile('apps/broker/Veil.VolumeBroker/Native.cs','utf8');
+    const backend = await readFile('apps/broker/Veil.VolumeBroker/Backends.cs','utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryEnrollmentApprovalTests.cs','utf8');
+    assert.match(native,/const uint getInfo = 0x00080000;[\s\S]*?OpenVirtualDisk\(ref storage, path, attachReadWrite \| getInfo,[\s\S]*?AttachVirtualDisk\(disk, descriptor,[\s\S]*?GetVirtualDiskPhysicalPath\(disk, ref size, device\)[\s\S]*?ParsePhysicalDiskNumber\(observed\)/);
+    assert.match(native,/RequirePhysicalDiskMatch\(string expected, string\? observed, uint\? diskNumber\)[\s\S]*?ParsePhysicalDiskNumber\(observed\) != expectedNumber \|\| diskNumber != expectedNumber/);
+    assert.match(backend,/private void RetireAttachment\(\)\s*\{\s*attachedImage = null;\s*attachedDevice = null;/);
+    assert.match(backend,/devicePath = \$image.DevicePath; diskNumber = \$diskNumber;[\s\S]*?Native.RequirePhysicalDiskMatch\(attachedDevice!, device, diskNumber\)[\s\S]*?RetireAttachment\(\);\s*deviceBound = false;[\s\S]*?autoUnlockDisabled && deviceBound, Number\("lock"\) == 0, protector,\s*deviceBound && root.TryGetProperty\("readyToUnlock"/);
+    assert.match(backend,/string device = Native.AttachRegisteredImage\(config.ImagePath, config.UserSid\);[\s\S]*?attachedDevice = device;/);
+    assert.match(backend,/string deviceGuard = \$\$"""[\s\S]*?\$images.Count -ne 1[\s\S]*?\$images\[0\].DevicePath -ine[\s\S]*?\$disks.Count -ne 1[\s\S]*?\$disks\[0\].Number -ne[\s\S]*?\$paths.Count -ne 1[\s\S]*?{{deviceGuard}}[\s\S]*?UnlockWithPassphrase/);
+    assert.match(fixture,/CheckMountedDeviceBinding\(\)[\s\S]*?Native.RequirePhysicalDiskMatch\(expected, expected, null\)/);
 });
