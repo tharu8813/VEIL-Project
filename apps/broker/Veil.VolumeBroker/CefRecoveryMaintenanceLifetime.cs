@@ -7,7 +7,11 @@ internal sealed class CefRecoveryMaintenanceLifetime : IDisposable
 {
     // Remains off in every installed build until independent review and
     // installed service/BitLocker validation. Not a runtime config switch.
+#if VEIL_CEF_RECOVERY_VM
+    internal static bool InstalledEnabled => CefRecoveryVmGate.Current();
+#else
     internal static bool InstalledEnabled => false;
+#endif
 
     private readonly CancellationTokenSource stop;
     private readonly Task worker;
