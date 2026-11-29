@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using System.Diagnostics;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using Microsoft.Win32;
@@ -105,6 +106,91 @@ internal static class CefLibraryJournalCrashFixture
         public byte[]? ReadJournal() => journal();
         public IEnumerable<string> ReadNames() => snapshot.ReadEvidenceNames();
         public byte[]? ReadOwnedEntry(string name) => snapshot.ReadEvidenceEntry(name);
+    }
+
+    // Complete only the anchor checkpoint after the fresh child has first
+    // demonstrated quarantine. Use real retained native file and registry
+    // leases with a synthetic independent signer, not installed authority.
+    private static void FinalizeAnchored(Guid fixture, Guid store, string volume, string root,
+        string generations, byte[] blob, CefLibraryAnchorState anchor,
+        RegistryKey software, string sid, string descriptor, WindowsIdentity identity,
+        Dictionary<string, byte[]> before)
+    {
+        string trustName = "VEIL.CefLibraryReviewer.AclFixture." + fixture.ToString("N");
+        string claimName = "VEIL.CefLibraryClaim.AclFixture." + fixture.ToString("N");
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] spki = signer.ExportSubjectPublicKeyInfo(), pin = SHA256.HashData(spki);
+        byte[] registration = "synthetic crash recovery registration"u8.ToArray();
+        try
+        {
+            using var trustRoot = CefLibraryAnchorAclFixture.CreateNew(software, trustName, descriptor);
+            using var reviewer = CefLibraryAnchorAclFixture.CreateNew(trustRoot, "Reviewer", descriptor);
+            reviewer.SetValue("SpkiSha256", pin, RegistryValueKind.Binary);
+            reviewer.Flush();
+            using var claimRoot = CefLibraryAnchorAclFixture.CreateNew(software, claimName, descriptor);
+            using (var writer = CefLibraryAnchorWriterFixture.Create(fixture))
+            using (var ownership = writer.TryEnter() ?? throw new IOException("Recovery writer busy."))
+            using (var key = CefLibraryRootProtectionFixture.Open(store, blob, () => true))
+            using (var journal = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(
+                fixture, sid, store, blob, () => true))
+            using (var snapshot = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(generations, volume,
+                () => new BackendStatus(true, volume, true, true, true, true), () => true, anchor, retainPending: true))
+            {
+                WindowsIdentity.RunImpersonated(identity.AccessToken, snapshot.RequireUserReadAccess);
+                bool Current() { snapshot.RequireSnapshotCurrent(); return true; }
+                var storage = new EvidenceStorage(snapshot,
+                    () => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob), journal.ReadRecord);
+                var reviewed = CefLibraryRecoveryInspector.Inspect(key, store, blob, storage, Current)!;
+                Check(reviewed.Disposition == CefLibraryRecoveryDisposition.ArmedAnchored, "Crash finalization requires anchored evidence.");
+                byte[] approval = CefLibraryRecoveryApprovalPackage.ReviewRecord(reviewed, registration, SHA256.HashData("synthetic independent review"u8));
+                byte[] signature = signer.SignData(CefLibrarySignedRecoveryReview.SigningMessage(approval),
+                    HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                byte[] bytes = CefLibraryRecoveryApprovalPackage.Assemble(approval, signature, spki, pin,
+                    registration, reviewed).CopyRecord();
+                string path = Path.Combine(root, CefLibraryRecoveryPackageLease.FileName(reviewed));
+                var security = new System.Security.AccessControl.FileSecurity();
+                security.SetSecurityDescriptorSddlForm("O:" + sid + "D:P(A;;FA;;;SY)(A;;FA;;;BA)" +
+                    (sid is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid + ")"));
+                using (var file = new FileInfo(path).Create(FileMode.CreateNew,
+                    System.Security.AccessControl.FileSystemRights.FullControl, FileShare.Read, 4096, FileOptions.None, security))
+                { file.Write(bytes); file.Flush(true); }
+                using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenFixture(fixture, sid, Current);
+                using var package = CefLibraryRecoveryPackageLease.OpenFixture(root, reviewed, identity.User!, Current, trust.ReadTrustedDigest);
+                using var claims = CefLibraryAnchorRegistryReader.RecoveryClaimLease.OpenFixture(fixture, sid, reviewed, Current);
+                Check(new CefLibraryRecoveryFinalization().Run(key, store, blob, registration, storage,
+                    journal, package, claims, Current) == CefLibraryRecoveryFinalizationResult.Finalized && key.IsRevoked,
+                    "Signed native crash finalization failed.");
+                string slot = CefLibraryRecoveryClaimRecord.Slot(reviewed);
+                Check(CefLibraryRecoveryClaimRecord.Create(reviewed, approval, pin).AsSpan().SequenceEqual(claims.ReadRecord(slot)),
+                    "Native finalization claim receipt missing.");
+                Check(!CefLibraryRecoveryJournalRecord.Parse(journal.ReadRecord()!).Armed &&
+                    anchor.Matches(CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob)),
+                    "Native finalization changed anchor or left armed journal.");
+            }
+            var unchanged = Snapshot(generations);
+            Check(unchanged.Count == before.Count && before.All(pair => unchanged.TryGetValue(pair.Key, out var bytes) &&
+                pair.Value.SequenceEqual(bytes)), "Native finalization modified generation bytes.");
+            using (var writer = CefLibraryAnchorWriterFixture.Create(fixture))
+            using (var fresh = Start(fixture, store, volume, "append"))
+            {
+                try
+                {
+                    Check(Line(fresh) == "result:Committed" && fresh.WaitForExit(10000) && fresh.ExitCode == 0,
+                        "Fresh child could not append after signed finalization.");
+                }
+                finally { Stop(fresh); }
+            }
+            var successor = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
+            var after = Snapshot(generations);
+            Check(anchor.IsImmediateSuccessor(successor) && after.Count == before.Count + 1 &&
+                before.All(pair => after.TryGetValue(pair.Key, out var bytes) && pair.Value.SequenceEqual(bytes)),
+                "Post-recovery append changed prior generation evidence.");
+        }
+        finally
+        {
+            software.DeleteSubKeyTree(claimName, throwOnMissingSubKey: false);
+            software.DeleteSubKeyTree(trustName, throwOnMissingSubKey: false);
+        }
     }
 
     internal static void Run(string volume)
@@ -249,6 +335,10 @@ internal static class CefLibraryJournalCrashFixture
                         generation => after[CefLibraryGenerationCatalog.Name(generation)].ToArray()).RecoveryRequired,
                         "Clean restart chain failed independent authentication.");
                 }
+                finalJournal.Dispose();
+                if (point == "anchor")
+                    FinalizeAnchored(fixture, store, volume, root, generations, blob, anchor,
+                        software, sid, descriptor, identity, before);
                 Check(File.ReadAllBytes(Path.Combine(root, "root.dpapi")).SequenceEqual(blob), "Crash changed protected root.");
             }
             finally
