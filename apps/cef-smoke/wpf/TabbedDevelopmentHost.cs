@@ -419,6 +419,7 @@ internal sealed class TabbedDevelopmentHost
         int target = index + direction;
         // Only the tab list and header order change. Keep the existing
         // HwndHost parent, native view, selected tab and navigation state.
+        shortcutEpoch = new();
         tabs.RemoveAt(index);
         tabs.Insert(target, tab);
         strip.Children.Remove(tab.Header);
@@ -1765,7 +1766,10 @@ internal sealed class TabbedDevelopmentHost
         {
             if (!loginProbe.IsCompletedSuccessfully || loginProbe.Result != true) { Fail(); return; }
             Log("A-B-A tab switch invalidated login authorization and preserved empty form");
-            RequestClose(loginSpare!);
+            CloseOtherTabs(first!);
+            if (active != first || first!.Closing || first.View.NativeHandle != firstId ||
+                loginSpare is not { Closing: true }) { Fail(); return; }
+            Log("Close other tabs retained the selected view and requested normal closure");
             address.Text = Url("/tabs-login-fill-navigation");
             NavigateAddress();
             phase = 69;
