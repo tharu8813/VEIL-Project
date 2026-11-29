@@ -169,6 +169,9 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
             Veil.Shared.AdminOnlyFile.RequireProtectedExecutable(config.ImagePath);
             using var pin = Native.OpenRegisteredImageIdentity(config.ImagePath);
             var expected = Native.ObserveRegisteredImageIdentity(pin, config.ImagePath);
+            CefRecoveryVmEnrollmentPreflight.CheckBeforeAttach(config, this, expected);
+            if (Native.ObserveRegisteredImageIdentity(pin, config.ImagePath) != expected)
+                throw new UnauthorizedAccessException("VM attachment image changed before attach.");
             Native.AttachRegisteredImage(config.ImagePath, config.UserSid);
             if (Native.ObserveRegisteredImageIdentity(pin, config.ImagePath) != expected)
                 throw new UnauthorizedAccessException("VM attachment image changed.");
