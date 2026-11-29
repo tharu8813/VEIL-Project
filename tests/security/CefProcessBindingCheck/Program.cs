@@ -890,6 +890,31 @@ try
     {
         File.Delete(linkedGeneration);
     }
+    using (var retainedStage = CefProtectedDirectoryLease.LibraryStageFixture.Create(generationRoot, fixtureVolume,
+        () => fixtureStatus, () => authority, 3, "retained-stage"u8))
+    {
+        Reject(() => CefProtectedDirectoryLease.LibraryStageFixture.Create(generationRoot, fixtureVolume,
+            () => fixtureStatus, () => authority, 3, "overwrite-attempt"u8));
+        File.WriteAllText(GenerationPath(3), "competing-final");
+        Reject(() => retainedStage.Publish());
+        Reject(() => retainedStage.Publish());
+    }
+    Check(File.ReadAllText(GenerationPath(3, true)) == "retained-stage" &&
+        File.ReadAllText(GenerationPath(3)) == "competing-final", "Retained stage collision modified evidence.");
+    File.Delete(GenerationPath(3, true));
+    File.Delete(GenerationPath(3));
+    bool stageAuthority = true;
+    using (var revokedStage = CefProtectedDirectoryLease.LibraryStageFixture.Create(generationRoot, fixtureVolume,
+        () => fixtureStatus, () => stageAuthority, 3, "revoked-stage"u8))
+    {
+        stageAuthority = false;
+        Reject(() => revokedStage.Publish());
+        stageAuthority = true;
+        Reject(() => revokedStage.Publish());
+    }
+    Check(File.ReadAllText(GenerationPath(3, true)) == "revoked-stage" &&
+        !File.Exists(GenerationPath(3)), "Revoked stage publication modified evidence.");
+    File.Delete(GenerationPath(3, true));
     Directory.Delete(generationRoot, recursive: true);
     Console.WriteLine("PASS: test-only immutable generation append with retained prior file and collision refusal");
     using (var desktopLock = new FileStream(profileLockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
