@@ -771,12 +771,12 @@ test('CEF native navigation rejects credential URLs and invalidated callback dec
 
 
 test('CEF tab status publication is scoped to live tab and current navigation identity', () => {
-    assert.match(cefTabbed, /private bool AcceptTabEvent\(Tab tab\) =>\s*!shuttingDown && !tab.Closing && tabs.Contains\(tab\);/);
+    assert.match(cefTabbed, /private bool AcceptTabEvent\(Tab tab\) =>\s*!shuttingDown && !tab.Closing && ReferenceEquals\(tab.Owner, this\) && tabs.Contains\(tab\);/);
     assert.match(cefTabbed, /private void SetTabStatus\(Tab tab, string message\)\s*\{\s*if \(!AcceptTabEvent\(tab\)\) return;\s*tab.Status = message;\s*if \(ReferenceEquals\(active, tab\)\) status.Text = message;/);
     assert.match(cefTabbed, /request.IsRedirected && tab.PendingNavigationId != request.NavigationId/);
     assert.match(cefTabbed, /!request.IsRedirected && request.NavigationId <= tab.LastNavigationId/);
-    assert.match(cefTabbed, /view.NavigationCompleted \+= \(_, completed\) =>\s*\{\s*if \(!AcceptTabEvent\(tab\) \|\| completed.NavigationId == 0 \|\|\s*tab.PendingNavigationId != completed.NavigationId\) return;\s*tab.PendingNavigationId = 0;/);
-    assert.match(cefTabbed, /view.ProcessFailed \+= \(_, failure\) =>\s*\{\s*if \(!AcceptTabEvent\(tab\)\) return;\s*tab.PendingNavigationId = 0;\s*if \(ReferenceEquals\(active, tab\)\) InvalidateFindUi\(\);\s*SetTabStatus\(tab, "CEF child process failed."\);/);
+    assert.match(cefTabbed, /private void OnTabNavigationCompleted\(Tab tab, EngineNavigationCompletedEventArgs completed\)\s*\{\s*if \(!AcceptTabEvent\(tab\) \|\| completed.NavigationId == 0 \|\|\s*tab.PendingNavigationId != completed.NavigationId\) return;\s*tab.PendingNavigationId = 0;/);
+    assert.match(cefTabbed, /private void OnTabProcessFailed\(Tab tab, EngineProcessFailedEventArgs failure\)\s*\{\s*if \(!AcceptTabEvent\(tab\)\) return;\s*tab.PendingNavigationId = 0;\s*if \(ReferenceEquals\(active, tab\)\) InvalidateFindUi\(\);\s*SetTabStatus\(tab, "CEF child process failed."\);/);
     assert.match(cefTabbed, /tab.LastSource = tab.View.Source;\s*status.Text = tab.Status;/);
     assert.match(cefTabbed, /SetTabStatus\(first, "Synthetic background status."\);[\s\S]*?Per-tab completion state and synthetic background status remained isolated/);
 });
@@ -1001,7 +1001,7 @@ test('CEF native keyboard commands use opt-in view-bound deferred host dispatch'
     assert.match(cefNative, /int VeilCefSetBrowserShortcut\(uint64_t id, HWND parent, BrowserShortcut callback\)[\s\S]*?state->parent != parent \|\| state->closing\) return 0;[\s\S]*?state->browser_shortcut = callback;/);
     assert.match(cefView, /onBrowserShortcut = \(id, command\) =>[\s\S]*?!Dispatcher.CheckAccess\(\) \|\| disposed[\s\S]*?NativeHandle != id[\s\S]*?!Enum.IsDefined\(typeof\(CefDevelopmentShortcut\), command\)[\s\S]*?BrowserShortcutRequested\?\.Invoke/);
     assert.match(cefView, /if \(BrowserShortcutRequested is not null &&\s*CefNative.VeilCefSetBrowserShortcut\(NativeHandle, hwnd, onBrowserShortcut\) == 0\)/);
-    assert.match(cefTabbed, /view.BrowserShortcutRequested = command => QueueNativeShortcut\(tab, command\);/);
+    assert.match(cefTabbed, /view.BrowserShortcutRequested = command => CurrentTabOwner\(tab\)\?\.QueueNativeShortcut\(tab, command\) == true;/);
     assert.match(cefTabbed, /window.Deactivated \+= \(_, _\) => shortcutEpoch = new\(\);/);
     assert.match(cefTabbed, /if \(!ReferenceEquals\(active, tab\)\)\s*\{\s*shortcutEpoch = new\(\);/);
     assert.match(cefTabbed, /private bool QueueNativeShortcut\(Tab tab, CefDevelopmentShortcut command\)[\s\S]*?!window.IsActive \|\| !AcceptTabEvent\(tab\) \|\| !ReferenceEquals\(active, tab\)[\s\S]*?if \(nativeShortcutQueued\) return true;[\s\S]*?var epoch = shortcutEpoch;[\s\S]*?window.Dispatcher.BeginInvoke\(DispatcherPriority.Input,[\s\S]*?!ReferenceEquals\(epoch, shortcutEpoch\)[\s\S]*?tab.View.NativeHandle != id[\s\S]*?switch \(command\)[\s\S]*?finally \{ nativeShortcutQueued = false; \}/);
@@ -1011,8 +1011,8 @@ test('CEF native keyboard commands use opt-in view-bound deferred host dispatch'
 
 
 test('CEF development tab management keeps HWNDs parented and uses normal close lifecycle', () => {
-    assert.match(cefTabbed,/header.Click \+= \(_, _\) => Select\(tab\);\s*AttachTabMenu\(tab\);/);
-    assert.match(cefTabbed,/private void AttachTabMenu\(Tab tab\)[\s\S]*?left.IsEnabled = CanMoveTab\(tab, -1\);[\s\S]*?right.IsEnabled = CanMoveTab\(tab, 1\);[\s\S]*?closeOthers.Click \+= \(_, _\) => CloseOtherTabs\(tab\);[\s\S]*?MouseButton.Middle[\s\S]*?RequestClose\(tab\);/);
+    assert.match(cefTabbed,/tab.Header.Click \+= \(_, _\) => CurrentTabOwner\(tab\)\?\.Select\(tab\);/);
+    assert.match(cefTabbed,/private static void AttachTabMenu\(Tab tab\)[\s\S]*?left.IsEnabled = owner\?\.CanMoveTab\(tab, -1\) == true;[\s\S]*?right.IsEnabled = owner\?\.CanMoveTab\(tab, 1\) == true;[\s\S]*?closeOthers.Click \+= \(_, _\) => CurrentTabOwner\(tab\)\?\.CloseOtherTabs\(tab\);[\s\S]*?MouseButton.Middle[\s\S]*?owner.RequestClose\(tab\);/);
     assert.match(cefTabbed,/private bool CanMoveTab\(Tab tab, int direction\)[\s\S]*?!AcceptTabEvent\(tab\) \|\| direction is not \(1 or -1\)[\s\S]*?target >= 0 && target < tabs.Count && !tabs\[target\].Closing/);
     const move = cefTabbed.slice(cefTabbed.indexOf('private bool MoveTab('), cefTabbed.indexOf('private void CloseOtherTabs('));
     assert.match(move,/if \(!CanMoveTab\(tab, direction\)\) return false;\s*return MoveTabTo\(tab, tabs\[tabs.IndexOf\(tab\) \+ direction\]\);/);
@@ -1028,10 +1028,10 @@ test('CEF development tab management keeps HWNDs parented and uses normal close 
 
 test('CEF tab drag uses captured header mouse gestures and rejects non-tab drops', () => {
     assert.match(cefTabbed, /AttachTabMenu\(tab\);\s*AttachTabDrag\(tab\);/);
-    assert.match(cefTabbed, /PreviewMouseLeftButtonDown \+= [\s\S]*?window.IsActive && AcceptTabEvent\(tab\) \? e.GetPosition\(strip\) : null/);
+    assert.match(cefTabbed, /PreviewMouseLeftButtonDown \+= [\s\S]*?CurrentTabOwner\(tab\) is not \{ \} owner \|\| !owner.window.IsActive[\s\S]*?gestureEpoch = owner.shortcutEpoch;\s*origin = e.GetPosition\(owner.strip\);/);
     assert.match(cefTabbed, /PreviewMouseMove \+= [\s\S]*?!tab.Header.IsMouseCaptured[\s\S]*?e.LeftButton != MouseButtonState.Pressed[\s\S]*?dragging \|= ExceedsTabDragThreshold/);
-    assert.match(cefTabbed, /LostMouseCapture \+= [\s\S]*?origin = null;\s*dragging = false;/);
-    assert.match(cefTabbed, /PreviewMouseLeftButtonUp \+= [\s\S]*?if \(!moved\) return;[\s\S]*?e.Handled = true;\s*tab.Header.ReleaseMouseCapture\(\);\s*if \(!window.IsActive \|\| !AcceptTabEvent\(tab\)\) return;\s*if \(TabAtDropPosition\(position\) is \{ \} target\) MoveTabTo\(tab, target\);/);
+    assert.match(cefTabbed, /void ResetGesture\(\)[\s\S]*?gestureOwner = null;\s*gestureEpoch = null;\s*origin = null;\s*dragging = false;[\s\S]*?LostMouseCapture \+= \(_, _\) => ResetGesture\(\);/);
+    assert.match(cefTabbed, /PreviewMouseLeftButtonUp \+= [\s\S]*?ReferenceEquals\(CurrentTabOwner\(tab\), owner\)[\s\S]*?ReferenceEquals\(gestureEpoch, owner.shortcutEpoch\)[\s\S]*?if \(!moved\) return;[\s\S]*?e.Handled = true;\s*tab.Header.ReleaseMouseCapture\(\);[\s\S]*?!ReferenceEquals\(CurrentTabOwner\(tab\), owner\)[\s\S]*?owner.TabAtDropPosition\(position\) is \{ \} target\) owner.MoveTabTo\(tab, target\);/);
     assert.match(cefTabbed, /Math.Abs\(current.X - start.X\) >= SystemParameters.MinimumHorizontalDragDistance \|\|\s*Math.Abs\(current.Y - start.Y\) >= SystemParameters.MinimumVerticalDragDistance/);
     assert.match(cefTabbed, /private Tab\? TabAtDropPosition\(Point point\)[\s\S]*?!strip.IsVisible[\s\S]*?point.X >= strip.ActualWidth\) return null;[\s\S]*?!AcceptTabEvent\(candidate\) \|\| !candidate.Header.IsVisible[\s\S]*?candidate.Header.TranslatePoint[\s\S]*?candidate.Header.ActualWidth[\s\S]*?candidate.Header.ActualHeight[\s\S]*?return candidate;[\s\S]*?return null;/);
     assert.doesNotMatch(cefTabbed, /DragDrop\.DoDragDrop|new DataObject/);
@@ -1066,4 +1066,19 @@ test('CEF window reparent probe observes exact HWND identity without transferrin
     assert.match(probe, /return observed && tab\.View\.HasObservedWindowParent\(id, child, source\.window\)[\s\S]*?CefNative\.VeilCefLiveViewCount\(\) == live[\s\S]*?!tabs\.Contains\(tab\) && source\.tabs\.Contains\(tab\);/);
     assert.doesNotMatch(probe, /VeilCefPump\(|await\b|\.Dispose\(|CreateView\(|\.Navigate\(|SetParent\(|tabs\.(?:Add|Remove|Insert)\(/);
     assert.match(cefTabbed, /phase == 106[\s\S]*?!ProbeFixtureWindowReparent\(fixtureChild, movingTab\)[\s\S]*?phase = 107;[\s\S]*?phase == 107[\s\S]*?!restoredTab\.View\.HasObservedWindowParent\(fixtureChildId, fixtureChildHwnd, fixtureChild\.window\)[\s\S]*?Offscreen HWND reparent round trip preserved native view and loaded page/);
+});
+
+
+test('CEF tab callbacks resolve the current owner and refuse detached tabs', () => {
+    assert.match(cefTabbed, /internal TabbedDevelopmentHost\? Owner = owner;/);
+    assert.match(cefTabbed, /var tab = new Tab\(view, header, this\);\s*AttachTabEvents\(tab\);\s*AttachTabMenu\(tab\);\s*AttachTabDrag\(tab\);/);
+    assert.match(cefTabbed, /private static TabbedDevelopmentHost\? CurrentTabOwner\(Tab tab\) =>\s*tab.Owner is \{ \} owner && owner.window.Dispatcher.CheckAccess\(\) &&\s*owner.AcceptTabEvent\(tab\) \? owner : null;/);
+    assert.match(cefTabbed, /private static void AttachTabEvents\(Tab tab\)[\s\S]*?if \(CurrentTabOwner\(tab\) is \{ \} owner\) owner.OnTabNavigationStarting\(tab, request\);\s*else request.Cancel = true;/);
+    assert.match(cefTabbed, /view.NavigationCompleted \+= \(_, completed\) => CurrentTabOwner\(tab\)\?\.OnTabNavigationCompleted\(tab, completed\);/);
+    assert.match(cefTabbed, /view.SourceChanged \+= [\s\S]*?CurrentTabOwner\(tab\) is \{ \} owner && ReferenceEquals\(owner.active, tab\)[\s\S]*?owner.InvalidateFindUi\(\);/);
+    assert.match(cefTabbed, /view.ProcessFailed \+= \(_, failure\) => CurrentTabOwner\(tab\)\?\.OnTabProcessFailed\(tab, failure\);/);
+    assert.match(cefTabbed, /private void RequestClose\(Tab tab\)\s*\{\s*if \(tab.Closing \|\| !ReferenceEquals\(tab.Owner, this\) \|\| !tabs.Contains\(tab\)\) return;/);
+    assert.match(cefTabbed, /tabs.RemoveAt\(removedIndex\);\s*tab.Owner = null;/);
+    assert.match(cefTabbed, /first.Owner = null;[\s\S]*?first.Header.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?refused = CurrentTabOwner\(first\) is null && !AcceptTabEvent\(first\) && active == second;[\s\S]*?finally \{ first.Owner = this; \}[\s\S]*?Tab callbacks refused missing owner and selected through current owner/);
+    assert.match(cefTabbed, /CurrentTabOwner\(movingTab\) != fixtureChild \|\| AcceptTabEvent\(movingTab\) \|\|\s*fixtureChild.AcceptTabEvent\(first!\)/);
 });
