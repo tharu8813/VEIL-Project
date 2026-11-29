@@ -299,6 +299,7 @@ internal sealed class TabbedDevelopmentHost
         view.BrowserShortcutRequested = command => QueueNativeShortcut(tab, command);
         header.Click += (_, _) => Select(tab);
         AttachTabMenu(tab);
+        AttachTabDrag(tab);
         view.NavigationStarting += (_, request) =>
         {
             // Native and managed loopback restrictions remain in force.
@@ -404,6 +405,62 @@ internal sealed class TabbedDevelopmentHost
         };
     }
 
+    // Use the Button's normal mouse capture. No OS drag/drop payload or nested
+    // message loop, and never detach a header while it still owns capture.
+    private void AttachTabDrag(Tab tab)
+    {
+        Point? origin = null;
+        bool dragging = false;
+        tab.Header.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            origin = window.IsActive && AcceptTabEvent(tab) ? e.GetPosition(strip) : null;
+            dragging = false;
+        };
+        tab.Header.PreviewMouseMove += (_, e) =>
+        {
+            if (origin is not { } start || !tab.Header.IsMouseCaptured ||
+                e.LeftButton != MouseButtonState.Pressed) return;
+            dragging |= ExceedsTabDragThreshold(start, e.GetPosition(strip));
+        };
+        tab.Header.LostMouseCapture += (_, _) =>
+        {
+            origin = null;
+            dragging = false;
+        };
+        tab.Header.PreviewMouseLeftButtonUp += (_, e) =>
+        {
+            var position = e.GetPosition(strip);
+            bool moved = origin is { } start && tab.Header.IsMouseCaptured &&
+                (dragging || ExceedsTabDragThreshold(start, position));
+            origin = null;
+            dragging = false;
+            if (!moved) return; // Normal Button click still selects the tab.
+            e.Handled = true;
+            tab.Header.ReleaseMouseCapture();
+            if (!window.IsActive || !AcceptTabEvent(tab)) return;
+            if (TabAtDropPosition(position) is { } target) MoveTabTo(tab, target);
+        };
+    }
+
+    private static bool ExceedsTabDragThreshold(Point start, Point current) =>
+        Math.Abs(current.X - start.X) >= SystemParameters.MinimumHorizontalDragDistance ||
+        Math.Abs(current.Y - start.Y) >= SystemParameters.MinimumVerticalDragDistance;
+
+    private Tab? TabAtDropPosition(Point point)
+    {
+        if (!strip.IsVisible || point.Y < 0 || point.Y >= strip.ActualHeight ||
+            point.X < 0 || point.X >= strip.ActualWidth) return null;
+        foreach (var candidate in tabs)
+        {
+            if (!AcceptTabEvent(candidate) || !candidate.Header.IsVisible) continue;
+            var topLeft = candidate.Header.TranslatePoint(new Point(0, 0), strip);
+            if (point.X >= topLeft.X && point.X < topLeft.X + candidate.Header.ActualWidth &&
+                point.Y >= topLeft.Y && point.Y < topLeft.Y + candidate.Header.ActualHeight)
+                return candidate;
+        }
+        return null;
+    }
+
     private bool CanMoveTab(Tab tab, int direction)
     {
         if (!AcceptTabEvent(tab) || direction is not (1 or -1)) return false;
@@ -415,8 +472,17 @@ internal sealed class TabbedDevelopmentHost
     private bool MoveTab(Tab tab, int direction)
     {
         if (!CanMoveTab(tab, direction)) return false;
+        return MoveTabTo(tab, tabs[tabs.IndexOf(tab) + direction]);
+    }
+
+    private bool MoveTabTo(Tab tab, Tab destination)
+    {
+        if (!AcceptTabEvent(tab) || !AcceptTabEvent(destination) || ReferenceEquals(tab, destination))
+            return false;
         int index = tabs.IndexOf(tab);
-        int target = index + direction;
+        int target = tabs.IndexOf(destination);
+        if (tabs.Skip(Math.Min(index, target)).Take(Math.Abs(target - index) + 1).Any(item => item.Closing))
+            return false;
         // Only the tab list and header order change. Keep the existing
         // HwndHost parent, native view, selected tab and navigation state.
         shortcutEpoch = new();
@@ -1044,6 +1110,17 @@ internal sealed class TabbedDevelopmentHost
                 AdjacentTab(0) != first || AdjacentTab(1) != second || AdjacentTab(2) != second ||
                 address.Text != Url("/tabs-second")) { Fail(); return; }
             Log("Tab header reorder preserved both HWND identities and active navigation");
+            var dragOrigin = new Point(0, 0);
+            if (ExceedsTabDragThreshold(dragOrigin, dragOrigin) ||
+                !ExceedsTabDragThreshold(dragOrigin, new Point(SystemParameters.MinimumHorizontalDragDistance + 1, 0)) ||
+                MoveTabTo(second, second) || !MoveTabTo(second, first) ||
+                tabs[0] != second || strip.Children[0] != second.Header ||
+                !MoveTabTo(second, first) || tabs[0] != first || strip.Children[0] != first.Header ||
+                active != second || first.View.NativeHandle != firstId || second.View.NativeHandle != secondId ||
+                first.View.Element.Visibility != Visibility.Hidden || second.View.Element.Visibility != Visibility.Visible ||
+                address.Text != Url("/tabs-second") || CefNative.VeilCefLiveViewCount() != 2)
+            { Fail(); return; }
+            Log("Tab drag reorder target preserved both native views and rejected self drop");
             Log("Blocked popup count visible only for the owning tab; no extra native view");
             // Exercise the same status publication path used by real callbacks.
             // This is a synthetic background status update, not a renderer crash.
