@@ -79,7 +79,91 @@ internal static class CefRecoveryMaintenanceTransportTests
                 CefRecoveryMaintenanceOperation.ExportReview, buffer.AsSpan(0, count)).Status ==
                 CefRecoveryMaintenanceStatus.Refused, "Maintenance response framing mismatch.");
         }
+        await ClientExchange();
+        CheckServerPolicy();
+        CheckEvidencePublication();
         Console.WriteLine("PASS: native isolated message pipe, first-instance and exact one-message framing");
+    }
+
+
+    private static async Task ClientExchange()
+    {
+        foreach (string mode in new[] { "success", "before-send", "after-send", "malformed", "lost-response" })
+        {
+            Guid fixture = Guid.NewGuid();
+            using var server = CefRecoveryMaintenanceTransport.CreateFixture(fixture);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var waiting = server.WaitForConnectionAsync(deadline.Token);
+            using var client = Connect(fixture);
+            await waiting;
+            client.ReadMode = PipeTransmissionMode.Message;
+            int checks = 0;
+            var exchange = CefRecoveryMaintenanceClient.ExchangeFixtureAsync(client,
+                CefRecoveryMaintenanceOperation.Finalize, () =>
+                {
+                    checks++;
+                    if (mode == "before-send" || (mode == "after-send" && checks == 2))
+                        throw new UnauthorizedAccessException("Synthetic server identity change.");
+                }, deadline.Token);
+            if (mode != "before-send")
+            {
+                byte[] request = await CefRecoveryMaintenanceTransport.ReadRequestAsync(server, deadline.Token);
+                Check(CefRecoveryMaintenanceRequest.Parse(request) == CefRecoveryMaintenanceOperation.Finalize,
+                    "Client request changed.");
+                if (mode == "lost-response") server.Dispose();
+                else if (mode == "malformed")
+                    await server.WriteAsync(new byte[9], deadline.Token);
+                else
+                    await CefRecoveryMaintenanceTransport.WriteReplyAsync(server,
+                        CefRecoveryMaintenanceReply.FromResult(CefRecoveryMaintenanceOperation.Finalize, null,
+                            CefLibraryRecoveryFinalizationResult.Finalized));
+            }
+            var result = await exchange;
+            Check(result.RequestAttempted == (mode != "before-send") &&
+                (mode == "success" ? result.Reply?.Status == CefRecoveryMaintenanceStatus.Finalized : result.Reply is null),
+                "Client exchange did not preserve send boundary: " + mode);
+            Check(checks == (mode is "success" or "after-send" ? 2 : 1),
+                "Client server verification boundary changed: " + mode);
+        }
+    }
+
+    private static void CheckServerPolicy()
+    {
+        string path = @"C:\Program Files\VEIL\Broker\Veil.VolumeBroker.exe";
+        var identity = new ClientIdentity(123, 0, "S-1-5-18", path, 456);
+        var observation = new CefProcessTokenObservation(identity, 0x4000, false, false, true, 1);
+        var snapshot = new CefRuntimeTokenSnapshot(observation, 1, 2, 3);
+        CefRecoveryMaintenanceServerLease.RequireSystem(identity, snapshot, 123, path);
+        foreach (var changed in new[] {
+            identity with { ProcessId = 124 }, identity with { SessionId = 1 },
+            identity with { UserSid = "S-1-5-32-544" }, identity with { ImagePath = path + ".fake" } })
+        {
+            bool rejected = false;
+            try { CefRecoveryMaintenanceServerLease.RequireSystem(changed,
+                snapshot with { Token = observation with { Identity = changed } }, 123, path); }
+            catch (UnauthorizedAccessException) { rejected = true; }
+            Check(rejected, "Fake maintenance service was admitted.");
+        }
+    }
+
+    private static void CheckEvidencePublication()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "veil-review-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var export = CefLibraryRecoveryReviewExport.Create(new CefLibraryRecoveryEvidence(Guid.NewGuid(),
+                CefLibraryRecoveryDisposition.ArmedAnchored,
+                System.Security.Cryptography.SHA256.HashData("fixture"u8)), "registration"u8);
+            string path = CefRecoveryMaintenanceCommand.PublishFixture(directory, export, () => { });
+            byte[] original = File.ReadAllBytes(path);
+            Check(original.SequenceEqual(export.CopyRecord()), "Published review changed.");
+            bool duplicateDenied = false;
+            try { _ = CefRecoveryMaintenanceCommand.PublishFixture(directory, export, () => { }); }
+            catch (IOException) { duplicateDenied = true; }
+            Check(duplicateDenied && File.ReadAllBytes(path).SequenceEqual(original), "Review evidence overwritten.");
+        }
+        finally { Directory.Delete(directory, true); }
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
