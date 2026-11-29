@@ -20,7 +20,32 @@ internal static class CefLibraryCommitWindowsFixture
         internal int AnchorCalls;
         private CefProtectedDirectoryLease.LibraryStageFixture? stage;
         private int stageGeneration;
-        public void Dispose() { stage?.Dispose(); stage = null; }
+        private CefProtectedDirectoryLease.LibraryRecoverySnapshot? prefix;
+        private int baseGeneration, phase;
+        public void Dispose()
+        {
+            try { stage?.Dispose(); }
+            finally { stage = null; prefix?.Dispose(); prefix = null; }
+        }
+        internal void RetainPrefix(CefLibraryAnchorState expected)
+        {
+            if (prefix is not null || stage is not null) throw new InvalidOperationException("Prefix already retained.");
+            baseGeneration = expected.Generation;
+            prefix = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(directory, volume,
+                () => syntheticStatus, () => Current, expected);
+        }
+        private string[] ObservePrefix() => (prefix ?? throw new InvalidOperationException("Missing retained prefix."))
+            .ObserveAppendFixture(baseGeneration, phase);
+        private void VerifyPrefixSharing()
+        {
+            for (int i = 1; i <= baseGeneration; i++)
+            {
+                string path = Name(i);
+                Reject(() => { using var denied = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite); },
+                    "Retained prefix permitted competing write.");
+                Reject(() => File.Delete(path), "Retained prefix permitted delete.");
+            }
+        }
         private string Name(int generation, bool stage = false) =>
             Path.Combine(directory, CefLibraryGenerationCatalog.Name(generation, stage));
 
@@ -28,10 +53,17 @@ internal static class CefLibraryCommitWindowsFixture
             CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
 
         public IEnumerable<string> ReadNames() =>
-            Directory.EnumerateFileSystemEntries(directory).Select(path => Path.GetFileName(path)!);
+            prefix is null ? Directory.EnumerateFileSystemEntries(directory).Select(path => Path.GetFileName(path)!) : ObservePrefix();
 
         public byte[]? ReadOwnedGeneration(int generation)
         {
+            if (prefix is not null)
+            {
+                _ = ObservePrefix();
+                if (generation <= baseGeneration) return prefix.ReadAppendPrefixFixture(generation);
+                if (stage is not null && generation == stageGeneration && phase == 2) return stage.ReadPublished(generation);
+                throw new InvalidDataException("Unretained append generation.");
+            }
             if (stage is not null && generation == stageGeneration) return stage.ReadPublished(generation);
             using var file = new FileStream(Name(generation), FileMode.Open, FileAccess.Read, FileShare.Read);
             if (file.Length is <= 0 or > CefLibraryGenerationEnvelope.MaximumEncodedBytes)
@@ -48,10 +80,15 @@ internal static class CefLibraryCommitWindowsFixture
 
         public void StageNew(int generation, ReadOnlySpan<byte> encoded)
         {
-            if (stage is not null) throw new InvalidOperationException("Stage already retained.");
+            if (stage is not null || generation != baseGeneration + 1 || phase != 0) throw new InvalidOperationException("Stage already retained or unexpected.");
+            _ = ObservePrefix();
+            VerifyPrefixSharing();
             stage = CefProtectedDirectoryLease.LibraryStageFixture.Create(directory, volume,
                 () => syntheticStatus, () => Current, generation, encoded);
             stageGeneration = generation;
+            phase = 1;
+            _ = ObservePrefix();
+            VerifyPrefixSharing();
             Reject(() => { using var denied = new FileStream(Name(generation, true), FileMode.Open, FileAccess.Write, FileShare.ReadWrite); },
                 "Retained stage permitted competing write.");
             if (fault == "stage") throw new IOException("Synthetic stage interruption.");
@@ -61,19 +98,28 @@ internal static class CefLibraryCommitWindowsFixture
         public void PublishNew(int generation)
         {
             if (stage is null || generation != stageGeneration) throw new InvalidOperationException("Missing retained stage.");
+            _ = ObservePrefix();
+            VerifyPrefixSharing();
             stage.Publish();
+            phase = 2;
+            _ = ObservePrefix();
+            VerifyPrefixSharing();
             if (fault == "publish") throw new IOException("Synthetic publication interruption.");
+            if (fault == "prefix-change")
+                File.WriteAllText(Name(generation + 1, true), "unexpected next stage");
         }
 
         public bool AdvanceAnchor(CefLibraryAnchorState expected, ReadOnlySpan<byte> published)
         {
+            _ = ObservePrefix();
+            VerifyPrefixSharing();
             AnchorCalls++;
             if (stage is null || expected.Generation + 1 != stageGeneration) throw new InvalidOperationException("Missing retained publication.");
             // The original source handle remains held through the registry write.
             Reject(() => File.Delete(Name(stageGeneration)), "Retained publication permitted delete before anchor write.");
             if (fault == "anchor-refuse") return false;
             return CefLibraryAnchorRegistryReader.AdvanceFixture(fixture, sid, expected, blob,
-                key, published, () => Current, interruptAfterWrite: fault == "anchor-write") ==
+                key, published, () => { _ = ObservePrefix(); return Current; }, interruptAfterWrite: fault == "anchor-write") ==
                 CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved;
         }
     }
@@ -113,6 +159,7 @@ internal static class CefLibraryCommitWindowsFixture
                     var genesis = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
                     using var key = CefLibraryKeyLease.Open(store, rootKey, () => true);
                     using var storage = new Storage(directory, fixture, sid, store, blob, key, fault, volume, syntheticStatus);
+                    storage.RetainPrefix(genesis);
                     var result = new CefLibraryCommitTransaction().Commit(key, genesis, blob,
                         "first fixture payload"u8, storage, () => storage.Current);
                     storage.Dispose(); // release only after commit or refusal, before independent reopen
@@ -159,6 +206,7 @@ internal static class CefLibraryCommitWindowsFixture
                     if (fault == "")
                     {
                         using var nextStorage = new Storage(directory, fixture, sid, store, blob, reopened, "", volume, syntheticStatus);
+                        nextStorage.RetainPrefix(observed);
                         Check(new CefLibraryCommitTransaction().Commit(reopened, observed, blob,
                             "second fixture payload"u8, nextStorage, () => nextStorage.Current) == CefLibraryCommitResult.Committed,
                             "Second Windows generation append failed.");
@@ -188,6 +236,20 @@ internal static class CefLibraryCommitWindowsFixture
                         Reject(() => revocable.Inspect(newKey, second, blob), "Revoked snapshot accepted.");
                         snapshotCurrent = true;
                         Check(newKey.IsRevoked, "Snapshot authority loss did not retire key.");
+                        // Release read-only snapshots before the next test transaction.
+                        revocable.Dispose(); stable.Dispose();
+                        using var interruptedKey = CefLibraryKeyLease.Open(store, rootKey, () => true);
+                        using var changed = new Storage(directory, fixture, sid, store, blob, interruptedKey,
+                            "prefix-change", volume, syntheticStatus);
+                        changed.RetainPrefix(second);
+                        Check(new CefLibraryCommitTransaction().Commit(interruptedKey, second, blob,
+                            "third fixture payload"u8, changed, () => changed.Current) == CefLibraryCommitResult.RecoveryRequired,
+                            "Unexpected append namespace did not require recovery.");
+                        changed.Dispose();
+                        Check(interruptedKey.IsRevoked && changed.AnchorCalls == 0 && changed.ReadAnchor().Matches(second) &&
+                            File.Exists(Path.Combine(directory, CefLibraryGenerationCatalog.Name(3))) &&
+                            File.Exists(Path.Combine(directory, CefLibraryGenerationCatalog.Name(4, true))),
+                            "Namespace failure advanced anchor or lost append evidence.");
                     }
                     // Even a consistent readback after interrupted anchor write is
                     // not permission to retry or automatically recover.
@@ -208,7 +270,7 @@ internal static class CefLibraryCommitWindowsFixture
             {
                 CryptographicOperations.ZeroMemory(rootKey);
                 // Delete only fixed names in the unique disposable fixture.
-                foreach (int generation in new[] { 1, 2 })
+                foreach (int generation in new[] { 1, 2, 3, 4 })
                 {
                     File.Delete(Path.Combine(directory, CefLibraryGenerationCatalog.Name(generation, true)));
                     File.Delete(Path.Combine(directory, CefLibraryGenerationCatalog.Name(generation)));
