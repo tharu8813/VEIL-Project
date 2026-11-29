@@ -1734,11 +1734,12 @@ test('protected anchor enrollment is explicit create-only with independent root 
     assert.match(enrollment, /RequireWriterIdentity\(\);[\s\S]*?AcquireLibraryAnchor\(\);[\s\S]*?RegistryHive.LocalMachine, RegistryView.Registry64/);
     assert.match(enrollment, /expectedDigest.Length != 32[\s\S]*?FixedTimeEquals\(expectedDigest, SHA256.HashData\(protectedRoot\)\)[\s\S]*?!freshAuthority\(\)/);
     assert.match(enrollment, /RegOpenKeyExW\(software.Handle, rootName, OpenLink, Read64 \| 4,[\s\S]*?RequireProtected\(root, fixtureSid\);[\s\S]*?RegOpenKeyExW\(root.Handle, name, OpenLink, Read64,[\s\S]*?if \(error == 0\) return WriteResult.RecoveryRequired;\s*if \(error != 2\)/);
-    assert.match(enrollment, /CreateEnrollmentLeaf\(root, name, descriptor\);[\s\S]*?if \(interruptAfterCreate\)[\s\S]*?if \(!freshAuthority\(\)\) return WriteResult.RecoveryRequired;[\s\S]*?genesis.RequireRoot\(store, protectedRoot\);\s*leaf.SetValue\(Value, genesis.CopyRecord\(\), RegistryValueKind.Binary\);\s*error = RegFlushKey\(leaf.Handle\)/);
+    assert.match(enrollment, /CreateEnrollmentLeaf\(root, name, descriptor\);[\s\S]*?if \(interruptAfterCreate\)[\s\S]*?if \(!freshAuthority\(\)\) return WriteResult.RecoveryRequired;[\s\S]*?genesis.RequireRoot\(store, protectedRoot\);\s*leaf.SetValue\(Value, genesis.CopyRecord\(\), RegistryValueKind.Binary\);\s*if \(interruptAfterWrite\)[\s\S]*?error = RegFlushKey\(leaf.Handle\);[\s\S]*?if \(interruptAfterFlush\)/);
     assert.match(enrollment, /RegCreateKeyExW\(parent.Handle, name, 0, IntPtr.Zero, 0, Read64 \| 2,[\s\S]*?error != 0 \|\| disposition != 1/);
     assert.match(enrollment, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?RegistryHive.CurrentUser[\s\S]*?#endif/);
     assert.doesNotMatch(enrollment, /\b(?:DeleteValue|DeleteSubKeyTree|RegDeleteKeyExW|CreateSubKey)\b/);
     assert.match(fixture, /Wrong enrollment digest created key[\s\S]*?Revoked enrollment created key[\s\S]*?Explicit enrollment failed[\s\S]*?Existing anchor enrollment overwritten[\s\S]*?Partial enrollment automatically repaired/);
+    assert.match(fixture, /Post-create revocation was not treated as uncertain[\s\S]*?Post-create revocation lost partial evidence[\s\S]*?Post-create revocation allowed re-enrollment[\s\S]*?Interrupted value publication reported success[\s\S]*?Interrupted value publication lost observed genesis[\s\S]*?Interrupted value publication allowed overwrite/);
     assert.doesNotMatch(broker, /EnrollNew\(|CefLibraryAnchorRegistryReader/);
 });
 
@@ -1749,7 +1750,7 @@ test('explicit enrollment fixture uses isolated names rather than top-level proc
     const section = fixture.split('// Explicit new enrollment in a separate disposable container only.')[1]
         .split('// Same strict parser')[0];
     assert.match(section, /using var enrollmentIdentity = WindowsIdentity.GetCurrent\(\);/);
-    assert.match(section, /foreach \(var enrollmentStoreId in new\[\] \{ store, partial, denied \}\)/);
+    assert.match(section, /foreach \(var enrollmentStoreId in new\[\] \{ store, partial, denied, revokedAfterCreate, interruptedWrite, interruptedFlush \}\)/);
     assert.match(section, /using var enrollmentLeaf = root.OpenSubKey\(enrollmentStoreId.ToString\("N"\)\);/);
     assert.doesNotMatch(section, /\b(?:identity|id|child)\b/);
 });
