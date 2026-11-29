@@ -438,6 +438,9 @@ if (args is ["--anchor-writer-fixture", var writerId, var writerMode] &&
     var store = Guid.NewGuid();
     var partial = Guid.NewGuid();
     var denied = Guid.NewGuid();
+    var revokedAfterCreate = Guid.NewGuid();
+    var interruptedWrite = Guid.NewGuid();
+    var interruptedFlush = Guid.NewGuid();
     byte[] blob = "synthetic-enrollment-root"u8.ToArray();
     byte[] digest = System.Security.Cryptography.SHA256.HashData(blob);
     string name = "VEIL.CefLibraryAnchor.AclFixture." + fixture.ToString("N");
@@ -448,8 +451,10 @@ if (args is ["--anchor-writer-fixture", var writerId, var writerMode] &&
     {
         try
         {
-            CefLibraryAnchorRegistryReader.WriteResult Enroll(Guid enrollmentStoreId, byte[] hash, Func<bool> fresh, bool interrupt = false) =>
-                CefLibraryAnchorRegistryReader.EnrollFixture(fixture, sid, enrollmentStoreId, blob, hash, fresh, interrupt);
+            CefLibraryAnchorRegistryReader.WriteResult Enroll(Guid enrollmentStoreId, byte[] hash, Func<bool> fresh, bool interrupt = false,
+                bool afterWrite = false, bool afterFlush = false) =>
+                CefLibraryAnchorRegistryReader.EnrollFixture(fixture, sid, enrollmentStoreId, blob, hash, fresh,
+                    interrupt, afterWrite, afterFlush);
             Check(Enroll(denied, new byte[32], () => true) == CefLibraryAnchorRegistryReader.WriteResult.Refused &&
                 root.SubKeyCount == 0, "Wrong enrollment digest created key.");
             Check(Enroll(denied, digest, () => false) == CefLibraryAnchorRegistryReader.WriteResult.Refused &&
@@ -471,11 +476,31 @@ if (args is ["--anchor-writer-fixture", var writerId, var writerMode] &&
                 Check(incomplete is not null && incomplete.ValueCount == 0, "Partial enrollment evidence missing.");
             Check(Enroll(partial, digest, () => true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired,
                 "Partial enrollment automatically repaired.");
+            int postCreateChecks = 0;
+            Check(Enroll(revokedAfterCreate, digest, () => ++postCreateChecks <= 2) ==
+                CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired && postCreateChecks == 3,
+                "Post-create revocation was not treated as uncertain.");
+            using (var revokedLeaf = root.OpenSubKey(revokedAfterCreate.ToString("N")))
+                Check(revokedLeaf is not null && revokedLeaf.ValueCount == 0, "Post-create revocation lost partial evidence.");
+            Check(Enroll(revokedAfterCreate, digest, () => true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired,
+                "Post-create revocation allowed re-enrollment.");
+            foreach (var interruptedStore in new[] { interruptedWrite, interruptedFlush })
+            {
+                Check(Enroll(interruptedStore, digest, () => true, afterWrite: interruptedStore == interruptedWrite,
+                    afterFlush: interruptedStore == interruptedFlush) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired,
+                    "Interrupted value publication reported success.");
+                var observedGenesis = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, interruptedStore, blob);
+                Check(CefLibraryAnchorState.CreateGenesis(interruptedStore, blob).Matches(observedGenesis),
+                    "Interrupted value publication lost observed genesis.");
+                Check(Enroll(interruptedStore, digest, () => true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired &&
+                    observedGenesis.Matches(CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, interruptedStore, blob)),
+                    "Interrupted value publication allowed overwrite.");
+            }
         }
         finally
         {
             // All names belong to this uniquely created disposable container.
-            foreach (var enrollmentStoreId in new[] { store, partial, denied })
+            foreach (var enrollmentStoreId in new[] { store, partial, denied, revokedAfterCreate, interruptedWrite, interruptedFlush })
             {
                 using var enrollmentLeaf = root.OpenSubKey(enrollmentStoreId.ToString("N"));
                 if (enrollmentLeaf is null) continue;
