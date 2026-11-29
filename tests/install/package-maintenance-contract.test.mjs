@@ -217,3 +217,14 @@ test('VM owner publication preserves original desktop and exact registration and
     assert.match(gate,/RequireOwnerPublication\(\);[\s\S]*?if \(!staged && !retained && !recorded\) return;[\s\S]*?if \(staged \|\| !retained \|\| !recorded\)[\s\S]*?03-binding.bin[\s\S]*?record.Length != 72[\s\S]*?VEILVMO1[\s\S]*?SHA256.HashData\(registration\)[\s\S]*?SHA256.HashData\(apphost\)/);
     assert.match(common,/function Assert-VeilNoRecoveryVmPublication[\s\S]*?VEIL.recovery-vm-owner-staging[\s\S]*?VEIL.recovery-vm-original-desktop[\s\S]*?library-recovery-vm-owner-publication/);
 });
+
+
+test('VM owner lifecycle observation never dispatches recovery or fabricates authority', async () => {
+    const guest = await readFile('tests/vm/guest-cef-recovery-owner-vm-trial.ps1','utf8');
+    const helper = await readFile('tests/vm/cef-recovery-owner-vm-trial.ps1','utf8');
+    assert.match(guest,/Get-VeilOwnerVmCandidate[\s\S]*?broker.previous.json[\s\S]*?New-VeilOwnerVmRegistrationBytes[\s\S]*?Read-VeilOwnerVmRegistration \$config \$digest[\s\S]*?VEILVMO1/);
+    assert.match(guest,/registeredSid.Equals\(\$adminSid\)[\s\S]*?--cef-recovery-hold-owner --confirm-disposable-vm[\s\S]*?\$owner.Handle[\s\S]*?GetOwnerSid[\s\S]*?Elapsed.TotalSeconds -lt 600[\s\S]*?Get-DiskImage[\s\S]*?\$owner.ExitCode -ne 0[\s\S]*?Assert-Detached/);
+    assert.match(guest,/Global\\VEIL.PackageMaintenance[\s\S]*?ShouldProcess[\s\S]*?Set-Service -Name \$serviceName -StartupType Manual[\s\S]*?Set-Service -Name \$serviceName -StartupType Disabled[\s\S]*?Wait-State Stopped/);
+    assert.match(helper,/01-intent.json[\s\S]*?ObserveOwner \$brokerId[\s\S]*?Owner lifecycle observation incomplete[\s\S]*?independentAuthorityProof=\$false[\s\S]*?try \{ & \$Disable \}[\s\S]*?finally \{ & \$Stop \}[\s\S]*?RequireIdle[\s\S]*?03-stopped-verified.json/);
+    assert.doesNotMatch(guest+helper,/Start-Process|Stop-Process|\.Kill\(|Mount-DiskImage|Dismount-DiskImage|--cef-recovery-finalize|--cef-recovery-export/);
+});
