@@ -1356,6 +1356,7 @@ CefLibraryRecoveryPackageTests.Run();
 CefLibraryRecoveryFinalizationTests.Run();
 CefLibraryRecoveryReviewExportTests.Run();
 CefRecoveryMaintenanceAdmissionTests.Run();
+CefRecoveryMaintenanceReplyTests.Run();
 await CefLibraryCommitTests.RunSerializedAsync();
 await CefLibraryEnrollmentCoordinatorTests.RunAsync();
 
