@@ -56,3 +56,21 @@ test('failed service registration rechecks SCM before deleting owned files', asy
     assert.match(source, /\$observed = Get-CimInstance Win32_Service[^]*?if \(\$installed -or \$observed\)[^]*?Set-Service -Name \$serviceName -StartupType Disabled[^]*?throw \$installError[^]*?if \(\$binCreated\) \{ Remove-VeilTree/);
     assert.match(maintenance, /\$installError=\$_[^]*?if \(-not \(Test-Path -LiteralPath \$bin\) -and -not \(Test-Path -LiteralPath \$data\) -and\s*-not \(Get-CimInstance Win32_Service[^]*?Remove-RestrictedTree \$stage/);
 });
+
+
+test('explicit fresh library preparation preserves existing and interrupted evidence', async () => {
+    const helper = await readFile('scripts/cef-library-preparation.ps1', 'utf8');
+    const native = await readFile('scripts/CefLibraryPreparation.cs', 'utf8');
+    const maintenance = await readFile('scripts/package-maintenance.ps1', 'utf8');
+    assert.match(source, /\[Parameter\(ParameterSetName = 'Install'\)\]\[switch\]\$PrepareCefLibrary/);
+    assert.match(source, /if \(\$PrepareCefLibrary\) \{[\s\S]*?\$libraryPreparationAttempted = \$true[\s\S]*?Initialize-VeilLibraryPreparation \$dataRoot \$volumeId \$volumePath \$ProfilePath[\s\S]*?New-Service/);
+    assert.match(source, /if \(\$libraryPreparationAttempted\) \{ throw \$installError \}[\s\S]*?if \(\$dataCreated\) \{ Remove-VeilTree/);
+    assert.match(source, /if \(@\(Get-ChildItem -LiteralPath \$dataRoot -Force \| Where-Object \{[\s\S]*?library-registration.json','library-roots[\s\S]*?\}\).Count -eq 0\) \{[\s\S]*?Remove-VeilTree \$dataRoot/);
+    assert.match(maintenance, /-PrepareCefLibrary:\$PrepareCefLibrary/);
+    assert.match(helper, /version=1;storeId=\$StoreId.ToString\('N'\);volumeId=\$VolumeId;volumeGuid=\$VolumeGuid;profilePath=\$ProfilePath/);
+    assert.match(helper, /AnchorContainerExists\(\)[\s\S]*?CreatePrivateDirectory\(\$parent\)[\s\S]*?CreatePrivateDirectory\(\$root\)[\s\S]*?CreateAnchorContainer\(\)[\s\S]*?FileMode\]::CreateNew[\s\S]*?Flush\(\$true\)/);
+    assert.match(native, /if \(error == 2\) return false;\s*if \(error != 0\) throw new Win32Exception/);
+    assert.match(native, /RegCreateKeyEx\(software.Handle, Container,[\s\S]*?disposition != 1[\s\S]*?RegFlushKey\(key.Handle\)/);
+    assert.match(native, /CreateDirectoryW\(path, ref attributes\)/);
+    assert.doesNotMatch(helper + native, /CryptProtectData|root\.dpapi|EnrollNew\(|Remove-Item|RegDelete|SetValue\(|Start-Service/);
+});
