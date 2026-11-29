@@ -1097,3 +1097,22 @@ test('CEF fixture transfer commits owner only after native identity and restores
     assert.match(cefTabbed, /TryFixtureTabTransfer\(fixtureChild, fixtureChild, restoredTab\) != TransferOutcome.Rejected[\s\S]*?forceRollback: true\) != TransferOutcome.RolledBack[\s\S]*?Fixture transfer refusal and forced rollback restored original owner and selection/);
     assert.match(cefTabbed, /phase == 108[\s\S]*?CurrentTabOwner\(transferredTab\) != this[\s\S]*?transferredTab.Header.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Fixture live tab transfer preserved native identity and routed header to destination[\s\S]*?TryFixtureTabTransfer\(this, fixtureChild, transferredTab\) != TransferOutcome.Moved[\s\S]*?phase == 109[\s\S]*?Fixture return transfer restored both windows with the same loaded view/);
 });
+
+
+test('CEF development window shortcuts use the shared session and normal close path', () => {
+    assert.match(cefNative, /case 'N': return 12;/);
+    assert.match(cefNative, /flags == \(EVENTFLAG_CONTROL_DOWN \| EVENTFLAG_SHIFT_DOWN\) && key == 'W'\) return 13;/);
+    assert.match(cefNative, /static_assert\(ShortcutCommand\('W', EVENTFLAG_CONTROL_DOWN\) == 3\);/);
+    assert.match(cefNative, /static_assert\(ShortcutCommand\('N', EVENTFLAG_CONTROL_DOWN \| EVENTFLAG_ALTGR_DOWN\) == 0\);/);
+    assert.match(cefView, /Fullscreen = 11,\s*NewWindow = 12, CloseWindow = 13/);
+    assert.match(cefTabbed, /private bool CanUseWindowShortcut => !session.IsFixture && !shuttingDown && !windowClosed;/);
+    assert.match(cefTabbed, /newWindow.Click \+= \(_, _\) => OpenWindowFromUser\(\);/);
+    assert.match(cefTabbed, /private void OpenWindowFromUser\(\)\s*\{\s*if \(!CanUseWindowShortcut\) return;\s*if \(session.OpenWindow\(this\) is null\)\s*status.Text = "Development window or view limit reached.";/);
+    assert.match(cefTabbed, /private void CloseWindowFromUser\(\)\s*\{\s*if \(!CanUseWindowShortcut\) return;[\s\S]*?window.Close\(\);\s*\}/);
+    assert.match(cefTabbed, /if \(command is CefDevelopmentShortcut.NewWindow or CefDevelopmentShortcut.CloseWindow &&\s*!CanUseWindowShortcut\) return false;/);
+    assert.match(cefTabbed, /case CefDevelopmentShortcut.NewWindow: HandleNavigationShortcut\(Key.N, ModifierKeys.Control\); break;\s*case CefDevelopmentShortcut.CloseWindow: HandleNavigationShortcut\(Key.W, ModifierKeys.Control \| ModifierKeys.Shift\); break;/);
+    assert.match(cefTabbed, /case Key.N:\s*if \(!CanUseWindowShortcut\) return false;\s*OpenWindowFromUser\(\);\s*return true;/);
+    assert.match(cefTabbed, /if \(modifiers == \(ModifierKeys.Control \| ModifierKeys.Shift\) && key == Key.W\)\s*\{\s*if \(!CanUseWindowShortcut\) return false;\s*CloseWindowFromUser\(\);\s*return true;/);
+    assert.match(cefTabbed, /newWindow.IsEnabled = CanUseWindowShortcut && session.CanOpenWindow;/);
+    assert.match(cefTabbed, /fixtureChild.HandleNavigationShortcut\(Key.N, ModifierKeys.Control\)[\s\S]*?fixtureChild.HandleNavigationShortcut\(Key.W, ModifierKeys.Control \| ModifierKeys.Shift\)[\s\S]*?Interactive window shortcuts refused in both fixture windows/);
+});
