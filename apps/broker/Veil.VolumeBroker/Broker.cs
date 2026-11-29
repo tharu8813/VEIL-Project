@@ -799,6 +799,49 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         }
     }
 
+    // Dormant read-only review export: a future separately authenticated
+    // maintenance caller must deliver the detached bytes out of band.
+    // No IPC or automatic caller, no file publication or journal mutation.
+    private async Task<CefLibraryRecoveryReviewExport?> ExportRegisteredLibraryRecoveryReviewAsync(
+        object expectedGeneration, Func<bool> independentlyAuthorized, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(independentlyAuthorized);
+        try { await serial.WaitAsync(cancellation).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return null; }
+        bool admitted = false;
+        try
+        {
+            bool IdleOwner() => !cancellation.IsCancellationRequested && !config.Development &&
+                !diagnosticRelock.Pending && !diagnosticSession.Occupied && pendingCefChild is null &&
+                completedPreflight is null && unresolvedCefStops.Count == 0 &&
+                ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration);
+            bool Authorized() => IdleOwner() && independentlyAuthorized() && IdleOwner();
+            if (!Authorized() || authenticatedOwner is not { } owner ||
+                authenticatedOwnerHandle is not { } ownerHandle) return null;
+            admitted = true;
+            using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
+            bool Current()
+            {
+                if (!Authorized()) return false;
+                token.RequireCurrent();
+                return Authorized();
+            }
+            using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
+                config.PipeName, backend.Status, Current);
+            var record = profile.ExportLibraryRecoveryReview(token, Current);
+            return Current() ? record : null;
+        }
+        finally
+        {
+            try
+            {
+                if (admitted && ReferenceEquals(unlockOwner, expectedGeneration))
+                    ClearAuthenticatedOwner();
+            }
+            finally { serial.Release(); }
+        }
+    }
+
     private static string? LockCode(LockResult result) => result switch
     {
         LockResult.Locked => null,
