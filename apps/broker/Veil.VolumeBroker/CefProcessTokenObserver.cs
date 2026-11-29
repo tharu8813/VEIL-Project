@@ -348,6 +348,41 @@ internal static class CefProcessTokenObserver
                 RequireCurrent();
             }
         }
+        // Keep the verified impersonation token alive through the entire
+        // synchronous commit. Neither the token nor its access lease escapes.
+        internal CefLibraryCommitResult WithLibraryAppendAccess(CefProtectedProfileLease profile,
+            CefLibraryAnchorState anchor, Func<CefProtectedProfileLease.LibraryAppendAccess, Func<bool>,
+                CefLibraryCommitResult> commit)
+        {
+            ArgumentNullException.ThrowIfNull(profile);
+            ArgumentNullException.ThrowIfNull(commit);
+            RequireCurrent();
+            if (!DuplicateTokenEx(duplicate, 0x000C, IntPtr.Zero, 2, 2, out var access))
+            {
+                int error = Marshal.GetLastWin32Error();
+                access?.Dispose();
+                throw new Win32Exception(error, "CEF append token unavailable.");
+            }
+            using (access)
+            {
+                var snapshot = ReadTokenSnapshot(access, sourceSnapshot.Token.Identity, true, impersonation: true);
+                CefLaunchTokenPolicy.RequireDuplicate(duplicateSnapshot, snapshot);
+                bool Current()
+                {
+                    RequireCurrent();
+                    CefLaunchTokenPolicy.RequireSame(snapshot,
+                        ReadTokenSnapshot(access, sourceSnapshot.Token.Identity, true, impersonation: true));
+                    RequireCurrent();
+                    return true;
+                }
+                _ = Current();
+                using var append = profile.AuthorizeLibraryAppend(access, anchor);
+                _ = Current();
+                // Exact commit receipts are not downgraded by a later check.
+                return commit(append, Current);
+            }
+        }
+
         // Dormant provisioning bridge. Only a future serialized caller
         // holding independent approval custody may invoke this operation.
         internal void ProvisionLibraryGenerationRoot(CefProtectedProfileLease profile, Func<bool> approved)
