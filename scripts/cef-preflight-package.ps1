@@ -12,6 +12,7 @@ function Assert-VeilPreflightDesktopMarker([string]$Root) {
 function Assert-VeilPreflightBrokerMarker([string]$Root,[switch]$Diagnostic) {
     $dll = Join-Path $Root 'Broker\Veil.VolumeBroker.dll'
     $marker = [Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductName
+    if ($marker -ceq 'VEIL CEF Recovery VM Validation Only') { throw 'Recovery VM-only broker refused in preflight package.' }
     if ($Diagnostic) {
         if ($marker -cne 'VEIL CEF Broker Diagnostic Only') { throw 'Expected separate CefDiagnostic broker build marker.' }
     } elseif ($marker -ceq 'VEIL CEF Broker Diagnostic Only') {
