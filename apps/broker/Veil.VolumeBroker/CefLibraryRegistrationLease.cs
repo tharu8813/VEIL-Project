@@ -146,30 +146,31 @@ internal sealed class CefLibraryRegistrationLease : IDisposable
     // Explicit internal enrollment only. The caller must independently prove
     // historical freshness and hold the shared broker gate throughout.
     // The installed registration and empty namespace are NOT such proof.
-    internal CefLibraryEnrollmentResult EnrollExplicitly(Action requireEmptyProfile, Func<bool> freshAuthority)
+    internal CefLibraryEnrollmentResult EnrollExplicitly(Action requireUnprovisionedProfile,
+        Action<Func<bool>> provision, Action requireEmptyProfile, Func<bool> freshAuthority)
     {
+        ArgumentNullException.ThrowIfNull(requireUnprovisionedProfile);
+        ArgumentNullException.ThrowIfNull(provision);
         ArgumentNullException.ThrowIfNull(requireEmptyProfile);
         ArgumentNullException.ThrowIfNull(freshAuthority);
         RequireCurrent();
         bool Fresh()
         {
             RequireCurrent();
-            if (!freshAuthority()) return false;
-            requireEmptyProfile();
-            RequireCurrent();
             return freshAuthority();
+        }
+        void Preflight()
+        {
+            requireUnprovisionedProfile();
+            CefLibraryProtectedRootLease.RequireUnusedInstalledRoot(store, Fresh);
+            RequireCurrent();
         }
         try
         {
-            if (!Fresh()) return CefLibraryEnrollmentResult.Refused;
-            using var approval = CefLibraryEnrollmentApprovalLease.ClaimInstalled(store, original, Fresh);
-            bool ApprovedFresh()
-            {
-                if (!Fresh()) return false;
-                approval.RequireCurrent();
-                return Fresh();
-            }
-            return CefLibraryProtectedRootLease.EnrollInstalled(store, ApprovedFresh);
+            return new CefLibraryInitializationTransaction().Run(Fresh, Preflight,
+                current => CefLibraryEnrollmentApprovalLease.ClaimInstalled(store, original, current),
+                approval => approval.RequireCurrent(), provision, requireEmptyProfile,
+                current => CefLibraryProtectedRootLease.EnrollInstalled(store, current));
         }
         finally { retired = true; }
     }
