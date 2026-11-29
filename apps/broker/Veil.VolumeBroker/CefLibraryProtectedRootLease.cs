@@ -214,17 +214,21 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
         RequireServiceIdentity();
         return CommitBound(access, payload, transactionCurrent,
             (expected, published, check) => CefLibraryAnchorRegistryReader.AdvanceExisting(expected, blob,
-                Key, published, check) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved);
+                Key, published, check) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check));
     }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
     internal CefLibraryCommitResult CommitFixture(CefProtectedProfileLease.LibraryAppendAccess access,
-        ReadOnlySpan<byte> payload, Func<bool> transactionCurrent, Guid fixture, string sid)
+        ReadOnlySpan<byte> payload, Func<bool> transactionCurrent, Guid fixture, string sid,
+        bool withJournal = false, bool interruptJournalAfterWrite = false)
     {
         if (fixtureSid?.Value != sid) throw new UnauthorizedAccessException("Fixture root identity mismatch.");
         return CommitBound(access, payload, transactionCurrent,
             (expected, published, check) => CefLibraryAnchorRegistryReader.AdvanceFixture(fixture, sid, expected,
-                blob, Key, published, check) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved);
+                blob, Key, published, check) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+            withJournal ? check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(
+                fixture, sid, store, blob, check, interruptJournalAfterWrite) : null);
     }
 #endif
 
@@ -232,10 +236,12 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
         Func<bool> current);
 
     private CefLibraryCommitResult CommitBound(CefProtectedProfileLease.LibraryAppendAccess access,
-        ReadOnlySpan<byte> payload, Func<bool> transactionCurrent, AdvanceBoundAnchor advance)
+        ReadOnlySpan<byte> payload, Func<bool> transactionCurrent, AdvanceBoundAnchor advance,
+        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease>? openJournal)
     {
         ArgumentNullException.ThrowIfNull(access);
         ArgumentNullException.ThrowIfNull(transactionCurrent);
+        var receipt = CefLibraryCommitResult.RecoveryRequired;
         try
         {
             bool Current()
@@ -245,14 +251,36 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
                 return access.RequireCurrent() && transactionCurrent();
             }
             if (!Current()) return CefLibraryCommitResult.Refused;
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+            if (openJournal is null)
+            {
+                var fixtureExpected = ReadAnchor();
+                using var fixtureStorage = new BoundCommitStorage(this, access, fixtureExpected, Current, advance);
+                return new CefLibraryCommitTransaction().Commit(Key, fixtureExpected, blob, payload, fixtureStorage, Current);
+            }
+#endif
+            // The journal lease retains the machine writer mutex through
+            // stage creation, publication, anchor advance and final readback.
+            if (openJournal is null) throw new InvalidOperationException("Journal is required.");
+            using var journal = openJournal(Current);
             var expected = ReadAnchor();
             using var storage = new BoundCommitStorage(this, access, expected, Current, advance);
-            return new CefLibraryCommitTransaction().Commit(Key, expected, blob, payload, storage, Current);
+            receipt = new CefLibraryJournalCommit().Run(Key, expected, blob, payload, storage, journal, Current) switch
+            {
+                CefLibraryJournalCommitResult.Refused => CefLibraryCommitResult.Refused,
+                CefLibraryJournalCommitResult.Committed => CefLibraryCommitResult.Committed,
+                CefLibraryJournalCommitResult.CommittedRecoveryRequired => CefLibraryCommitResult.CommittedRecoveryRequired,
+                _ => CefLibraryCommitResult.RecoveryRequired
+            };
+            return receipt;
         }
         catch
         {
             retired = true;
             key?.Revoke();
+            // A disposal failure after an exact commit is not a retry permit.
+            if (receipt is CefLibraryCommitResult.Committed or CefLibraryCommitResult.CommittedRecoveryRequired)
+                return CefLibraryCommitResult.CommittedRecoveryRequired;
             throw;
         }
     }
