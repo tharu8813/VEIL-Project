@@ -880,20 +880,16 @@ try
         File.Delete(GenerationPath(3, true));
     }
     var snapshotGenesis = CefLibraryAnchorState.CreateGenesis(Guid.NewGuid(), "synthetic-snapshot-root"u8);
-    string linkedGeneration = Path.Combine(generationRoot, "linked-generation");
+    string linkedGeneration = Path.Combine(profileLayout.EngineRoot, "linked-generation");
     Check(CreateHardLinkW(linkedGeneration, GenerationPath(1), IntPtr.Zero), "Cannot create snapshot hard link.");
     try
     {
-        // The alias is outside the canonical generation namespace, so remove
-        // it from that namespace by placing it in the parent for link testing.
-        File.Move(linkedGeneration, Path.Combine(profileLayout.EngineRoot, "linked-generation"));
         Reject(() => CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(generationRoot, fixtureVolume,
             () => fixtureStatus, () => authority, snapshotGenesis));
     }
     finally
     {
         File.Delete(linkedGeneration);
-        File.Delete(Path.Combine(profileLayout.EngineRoot, "linked-generation"));
     }
     Directory.Delete(generationRoot, recursive: true);
     Console.WriteLine("PASS: test-only immutable generation append with retained prior file and collision refusal");
