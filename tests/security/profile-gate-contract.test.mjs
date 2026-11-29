@@ -1957,3 +1957,21 @@ test('existing protected root reader binds service account, pinned file and inde
     assert.match(fixture, /CefLibraryProtectedRootLease.OpenInstalled\(store, \(\) => true\)[\s\S]*?wrongAnchor[\s\S]*?Root lease did not bind initial anchor[\s\S]*?Bound root failed to observe authenticated anchor advance[\s\S]*?Bound root authority loss failed to revoke key[\s\S]*?Bound root disposal failed to revoke owned key/);
     assert.doesNotMatch(broker, /CefLibraryProtectedRootLease/);
 });
+
+
+test('explicit library enrollment never regenerates existing roots or repairs partial evidence', async () => {
+    const transaction = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentTransaction.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryEnrollmentWindowsFixture.cs', 'utf8');
+    const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(transaction, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?if \(!freshAuthority\(\)\) return CefLibraryEnrollmentResult.Refused;[\s\S]*?if \(!storage.Observe\(\).Empty\) return CefLibraryEnrollmentResult.RecoveryRequired;\s*protectedRoot = storage.CreateProtectedRoot\(store\);/);
+    assert.match(transaction, /mutationAttempted = true;\s*storage.CreateRootNew\(protectedRoot\);[\s\S]*?storage.Observe\(\).RootOnly[\s\S]*?observedRoot = storage.ReadOwnedRoot\(\);[\s\S]*?FixedTimeEquals\(protectedRoot, observedRoot\)[\s\S]*?SHA256.HashData\(observedRoot\)/);
+    assert.match(transaction, /if \(!presence.Root \|\| presence.Generations\) return false;[\s\S]*?FixedTimeEquals\(observedRoot, retained\) && freshAuthority\(\)[\s\S]*?storage.EnrollAnchor\(store, observedRoot, digest, Fresh\)[\s\S]*?storage.Observe\(\).Enrolled[\s\S]*?genesis.Matches\(storage.ReadAnchor\(store, observedRoot\)\)/);
+    assert.match(transaction, /ZeroMemory\(protectedRoot\)[\s\S]*?ZeroMemory\(observedRoot\)[\s\S]*?ZeroMemory\(digest\)/);
+    assert.doesNotMatch(transaction, /\b(?:File|Directory|Registry|Native)\.|Delete\(|Reset\(/);
+    assert.match(fixture, /FileMode.CreateNew, FileSystemRights.FullControl,\s*FileShare.Read, 4096, FileOptions.None, security\);[\s\S]*?retained.Write\(protectedRoot\);\s*retained.Flush\(flushToDisk: true\)/);
+    assert.match(fixture, /EnrollFixture\(fixture, sid.Value, store, protectedRoot,\s*digest, fresh, interruptAfterCreate: fault == "anchor-create",\s*interruptAfterWrite: fault == "anchor-write", interruptAfterFlush: fault == "anchor-flush"\)/);
+    assert.match(fixture, /Existing or denied enrollment generated a replacement root[\s\S]*?Enrollment evidence lost[\s\S]*?Same enrollment transaction retried[\s\S]*?Existing enrollment evidence permitted replacement root[\s\S]*?Independently reopened enrollment failed/);
+    assert.match(program, /CefLibraryCommitWindowsFixture.Run\(fixtureVolume, fixtureStatus\);\s*CefLibraryEnrollmentWindowsFixture.Run\(\);/);
+    assert.doesNotMatch(broker, /CefLibraryEnrollmentTransaction|ICefLibraryEnrollmentStorage|CefLibraryEnrollmentWindowsFixture/);
+});
