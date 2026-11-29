@@ -72,3 +72,13 @@ test('rollback authenticates the old package before restoring the registration',
     assert.match(maintenance, /Read-VeilPackage \$bin \$SignerThumbprint\)[\s\S]*?Rollback binary and registration do not match\.[\s\S]*?Restore-VeilRegistration \$backup \$config/);
     assert.match(maintenance, /function Restore-VeilRegistration[\s\S]*?Get-FileHash -LiteralPath \$BackupPath[\s\S]*?Get-FileHash -LiteralPath \$ConfigPath[\s\S]*?return[\s\S]*?Write-Durable \$RestorePath[\s\S]*?\[IO\.File\]::Replace/);
 });
+
+
+test('package cleanup cannot target registration or unknown recovery evidence', () => {
+    assert.match(maintenance, /if \(\$Root -notin @\(\$bin,\$stage,\$previous,\$failed,\$journal\)\)/);
+    assert.match(maintenance, /if \(\$Root -eq \$journal\) \{ Assert-VeilUpdateJournalInventory \$Root \}[\s\S]*?Remove-Item -LiteralPath \$Root -Recurse -Force/);
+    assert.match(common, /function Assert-VeilUpdateJournalInventory[\s\S]*?\$item.PSIsContainer[\s\S]*?ReparsePoint[\s\S]*?Unexpected update journal evidence/);
+    assert.match(maintenance, /function Restore-PreActivation[\s\S]*?Assert-VeilUpdateJournalInventory \$journal[\s\S]*?Disable-Broker/);
+    assert.match(maintenance, /if \(\$RecoverInterruptedUpdate\)[\s\S]*?Assert-VeilUpdateJournalInventory \$journal[\s\S]*?Assert-CommitMarker/);
+    assert.match(maintenance, /Existing installation\/registration requires administrator recovery, not a fresh install\.[\s\S]*?Assert-VeilNoRetainedLibraryRegistry[\s\S]*?\$manifest=Copy-StagedPackage/);
+});
