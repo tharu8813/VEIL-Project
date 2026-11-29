@@ -371,8 +371,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                         authenticatedOwnerHandle is not { } liveHandle || !Native.SameLiveProcess(liveHandle, pipeClient))
                         code = "NotAuthenticatedOwner";
 #if VEIL_CEF_RECOVERY_VM
-                    else if (authenticatedGeneration is not null)
-                        CefRecoveryVmOwnerEvidence.Observe(client);
+                    else if (authenticatedGeneration is not null && backend is WindowsBitLockerBackend vmBackend)
+                        CefRecoveryVmOwnerEvidence.Observe(client, vmBackend.ObserveTrialDiskNumber);
 #endif
                     break;
 #if VEIL_CEF_DIAGNOSTIC_IPC
