@@ -72,8 +72,9 @@ internal sealed class TabbedDevelopmentHost
         }
     }
 
-    private sealed class Tab(CefDevelopmentView view, Button header)
+    private sealed class Tab(CefDevelopmentView view, Button header, TabbedDevelopmentHost owner)
     {
+        internal TabbedDevelopmentHost? Owner = owner;
         internal readonly CefDevelopmentView View = view;
         internal readonly Button Header = header;
         internal ulong ClosingId;
@@ -365,64 +366,10 @@ internal sealed class TabbedDevelopmentHost
         try { view = (CefDevelopmentView)engine.CreateView(); }
         catch (InvalidOperationException) { status.Text = "Development view limit reached; wait for closing views."; return null; }
         var header = new Button { Content = "New tab", MinWidth = 95, MaxWidth = 240 };
-        var tab = new Tab(view, header);
-        view.BrowserShortcutRequested = command => QueueNativeShortcut(tab, command);
-        header.Click += (_, _) => Select(tab);
+        var tab = new Tab(view, header, this);
+        AttachTabEvents(tab);
         AttachTabMenu(tab);
         AttachTabDrag(tab);
-        view.NavigationStarting += (_, request) =>
-        {
-            // Native and managed loopback restrictions remain in force.
-            request.Cancel = !AcceptTabEvent(tab);
-            if (request.Cancel) return;
-            // Redirects retain the current ID; stale callbacks cannot publish
-            // a new loading state for a completed or newer request.
-            if (request.NavigationId == 0 ||
-                (request.IsRedirected && tab.PendingNavigationId != request.NavigationId) ||
-                (!request.IsRedirected && request.NavigationId <= tab.LastNavigationId))
-            {
-                request.Cancel = true;
-                return;
-            }
-            tab.PendingNavigationId = request.NavigationId;
-            tab.LastNavigationId = request.NavigationId;
-            tab.PendingNavigationUrl = request.Uri;
-            if (ReferenceEquals(active, tab)) InvalidateFindUi();
-            SetTabStatus(tab, "Loading...");
-        };
-        view.NavigationCompleted += (_, completed) =>
-        {
-            if (!AcceptTabEvent(tab) || completed.NavigationId == 0 ||
-                tab.PendingNavigationId != completed.NavigationId) return;
-            tab.PendingNavigationId = 0;
-            SetTabStatus(tab, completed.IsCanceled ? "Navigation canceled." :
-                completed.IsSuccess ? "Page loaded." : "Page navigation failed.");
-            string expectedUrl = tab.PendingNavigationUrl;
-            tab.PendingNavigationUrl = "";
-            RecordFixtureVisit(tab, completed, expectedUrl);
-        };
-        view.SourceChanged += (_, _) =>
-        {
-            if (AcceptTabEvent(tab) && ReferenceEquals(active, tab)) InvalidateFindUi();
-        };
-        view.ProcessFailed += (_, failure) =>
-        {
-            if (!AcceptTabEvent(tab)) return;
-            tab.PendingNavigationId = 0;
-            if (ReferenceEquals(active, tab)) InvalidateFindUi();
-            SetTabStatus(tab, "CEF child process failed.");
-            tab.PendingNavigationUrl = "";
-            if (freshProfileProbe && expectLoginRendererFailure && phase == 81 && tab == first &&
-                view.NativeHandle == firstId && failure.Scope == EngineFailureScope.PageOrChildProcess &&
-                CefNative.VeilCefLoginProbeStatus(firstId) == -1 && loginRendererFailures == 0)
-            {
-                loginRendererFailures++;
-                expectLoginRendererFailure = false;
-                Log("Expected renderer failure invalidated the pending login observation");
-                return;
-            }
-            if (fixture is not null) { result = 41; window.Dispatcher.BeginInvoke(new Action(BeginShutdown)); }
-        };
         tabs.Add(tab);
         strip.Children.Insert(strip.Children.Count - 2, header);
         // Keep every HWND host parented to this Grid. A TabControl that swaps
@@ -430,6 +377,83 @@ internal sealed class TabbedDevelopmentHost
         pages.Children.Add(view.Element);
         Select(tab);
         return tab;
+    }
+
+    // Subscriptions retain the tab, not its original window. Resolve the live
+    // owner on the dispatcher at each callback; unowned or closing tabs are inert.
+    private static TabbedDevelopmentHost? CurrentTabOwner(Tab tab) =>
+        tab.Owner is { } owner && owner.window.Dispatcher.CheckAccess() &&
+        owner.AcceptTabEvent(tab) ? owner : null;
+
+    private static void AttachTabEvents(Tab tab)
+    {
+        var view = tab.View;
+        view.BrowserShortcutRequested = command => CurrentTabOwner(tab)?.QueueNativeShortcut(tab, command) == true;
+        tab.Header.Click += (_, _) => CurrentTabOwner(tab)?.Select(tab);
+        view.NavigationStarting += (_, request) =>
+        {
+            if (CurrentTabOwner(tab) is { } owner) owner.OnTabNavigationStarting(tab, request);
+            else request.Cancel = true;
+        };
+        view.NavigationCompleted += (_, completed) => CurrentTabOwner(tab)?.OnTabNavigationCompleted(tab, completed);
+        view.SourceChanged += (_, _) =>
+        {
+            if (CurrentTabOwner(tab) is { } owner && ReferenceEquals(owner.active, tab))
+                owner.InvalidateFindUi();
+        };
+        view.ProcessFailed += (_, failure) => CurrentTabOwner(tab)?.OnTabProcessFailed(tab, failure);
+    }
+
+    private void OnTabNavigationStarting(Tab tab, EngineNavigationStartingEventArgs request)
+    {
+        // Native and managed loopback restrictions remain in force.
+        request.Cancel = !AcceptTabEvent(tab);
+        if (request.Cancel) return;
+        // Redirects retain the current ID; stale callbacks cannot publish
+        // a new loading state for a completed or newer request.
+        if (request.NavigationId == 0 ||
+            (request.IsRedirected && tab.PendingNavigationId != request.NavigationId) ||
+            (!request.IsRedirected && request.NavigationId <= tab.LastNavigationId))
+        {
+            request.Cancel = true;
+            return;
+        }
+        tab.PendingNavigationId = request.NavigationId;
+        tab.LastNavigationId = request.NavigationId;
+        tab.PendingNavigationUrl = request.Uri;
+        if (ReferenceEquals(active, tab)) InvalidateFindUi();
+        SetTabStatus(tab, "Loading...");
+    }
+
+    private void OnTabNavigationCompleted(Tab tab, EngineNavigationCompletedEventArgs completed)
+    {
+        if (!AcceptTabEvent(tab) || completed.NavigationId == 0 ||
+            tab.PendingNavigationId != completed.NavigationId) return;
+        tab.PendingNavigationId = 0;
+        SetTabStatus(tab, completed.IsCanceled ? "Navigation canceled." :
+            completed.IsSuccess ? "Page loaded." : "Page navigation failed.");
+        string expectedUrl = tab.PendingNavigationUrl;
+        tab.PendingNavigationUrl = "";
+        RecordFixtureVisit(tab, completed, expectedUrl);
+    }
+
+    private void OnTabProcessFailed(Tab tab, EngineProcessFailedEventArgs failure)
+    {
+        if (!AcceptTabEvent(tab)) return;
+        tab.PendingNavigationId = 0;
+        if (ReferenceEquals(active, tab)) InvalidateFindUi();
+        SetTabStatus(tab, "CEF child process failed.");
+        tab.PendingNavigationUrl = "";
+        if (freshProfileProbe && expectLoginRendererFailure && phase == 81 && tab == first &&
+            tab.View.NativeHandle == firstId && failure.Scope == EngineFailureScope.PageOrChildProcess &&
+            CefNative.VeilCefLoginProbeStatus(firstId) == -1 && loginRendererFailures == 0)
+        {
+            loginRendererFailures++;
+            expectLoginRendererFailure = false;
+            Log("Expected renderer failure invalidated the pending login observation");
+            return;
+        }
+        if (fixture is not null) { result = 41; window.Dispatcher.BeginInvoke(new Action(BeginShutdown)); }
     }
 
     // Offscreen test only. The source remains the tab/callback owner.
@@ -494,7 +518,7 @@ internal sealed class TabbedDevelopmentHost
     }
 
     private bool AcceptTabEvent(Tab tab) =>
-        !shuttingDown && !tab.Closing && tabs.Contains(tab);
+        !shuttingDown && !tab.Closing && ReferenceEquals(tab.Owner, this) && tabs.Contains(tab);
 
     private void SetTabStatus(Tab tab, string message)
     {
@@ -503,7 +527,7 @@ internal sealed class TabbedDevelopmentHost
         if (ReferenceEquals(active, tab)) status.Text = message;
     }
 
-    private void AttachTabMenu(Tab tab)
+    private static void AttachTabMenu(Tab tab)
     {
         var menu = new ContextMenu();
         var left = new MenuItem { Header = "Move left" };
@@ -517,59 +541,75 @@ internal sealed class TabbedDevelopmentHost
         menu.Items.Add(closeOthers);
         menu.Opened += (_, _) =>
         {
-            left.IsEnabled = CanMoveTab(tab, -1);
-            right.IsEnabled = CanMoveTab(tab, 1);
-            closeThis.IsEnabled = AcceptTabEvent(tab);
-            closeOthers.IsEnabled = AcceptTabEvent(tab) &&
-                tabs.Any(other => !ReferenceEquals(other, tab) && !other.Closing);
+            var owner = CurrentTabOwner(tab);
+            left.IsEnabled = owner?.CanMoveTab(tab, -1) == true;
+            right.IsEnabled = owner?.CanMoveTab(tab, 1) == true;
+            closeThis.IsEnabled = owner is not null;
+            closeOthers.IsEnabled = owner is not null &&
+                owner.tabs.Any(other => !ReferenceEquals(other, tab) && !other.Closing);
         };
-        left.Click += (_, _) => MoveTab(tab, -1);
-        right.Click += (_, _) => MoveTab(tab, 1);
-        closeThis.Click += (_, _) => RequestClose(tab);
-        closeOthers.Click += (_, _) => CloseOtherTabs(tab);
+        left.Click += (_, _) => CurrentTabOwner(tab)?.MoveTab(tab, -1);
+        right.Click += (_, _) => CurrentTabOwner(tab)?.MoveTab(tab, 1);
+        closeThis.Click += (_, _) => CurrentTabOwner(tab)?.RequestClose(tab);
+        closeOthers.Click += (_, _) => CurrentTabOwner(tab)?.CloseOtherTabs(tab);
         tab.Header.ContextMenu = menu;
         tab.Header.PreviewMouseDown += (_, e) =>
         {
-            if (e.ChangedButton != MouseButton.Middle || !AcceptTabEvent(tab)) return;
+            if (e.ChangedButton != MouseButton.Middle || CurrentTabOwner(tab) is not { } owner) return;
             e.Handled = true;
-            RequestClose(tab);
+            owner.RequestClose(tab);
         };
     }
 
     // Use the Button's normal mouse capture. No OS drag/drop payload or nested
     // message loop, and never detach a header while it still owns capture.
-    private void AttachTabDrag(Tab tab)
+    private static void AttachTabDrag(Tab tab)
     {
+        TabbedDevelopmentHost? gestureOwner = null;
+        object? gestureEpoch = null;
         Point? origin = null;
         bool dragging = false;
+        void ResetGesture()
+        {
+            gestureOwner = null;
+            gestureEpoch = null;
+            origin = null;
+            dragging = false;
+        }
         tab.Header.PreviewMouseLeftButtonDown += (_, e) =>
         {
-            origin = window.IsActive && AcceptTabEvent(tab) ? e.GetPosition(strip) : null;
-            dragging = false;
+            ResetGesture();
+            if (CurrentTabOwner(tab) is not { } owner || !owner.window.IsActive) return;
+            gestureOwner = owner;
+            gestureEpoch = owner.shortcutEpoch;
+            origin = e.GetPosition(owner.strip);
         };
         tab.Header.PreviewMouseMove += (_, e) =>
         {
-            if (origin is not { } start || !tab.Header.IsMouseCaptured ||
-                e.LeftButton != MouseButtonState.Pressed) return;
-            dragging |= ExceedsTabDragThreshold(start, e.GetPosition(strip));
+            if (gestureOwner is not { } owner || origin is not { } start ||
+                !tab.Header.IsMouseCaptured || e.LeftButton != MouseButtonState.Pressed) return;
+            if (!ReferenceEquals(CurrentTabOwner(tab), owner) || !ReferenceEquals(gestureEpoch, owner.shortcutEpoch))
+            {
+                dragging = true;
+                return;
+            }
+            dragging |= ExceedsTabDragThreshold(start, e.GetPosition(owner.strip));
         };
-        tab.Header.LostMouseCapture += (_, _) =>
-        {
-            origin = null;
-            dragging = false;
-        };
+        tab.Header.LostMouseCapture += (_, _) => ResetGesture();
         tab.Header.PreviewMouseLeftButtonUp += (_, e) =>
         {
-            var position = e.GetPosition(strip);
+            var owner = gestureOwner;
+            bool current = owner is not null && ReferenceEquals(CurrentTabOwner(tab), owner) &&
+                ReferenceEquals(gestureEpoch, owner.shortcutEpoch) && owner.window.IsActive;
+            Point position = current ? e.GetPosition(owner!.strip) : default;
             bool moved = origin is { } start && tab.Header.IsMouseCaptured &&
-                (dragging || ExceedsTabDragThreshold(start, position));
-            origin = null;
-            dragging = false;
+                (!current || dragging || ExceedsTabDragThreshold(start, position));
+            ResetGesture();
             if (!moved) return; // Normal Button click still selects the tab.
             e.Handled = true;
             tab.Header.ReleaseMouseCapture();
-            if (!window.IsActive || !AcceptTabEvent(tab)) return;
-            if (TabAtDropPosition(position) is { } target) MoveTabTo(tab, target);
+            if (!current || owner is null || !ReferenceEquals(CurrentTabOwner(tab), owner) || !owner.window.IsActive) return;
+            if (owner.TabAtDropPosition(position) is { } target) owner.MoveTabTo(tab, target);
         };
     }
 
@@ -639,7 +679,7 @@ internal sealed class TabbedDevelopmentHost
 
     private void Select(Tab tab)
     {
-        if (shuttingDown || tab.Closing || !tabs.Contains(tab)) return;
+        if (!AcceptTabEvent(tab)) return;
         if (!ReferenceEquals(active, tab))
         {
             shortcutEpoch = new();
@@ -1043,7 +1083,7 @@ internal sealed class TabbedDevelopmentHost
 
     private void RequestClose(Tab tab)
     {
-        if (tab.Closing || !tabs.Contains(tab)) return;
+        if (tab.Closing || !ReferenceEquals(tab.Owner, this) || !tabs.Contains(tab)) return;
         tab.Closing = true;
         tab.View.BrowserShortcutRequested = null;
         tab.View.InvalidateFixtureLoginContext();
@@ -1115,6 +1155,7 @@ internal sealed class TabbedDevelopmentHost
                 strip.Children.Remove(tab.Header);
                 int removedIndex = tabs.IndexOf(tab);
                 tabs.RemoveAt(removedIndex);
+                tab.Owner = null;
                 if (tab.ClosingId != 0) retired.Add(tab.ClosingId);
                 if (ReferenceEquals(active, tab))
                 {
@@ -1239,6 +1280,22 @@ internal sealed class TabbedDevelopmentHost
                 AdjacentTab(0) != first || AdjacentTab(1) != second || AdjacentTab(2) != second ||
                 address.Text != Url("/tabs-second")) { Fail(); return; }
             Log("Tab header reorder preserved both HWND identities and active navigation");
+            // Dispatch the actual header event with no live owner, then restore.
+            if (CurrentTabOwner(first) != this || CurrentTabOwner(second) != this) { Fail(); return; }
+            first.Owner = null;
+            bool refused;
+            try
+            {
+                first.Header.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                refused = CurrentTabOwner(first) is null && !AcceptTabEvent(first) && active == second;
+            }
+            finally { first.Owner = this; }
+            first.Header.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!refused || active != first || first.View.NativeHandle != firstId) { Fail(); return; }
+            second.Header.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (active != second || second.View.NativeHandle != secondId || address.Text != Url("/tabs-second"))
+            { Fail(); return; }
+            Log("Tab callbacks refused missing owner and selected through current owner");
             var dragOrigin = new Point(0, 0);
             if (ExceedsTabDragThreshold(dragOrigin, dragOrigin) ||
                 !ExceedsTabDragThreshold(dragOrigin, new Point(SystemParameters.MinimumHorizontalDragDistance + 1, 0)) ||
@@ -1476,7 +1533,8 @@ internal sealed class TabbedDevelopmentHost
                  movingTab.PendingNavigationId == 0 && movingTab.Status == "Page loaded.")
         {
             if (movingTab.View.Source != Url("/tabs-window-reparent") ||
-                !ProbeFixtureWindowReparent(fixtureChild, movingTab) ||
+                CurrentTabOwner(movingTab) != fixtureChild || AcceptTabEvent(movingTab) ||
+                fixtureChild.AcceptTabEvent(first!) || !ProbeFixtureWindowReparent(fixtureChild, movingTab) ||
                 active != first || first!.View.NativeHandle != firstId ||
                 first.View.Source != Url("/tabs-after-close") || tabs.Count != 1 ||
                 fixtureChild.tabs.Count != 1 || CefNative.VeilCefLiveViewCount() != 2)
