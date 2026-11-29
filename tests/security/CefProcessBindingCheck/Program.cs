@@ -890,6 +890,12 @@ try
     {
         File.Delete(linkedGeneration);
     }
+    void RejectRepeatedPublication(Action publish)
+    {
+        try { publish(); }
+        catch (InvalidOperationException error) when (error.Message == "Stage publication already attempted.") { return; }
+        throw new InvalidOperationException("Repeated stage publication accepted.");
+    }
     using (var retainedStage = CefProtectedDirectoryLease.LibraryStageFixture.Create(generationRoot, fixtureVolume,
         () => fixtureStatus, () => authority, 3, "retained-stage"u8))
     {
@@ -897,7 +903,7 @@ try
             () => fixtureStatus, () => authority, 3, "overwrite-attempt"u8));
         File.WriteAllText(GenerationPath(3), "competing-final");
         Reject(() => retainedStage.Publish());
-        Reject(() => retainedStage.Publish());
+        RejectRepeatedPublication(retainedStage.Publish);
     }
     Check(File.ReadAllText(GenerationPath(3, true)) == "retained-stage" &&
         File.ReadAllText(GenerationPath(3)) == "competing-final", "Retained stage collision modified evidence.");
@@ -910,7 +916,7 @@ try
         stageAuthority = false;
         Reject(() => revokedStage.Publish());
         stageAuthority = true;
-        Reject(() => revokedStage.Publish());
+        RejectRepeatedPublication(revokedStage.Publish);
     }
     Check(File.ReadAllText(GenerationPath(3, true)) == "revoked-stage" &&
         !File.Exists(GenerationPath(3)), "Revoked stage publication modified evidence.");
