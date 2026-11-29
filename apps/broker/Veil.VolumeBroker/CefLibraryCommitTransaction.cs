@@ -111,3 +111,59 @@ internal sealed class CefLibraryCommitTransaction
         }
     }
 }
+
+
+// One coordinator per retained library lifetime; share the existing broker
+// serialization gate with lock/revocation, never enter it recursively.
+// The trusted synchronous callback acquires and releases all operation-local
+// custody inside the gate and calls the one-shot transaction. A recovery
+// receipt is terminal for this coordinator; no reset or automatic retry.
+internal sealed class CefLibraryCommitCoordinator(CefBrokerOperationGate gate)
+{
+    private bool recoveryRequired;
+
+    internal async Task<CefLibraryCommitResult> CommitAsync(
+        CefLibraryKeyLease key, Func<bool> current,
+        Func<Func<bool>, CefLibraryCommitResult> commit,
+        CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(commit);
+        try { await gate.WaitAsync(cancellation).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        { return CefLibraryCommitResult.Refused; }
+        try
+        {
+            if (recoveryRequired)
+            {
+                key.Revoke();
+                return CefLibraryCommitResult.RecoveryRequired;
+            }
+            bool Current() => !cancellation.IsCancellationRequested && !key.IsRevoked &&
+                current() && !key.IsRevoked && !cancellation.IsCancellationRequested;
+            if (!Current()) return CefLibraryCommitResult.Refused;
+            try
+            {
+                var result = commit(Current);
+                if (result == CefLibraryCommitResult.RecoveryRequired)
+                {
+                    recoveryRequired = true;
+                    key.Revoke();
+                }
+                // An exact committed receipt is irreversible. Never use
+                // post-commit cancellation or revocation to invite retry.
+                return result;
+            }
+            catch
+            {
+                // Callback may have mutated storage before throwing, including
+                // during disposal. Quarantine the lifetime and propagate.
+                recoveryRequired = true;
+                key.Revoke();
+                throw;
+            }
+        }
+        finally { gate.Release(); }
+    }
+}
