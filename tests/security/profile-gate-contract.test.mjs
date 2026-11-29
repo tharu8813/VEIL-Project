@@ -2276,3 +2276,21 @@ test('journal crash fixture uses real child termination and a fresh mutex and pr
     assert.doesNotMatch(fixture, /RegistryHive.LocalMachine|OpenInstalled\(|AcquireLibraryAnchor\(/);
     assert.doesNotMatch(broker, /journal-crash-fixture|CefLibraryJournalCrashFixture/);
 });
+
+
+test('recovery evidence is read-only, reobserved and permits review of anchored successor only', async () => {
+    const evidence = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryEvidence.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefLibraryRecoveryEvidenceTests.cs', 'utf8');
+    const program = await readFile('tests/security/NetworkPolicyCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(evidence, /var first = Observe\(key, store, protectedRoot, storage, current\);\s*var second = Observe\(key, store, protectedRoot, storage, current\);[\s\S]*?FixedTimeEquals\(first.CopyFingerprint\(\), second.CopyFingerprint\(\)\)/);
+    assert.match(evidence, /prior.RequireRoot\(store, protectedRoot\);[\s\S]*?prior.IsImmediateSuccessor\(anchor\)[\s\S]*?catalog.Committed > prior.Generation \+ 1[\s\S]*?key.InspectRecovery\(prior, protectedRoot, names,[\s\S]*?key.ProposeAnchor\(prior, candidateBytes\)[\s\S]*?candidate.Matches\(anchor\)/);
+    assert.match(evidence, /byte\[\] staged = Read\(CefLibraryGenerationCatalog.Name\(pending, true\), true\);\s*CryptographicOperations.ZeroMemory\(staged\);/);
+    assert.match(evidence, /evidence.Disposition != CefLibraryRecoveryDisposition.ArmedAnchored[\s\S]*?VEILREC1[\s\S]*?SHA256.HashData\(registration\)[\s\S]*?evidence.CopyFingerprint\(\)[\s\S]*?approval\[88\.\.\].IndexOfAnyExcept/);
+    assert.doesNotMatch(evidence, /\b(?:File|Directory|Registry|Native|Protocol)\.|ReplaceFlushed\(|AdvanceAnchor\(|StageNew\(|PublishNew\(/);
+    assert.doesNotMatch(broker + root + protocol, /CefLibraryRecoveryInspector|CefLibraryRecoveryApproval/);
+    assert.match(fixture, /"tampered-prefix"[\s\S]*?"changed-between"[\s\S]*?Recovery evidence disposition mismatch[\s\S]*?Invalid recovery approval accepted|Invalid recovery approval accepted[\s\S]*?Recovery evidence disposition mismatch/);
+    assert.match(program, /CefLibraryRecoveryEvidenceTests.Run\(\);/);
+});
