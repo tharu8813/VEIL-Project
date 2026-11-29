@@ -77,4 +77,8 @@ function Publish-VeilOwnerVmDesktop([string]$Stage,[string]$Desktop,[string]$Ori
     & $WriteRecord (Join-Path $Journal '02-completed.json') ([Text.Encoding]::UTF8.GetBytes(([ordered]@{
         state='pin-replaced-verified'; configSha256=$nextDigest; clientSha256=$plan.candidateSha256; startupEnabled=$false
     } | ConvertTo-Json -Compress)))
+    & $RequireIdle
+    $binding = [byte[]]([Text.Encoding]::ASCII.GetBytes('VEILVMO1') +
+        (Convert-VeilRecoveryVmHex $nextDigest) + (Convert-VeilRecoveryVmHex $plan.candidateSha256))
+    & $WriteRecord (Join-Path $Journal '03-binding.bin') $binding
 }
