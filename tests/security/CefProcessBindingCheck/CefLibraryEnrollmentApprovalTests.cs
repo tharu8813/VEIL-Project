@@ -20,8 +20,40 @@ internal static class CefLibraryEnrollmentApprovalTests
         Check(refused, "Invalid or consumed enrollment approval was accepted.");
     }
 
+    private static void CheckRegisteredImageIdentity()
+    {
+        string directory = Directory.CreateTempSubdirectory("veil-image-id-").FullName;
+        string image = Path.Combine(directory, "registered.vhdx");
+        string replacement = Path.Combine(directory, "replacement.vhdx");
+        string original = Path.Combine(directory, "original.vhdx");
+        try
+        {
+            File.WriteAllText(image, "synthetic image");
+            File.WriteAllText(replacement, "synthetic image");
+            Native.RegisteredImageIdentity expected;
+            using (var pin = Native.OpenRegisteredImageIdentity(image))
+            {
+                expected = Native.ObserveRegisteredImageIdentity(pin, image);
+                Native.RequireRegisteredImageIdentity(image, expected);
+                // A file ID does not authenticate content: a legitimate
+                // writer can change bytes while this metadata handle exists.
+                File.WriteAllText(image, "changed synthetic bytes");
+                Check(Native.ObserveRegisteredImageIdentity(pin, image) == expected,
+                    "Metadata observation incorrectly changed on content write.");
+                Native.RequireRegisteredImageIdentity(image, expected);
+                Reject(() => Native.RequireRegisteredImageIdentity(replacement, expected));
+            }
+            File.Move(image, original);
+            File.Move(replacement, image);
+            Reject(() => Native.RequireRegisteredImageIdentity(image, expected));
+            Native.RequireRegisteredImageIdentity(original, expected);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     internal static void Run()
     {
+        CheckRegisteredImageIdentity();
         using var identity = WindowsIdentity.GetCurrent();
         var sid = identity.User!;
         string extra = sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid.Value + ")";
