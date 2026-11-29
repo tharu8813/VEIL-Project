@@ -28,8 +28,10 @@ internal sealed partial class CefLibraryProtectedRootLease
             () => CefLibraryAnchorRegistryReader.EnrollmentAnchorExists(store),
             (id, blob, digest, check) => throw new InvalidOperationException("Read-only preflight."),
             CefLibraryAnchorRegistryReader.ReadStable);
+        CefLibraryAnchorRegistryReader.RequireUnusedRecoveryJournal();
         if (!storage.Observe().Empty)
             throw new UnauthorizedAccessException("Existing library root or anchor requires recovery.");
+        CefLibraryAnchorRegistryReader.RequireUnusedRecoveryJournal();
     }
 
     internal static CefLibraryEnrollmentResult EnrollInstalled(Guid store, Func<bool> fresh)
@@ -37,16 +39,30 @@ internal sealed partial class CefLibraryProtectedRootLease
         RequireServiceIdentity();
         string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "VEIL", "library-roots", store.ToString("N"));
-        return EnrollCore(root, store, fresh, RequireServiceIdentity, null, true,
-            () => CefLibraryAnchorRegistryReader.EnrollmentAnchorExists(store),
-            (id, blob, digest, check) => CefLibraryAnchorRegistryReader.EnrollNew(id, blob, digest, check) ==
-                CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
-            CefLibraryAnchorRegistryReader.ReadStable);
+        // Hold the shared native mutex through root creation and both
+        // registry publications. Nested anchor/journal writers acquire the
+        // same recursive Windows mutex synchronously on this thread.
+        try
+        {
+            using var writer = CefSystemBaselineWriterLock.AcquireLibraryAnchor();
+            CefLibraryAnchorRegistryReader.RequireUnusedRecoveryJournal();
+            return EnrollCore(root, store, fresh, RequireServiceIdentity, null, true,
+                () => CefLibraryAnchorRegistryReader.EnrollmentAnchorExists(store),
+                (id, blob, digest, check) => CefLibraryAnchorRegistryReader.EnrollNew(id, blob, digest, check) ==
+                    CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved && check() &&
+                    CefLibraryAnchorRegistryReader.EnrollRecoveryJournal(id, blob, digest, check) ==
+                    CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+                CefLibraryAnchorRegistryReader.ReadStable);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or
+            InvalidOperationException or Win32Exception or System.Security.SecurityException or CryptographicException)
+        { return CefLibraryEnrollmentResult.RecoveryRequired; }
     }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
     internal static CefLibraryEnrollmentResult EnrollRootFixture(string root, Guid store,
-        Guid fixture, SecurityIdentifier sid, Func<bool> fresh)
+        Guid fixture, SecurityIdentifier sid, Func<bool> fresh, bool withJournal = false,
+        bool interruptJournalAfterCreate = false, bool interruptJournalAfterWrite = false)
     {
         void RequireFixture()
         {
@@ -55,10 +71,19 @@ internal sealed partial class CefLibraryProtectedRootLease
             if (impersonated is not null || !sid.Equals(identity.User))
                 throw new UnauthorizedAccessException("Enrollment fixture identity unavailable.");
         }
+        if (withJournal)
+        {
+            RequireFixture();
+            CefLibraryAnchorRegistryReader.RequireUnusedRecoveryJournalFixture(fixture, sid.Value);
+        }
         return EnrollCore(root, store, fresh, RequireFixture, sid, false,
             () => CefLibraryAnchorRegistryReader.EnrollmentAnchorExistsFixture(fixture, sid.Value, store),
             (id, blob, digest, check) => CefLibraryAnchorRegistryReader.EnrollFixture(fixture, sid.Value, id, blob, digest, check) ==
-                CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+                CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved &&
+                (!withJournal || (check() &&
+                    CefLibraryAnchorRegistryReader.EnrollRecoveryJournalFixture(fixture, sid.Value, id, blob, digest, check,
+                        interruptJournalAfterCreate, interruptJournalAfterWrite) ==
+                    CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved)),
             (id, blob) => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, id, blob));
     }
 #endif
