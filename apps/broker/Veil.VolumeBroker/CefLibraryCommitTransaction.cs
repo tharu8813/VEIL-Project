@@ -140,6 +140,26 @@ internal sealed class CefLibraryCommitCoordinator(CefBrokerOperationGate gate, F
         catch { Revoke(); throw; }
     }
 
+    // The installed path acquires key/profile custody only AFTER entering
+    // the gate. Caller must already own that same gate; never await it here.
+    internal CefLibraryCommitResult CommitOwnedUnderGate(Func<bool> current,
+        Func<Func<bool>, CefLibraryCommitResult> commit, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(commit);
+        if (recoveryRequired) return CefLibraryCommitResult.RecoveryRequired;
+        bool Current() => OwnerCurrent() && !cancellation.IsCancellationRequested &&
+            current() && !retired && !cancellation.IsCancellationRequested;
+        if (!Current()) return CefLibraryCommitResult.Refused;
+        try
+        {
+            var result = commit(Current);
+            if (result == CefLibraryCommitResult.RecoveryRequired) recoveryRequired = true;
+            return result;
+        }
+        catch { recoveryRequired = true; throw; }
+    }
+
     internal async Task<CefLibraryCommitResult> CommitAsync(
         CefLibraryKeyLease key, Func<bool> current,
         Func<Func<bool>, CefLibraryCommitResult> commit,
