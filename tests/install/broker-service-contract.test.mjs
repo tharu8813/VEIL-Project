@@ -65,7 +65,7 @@ test('explicit fresh library preparation preserves existing and interrupted evid
     assert.match(source, /\[Parameter\(ParameterSetName = 'Install'\)\]\[switch\]\$PrepareCefLibrary/);
     assert.match(source, /if \(\$PrepareCefLibrary\) \{[\s\S]*?\$libraryPreparationAttempted = \$true[\s\S]*?Initialize-VeilLibraryPreparation \$dataRoot \$volumeId \$volumePath \$ProfilePath[\s\S]*?New-Service/);
     assert.match(source, /if \(\$libraryPreparationAttempted\) \{ throw \$installError \}[\s\S]*?if \(\$dataCreated\) \{ Remove-VeilTree/);
-    assert.match(source, /if \(@\(Get-ChildItem -LiteralPath \$dataRoot -Force \| Where-Object \{[\s\S]*?library-registration.json','library-roots[\s\S]*?\}\).Count -eq 0\) \{[\s\S]*?Remove-VeilTree \$dataRoot/);
+    assert.match(source, /if \(@\(Get-ChildItem -LiteralPath \$dataRoot -Force \| Where-Object \{[\s\S]*?library-registration.json','library-roots','library-enrollment.approval','library-enrollment.claim[\s\S]*?\}\).Count -eq 0\) \{[\s\S]*?Remove-VeilTree \$dataRoot/);
     assert.match(maintenance, /-PrepareCefLibrary:\$PrepareCefLibrary/);
     assert.match(helper, /version=1;storeId=\$StoreId.ToString\('N'\);volumeId=\$VolumeId;volumeGuid=\$VolumeGuid;profilePath=\$ProfilePath/);
     assert.match(helper, /AnchorContainerExists\(\)[\s\S]*?CreatePrivateDirectory\(\$parent\)[\s\S]*?CreatePrivateDirectory\(\$root\)[\s\S]*?CreateAnchorContainer\(\)[\s\S]*?FileMode\]::CreateNew[\s\S]*?Flush\(\$true\)/);
@@ -73,4 +73,13 @@ test('explicit fresh library preparation preserves existing and interrupted evid
     assert.match(native, /RegCreateKeyEx\(software.Handle, Container,[\s\S]*?disposition != 1[\s\S]*?RegFlushKey\(key.Handle\)/);
     assert.match(native, /CreateDirectoryW\(path, ref attributes\)/);
     assert.doesNotMatch(helper + native, /CryptProtectData|root\.dpapi|EnrollNew\(|Remove-Item|RegDelete|SetValue\(|Start-Service/);
+});
+
+
+test('installer preserves durable enrollment claim evidence', async () => {
+    const helper = await readFile('scripts/cef-library-preparation.ps1', 'utf8');
+    for (const text of [source, helper]) {
+        assert.match(text, /library-registration.json','library-roots','library-enrollment.approval','library-enrollment.claim/);
+    }
+    assert.doesNotMatch(helper, /File.Delete|Remove-Item/);
 });
