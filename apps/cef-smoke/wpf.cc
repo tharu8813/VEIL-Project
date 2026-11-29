@@ -50,6 +50,7 @@ constexpr int ShortcutCommand(int key, unsigned modifiers) {
     switch (key) {
       case 'L': return 1;
       case 'T': return 2;
+      case 'N': return 12;
       case 'W': return 3;
       case VK_TAB: return 4;
       case 'R': return 6;
@@ -57,6 +58,7 @@ constexpr int ShortcutCommand(int key, unsigned modifiers) {
     }
   }
   if (flags == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) && key == VK_TAB) return 5;
+  if (flags == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) && key == 'W') return 13;
   if (flags == EVENTFLAG_ALT_DOWN && key == VK_LEFT) return 7;
   if (flags == EVENTFLAG_ALT_DOWN && key == VK_RIGHT) return 8;
   if (flags == 0 && key == VK_F5) return 6;
@@ -65,6 +67,12 @@ constexpr int ShortcutCommand(int key, unsigned modifiers) {
   return 0;
 }
 static_assert(ShortcutCommand('L', EVENTFLAG_CONTROL_DOWN) == 1);
+static_assert(ShortcutCommand('N', EVENTFLAG_CONTROL_DOWN) == 12);
+static_assert(ShortcutCommand('W', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) == 13);
+static_assert(ShortcutCommand('W', EVENTFLAG_CONTROL_DOWN) == 3);
+static_assert(ShortcutCommand('N', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) == 0);
+static_assert(ShortcutCommand('N', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALTGR_DOWN) == 0);
+static_assert(ShortcutCommand('W', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN | EVENTFLAG_ALT_DOWN) == 0);
 static_assert(ShortcutCommand(VK_TAB, EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) == 5);
 static_assert(ShortcutCommand('L', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN) == 0);
 static_assert(ShortcutCommand('L', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALTGR_DOWN) == 0);
