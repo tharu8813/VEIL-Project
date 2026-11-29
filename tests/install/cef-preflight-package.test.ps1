@@ -95,6 +95,45 @@ try {
         }
     }
     Write-Host 'PASS: library preparation identity and strict descriptor policy (pure)'
+    # Ephemeral certificate only; production still verifies the trust chain.
+    $reviewSource = [IO.File]::ReadAllText((Join-Path $dir 'cef-library-review.ps1'))
+    if (-not $reviewSource.Contains('$cms.CheckSignature($false)')) { throw 'Review chain check missing.' }
+    . ([scriptblock]::Create($reviewSource.Replace('$cms.CheckSignature($false)','$cms.CheckSignature($true)')))
+    $registrationBytes = [Text.UTF8Encoding]::new($false).GetBytes(($libraryPlan | ConvertTo-Json -Compress))
+    $reviewHash = [Security.Cryptography.SHA256]::Create()
+    try {
+        $imageDigest = $reviewHash.ComputeHash([Text.Encoding]::ASCII.GetBytes('synthetic detached image'))
+        $reviewRecord = New-Object byte[] 120
+        [Array]::Copy([Text.Encoding]::ASCII.GetBytes('VEILREV1'),0,$reviewRecord,0,8)
+        [Array]::Copy($libraryId.ToByteArray(),0,$reviewRecord,8,16)
+        [Array]::Copy($reviewHash.ComputeHash($registrationBytes),0,$reviewRecord,24,32)
+        [Array]::Copy($imageDigest,0,$reviewRecord,56,32)
+        [Array]::Copy($reviewHash.ComputeHash([Text.Encoding]::ASCII.GetBytes('synthetic review record')),0,$reviewRecord,88,32)
+        $reviewCms = [Security.Cryptography.Pkcs.SignedCms]::new([Security.Cryptography.Pkcs.ContentInfo]::new($reviewRecord),$true)
+        $reviewSigner = [Security.Cryptography.Pkcs.CmsSigner]::new($cert)
+        $reviewSigner.DigestAlgorithm = [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.2.1')
+        $reviewCms.ComputeSignature($reviewSigner)
+        $reviewSignature = $reviewCms.Encode()
+        $approvalBytes = New-VeilLibraryApprovalBytes $registrationBytes $libraryId $imageDigest $reviewRecord $reviewSignature $cert.Thumbprint
+        if ($approvalBytes.Length -ne 88 -or [Text.Encoding]::ASCII.GetString($approvalBytes,0,8) -cne 'VEILNEW1' -or
+            [Convert]::ToBase64String($approvalBytes,8,48) -cne [Convert]::ToBase64String($reviewRecord,8,48) -or
+            [Convert]::ToBase64String($approvalBytes,56,32) -cne [Convert]::ToBase64String($reviewHash.ComputeHash($reviewRecord))) {
+            throw 'Review approval binary layout mismatch.'
+        }
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes ([guid]::NewGuid()) $imageDigest $reviewRecord $reviewSignature $cert.Thumbprint }
+        Reject { New-VeilLibraryApprovalBytes ([byte[]]@(1)) $libraryId $imageDigest $reviewRecord $reviewSignature $cert.Thumbprint }
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes $libraryId (New-Object byte[] 32) $reviewRecord $reviewSignature $cert.Thumbprint }
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes $libraryId $imageDigest $reviewRecord $reviewSignature ('0'*40) }
+        $altered = [byte[]]$reviewRecord.Clone()
+        $altered[119] = $altered[119] -bxor 1
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes $libraryId $imageDigest $altered $reviewSignature $cert.Thumbprint }
+        [Array]::Clear($altered,88,32)
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes $libraryId $imageDigest $altered $reviewSignature $cert.Thumbprint }
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes $libraryId $imageDigest $reviewRecord ([byte[]]@(1,2,3)) $cert.Thumbprint }
+    }
+    finally { $reviewHash.Dispose() }
+    Write-Host 'PASS: independent review signature and exact store/image binding (synthetic)'
+
     foreach ($file in @('Desktop/Veil.Desktop.exe','Desktop/Veil.Desktop.dll','Desktop/Veil.Desktop.deps.json','Desktop/Veil.Desktop.runtimeconfig.json',
         'Broker/Veil.VolumeBroker.exe','Broker/Veil.VolumeBroker.dll','Broker/Veil.VolumeBroker.deps.json','Broker/Veil.VolumeBroker.runtimeconfig.json',
         'Cef/veil-cef-product.exe','Cef/veil-cef-product.dll','Cef/libcef.dll','Cef/icudtl.dat')) {
