@@ -46,6 +46,7 @@ function Assert-VeilUnusedPreparation([string]$Root) {
         }).Count -ne 0) { throw 'Existing or ambiguous enrollment evidence; preserve it.' }
     [Veil.Install.LibraryPreparation]::RequireEmptyAnchorContainer()
     [Veil.Install.LibraryPreparation]::RequireEmptyJournalContainer()
+    [Veil.Install.LibraryPreparation]::RequireEmptyClaimContainer()
 }
 try {
     Assert-VeilAdminPath $data
