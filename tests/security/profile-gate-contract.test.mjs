@@ -1767,3 +1767,18 @@ test('abandoned writer child cannot exit through stdin and native wait is bounde
     assert.match(fixture, /abandon \? "abandon" : "release"[\s\S]*?writerChild.Kill\(\);[\s\S]*?WaitForExitAsync\(\).WaitAsync\(TimeSpan.FromSeconds\(10\)\);[\s\S]*?writerChild.ExitCode != 0[\s\S]*?abandonedResult = shared.Advance\(genesis, first, \(\) => true, waitMilliseconds: 5000\);[\s\S]*?Check\(genesis.Matches\(shared.ReadStable\(\)\),[\s\S]*?Check\(abandonedResult == CefLibraryAnchorRegistryFixture.Result.RecoveryRequired/);
 });
 
+
+
+test('library recovery observation authenticates under typed custody without replay', async () => {
+    const lease = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryKeyLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const inspection = lease.split('internal CefLibraryRecoveryObservation InspectRecovery(')[1].split('// Latch first')[0];
+    assert.match(inspection, /Begin\(\);[\s\S]*?RequireCurrent\(\);[\s\S]*?anchor.RequireRoot\(storeId, protectedRoot\);[\s\S]*?CefLibraryGenerationCatalog.Inspect\(names, anchor.Generation,/);
+    assert.match(inspection, /encoded = readOwnedEnvelope\(generation\);\s*RequireCurrent\(\);[\s\S]*?CefLibraryGenerationEnvelope.Decode\(storeId, key, generation, previous, encoded\)/);
+    assert.match(inspection, /MaximumChainBytes[\s\S]*?FixedTimeEquals\(trusted.Tag, record.Tag\)[\s\S]*?ZeroMemory\(record.Payload\)[\s\S]*?ZeroMemory\(encoded\)/);
+    assert.match(inspection, /anchor.RequireRoot\(storeId, protectedRoot\);\s*RequireCurrent\(\);\s*return new\(catalog.Committed, trusted.Generation, catalog.Pending\)/);
+    assert.doesNotMatch(inspection, /\b(?:SetValue|WriteAllBytes|AdvanceExisting|EnrollNew|ProposeAnchor)\b/);
+    assert.match(fixture, /pending stage must require recovery without reading partial bytes[\s\S]*?unanchored authenticated suffix must not become committed[\s\S]*?recovery authority loss failed to retire key or clear buffer/);
+    assert.doesNotMatch(broker, /InspectRecovery\(/);
+});
