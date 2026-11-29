@@ -1975,3 +1975,24 @@ test('explicit library enrollment never regenerates existing roots or repairs pa
     assert.match(program, /CefLibraryCommitWindowsFixture.Run\(fixtureVolume, fixtureStatus\);\s*CefLibraryEnrollmentWindowsFixture.Run\(\);/);
     assert.doesNotMatch(broker, /CefLibraryEnrollmentTransaction|ICefLibraryEnrollmentStorage|CefLibraryEnrollmentWindowsFixture/);
 });
+
+
+test('independent installed store registration binds retained profile and never authorizes implicit enrollment', async () => {
+    const registration = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRegistrationLease.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(registration, /impersonated is not null \|\| !identity.IsSystem[\s\S]*?Environment.ProcessPath, expected/);
+    assert.match(registration, /"VEIL", "library-registration.json"\);\s*AdminOnlyFile.RequireProtectedExecutable\(path\);\s*var file = new FileStream\(path, FileMode.Open, FileAccess.Read, FileShare.Read\)/);
+    assert.match(registration, /!remaining.Remove\(property.Name\)[\s\S]*?version != 1[\s\S]*?TextEquals\(root.GetProperty\("volumeId"\), volumeId, StringComparison.Ordinal\)[\s\S]*?TextEquals\(root.GetProperty\("volumeGuid"\), volumeGuid, StringComparison.OrdinalIgnoreCase\)[\s\S]*?TextEquals\(root.GetProperty\("profilePath"\), registeredProfile, StringComparison.Ordinal\)[\s\S]*?Guid.TryParseExact[\s\S]*?store == Guid.Empty/);
+    assert.match(registration, /AdminOnlyFile.RequireProtectedExecutable\(path\);\s*Native.RequireCanonicalSingleLinkImage\(file.SafeFileHandle, path\);[\s\S]*?file.ReadExactly\(bytes\);[\s\S]*?AdminOnlyFile.RequireProtectedExecutable\(path\);\s*Native.RequireCanonicalSingleLinkImage\(file.SafeFileHandle, path\)/);
+    assert.match(registration, /ReadPinned\(registration, path\).AsSpan\(\).SequenceEqual\(original\)[\s\S]*?CefLibraryProtectedRootLease.OpenInstalled\(store, \(\) => \{ RequireCurrent\(\); return true; \}\)/);
+    assert.match(registered, /new CefRegisteredProfileLease\(registration, path, original, profile, volumeId, volumeGuid, root\)/);
+    assert.match(registered, /OpenLibraryRegistration\(\)[\s\S]*?CefLibraryRegistrationLease.OpenInstalled\(volumeId, volumeGuid, registeredRoot,\s*\(\) => \{ RequireCurrent\(\); return true; \}\)/);
+    assert.match(profile, /RequireEmptyLibraryForEnrollment\(\)[\s\S]*?if \(profileLock is null\)[\s\S]*?CefProtectedDirectoryLease.Open\(layout.LibraryGenerationRoot, volume, readStatus\)[\s\S]*?Directory.EnumerateFileSystemEntries\(layout.EngineRoot\)[\s\S]*?layout.LibraryFile[\s\S]*?layout.LibraryStageFile[\s\S]*?Directory.EnumerateFileSystemEntries\(layout.LibraryGenerationRoot\).Any\(\)[\s\S]*?CheckEmpty\(\);\s*RequireCurrent\(\);\s*CheckEmpty\(\);\s*RequireCurrent\(\);/);
+    assert.match(fixture, /emptyProfile.RequireEmptyLibraryForEnrollment\(\)[\s\S]*?unownedEmpty.RequireEmptyLibraryForEnrollment\(\)[\s\S]*?Enrollment preflight changed existing evidence/);
+    assert.match(fixture, /Valid independent library registration refused[\s\S]*?\("rootPath", "untrusted"\), \("fresh", true\)[\s\S]*?OpenInstalled\("synthetic", fixtureVolume, profileFixture/);
+    assert.doesNotMatch(registration, /FileMode.Create|Directory.CreateDirectory|EnrollNew\(|RandomNumberGenerator|RegistryHive.CurrentUser/);
+    assert.doesNotMatch(broker, /OpenLibraryRegistration|CefLibraryRegistrationLease|RequireEmptyLibraryForEnrollment/);
+});
