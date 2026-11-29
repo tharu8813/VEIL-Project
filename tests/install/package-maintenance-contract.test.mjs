@@ -235,7 +235,7 @@ test('VM broker owner evidence is observational, create-only and bound to retain
     const evidence = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryVmOwnerEvidence.cs','utf8');
     const guest = await readFile('tests/vm/guest-cef-recovery-owner-vm-trial.ps1','utf8');
     const helper = await readFile('tests/vm/cef-recovery-owner-vm-trial.ps1','utf8');
-    assert.match(broker,/case BrokerCommand.AuthenticatedOwner:[\s\S]*?SameLiveProcess\(liveHandle, pipeClient\)[\s\S]*?code = "NotAuthenticatedOwner";\s*#if VEIL_CEF_RECOVERY_VM\s*else if \(authenticatedGeneration is not null\)\s*CefRecoveryVmOwnerEvidence.Observe\(client\);\s*#endif/);
+    assert.match(broker,/case BrokerCommand.AuthenticatedOwner:[\s\S]*?SameLiveProcess\(liveHandle, pipeClient\)[\s\S]*?code = "NotAuthenticatedOwner";\s*#if VEIL_CEF_RECOVERY_VM\s*else if \(authenticatedGeneration is not null && backend is WindowsBitLockerBackend vmBackend\)\s*CefRecoveryVmOwnerEvidence.Observe\(client, vmBackend.ObserveTrialDiskNumber\);\s*#endif/);
     assert.match(evidence,/#if VEIL_CEF_RECOVERY_VM[\s\S]*?RequireEnvironment\(\)[\s\S]*?identity.IsSystem[\s\S]*?RequireProtectedExecutable\(intentPath\)[\s\S]*?RequireCanonicalSingleLinkImage\(intent.SafeFileHandle, intentPath\)/);
     assert.match(evidence,/SHA256.HashData\(bytes\)[\s\S]*?ownerCreatedFileTime = owner.CreatedFileTime[\s\S]*?FileMode.CreateNew[\s\S]*?Flush\(flushToDisk: true\)[\s\S]*?SequenceEqual\(observed\)/);
     assert.match(guest,/\$serviceProcess.Handle[\s\S]*?\$brokerCreated = [^\n]*ToFileTimeUtc\(\)[\s\S]*?\$ownerCreated = [^\n]*ToFileTimeUtc\(\)[\s\S]*?Assert-VeilRecoveryOwnerVmEvidence \$receipt \$intentDigest \$BrokerId \$brokerCreated \$owner.Id \$ownerCreated \$ownerSession/);
@@ -311,4 +311,18 @@ test('VM attachment binds native physical device and WMI disk number without sup
     assert.match(backend,/string device = Native.AttachRegisteredImage\(config.ImagePath, config.UserSid\);[\s\S]*?attachedDevice = device;/);
     assert.match(backend,/string deviceGuard = \$\$"""[\s\S]*?\$images.Count -ne 1[\s\S]*?\$images\[0\].DevicePath -ine[\s\S]*?\$disks.Count -ne 1[\s\S]*?\$disks\[0\].Number -ne[\s\S]*?\$paths.Count -ne 1[\s\S]*?{{deviceGuard}}[\s\S]*?UnlockWithPassphrase/);
     assert.match(fixture,/CheckMountedDeviceBinding\(\)[\s\S]*?Native.RequirePhysicalDiskMatch\(expected, expected, null\)/);
+});
+
+
+test('VM owner trial correlates broker device sample with independent live storage observation', async () => {
+    const backend = await readFile('apps/broker/Veil.VolumeBroker/Backends.cs','utf8');
+    const evidence = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryVmOwnerEvidence.cs','utf8');
+    const guest = await readFile('tests/vm/guest-cef-recovery-owner-vm-trial.ps1','utf8');
+    const helper = await readFile('tests/vm/cef-recovery-owner-vm-trial.ps1','utf8');
+    const review = await readFile('tests/vm/cef-recovery-owner-vm-review.ps1','utf8');
+    assert.match(backend,/internal uint ObserveTrialDiskNumber\(\)[\s\S]*?_ = RequireAttachedImage\(\);[\s\S]*?return Native.ParsePhysicalDiskNumber\(attachedDevice\);/);
+    assert.match(evidence,/kind = "VEIL-CEF-VM-OWNER-OBSERVATION-2"[\s\S]*?diskNumber = observeDiskNumber\(\),[\s\S]*?FileMode.CreateNew/);
+    assert.match(guest,/\$images = @\(Get-DiskImage -ImagePath \$image\)[\s\S]*?\$disks = @\(\$images\[0\] \| Get-Disk\)[\s\S]*?Get-VeilOwnerTrialDiskNumber \$images\[0\] \$disks \$paths \$registered.volumeGuid[\s\S]*?Test-Path -LiteralPath \$receiptPath -PathType Leaf[\s\S]*?\$diskNumber = \$sample[\s\S]*?Assert-VeilRecoveryOwnerVmEvidence \$receipt \$intentDigest \$BrokerId \$brokerCreated \$owner.Id \$ownerCreated \$ownerSession \$diskNumber/);
+    assert.match(helper,/\$observation.diskNumber -isnot \[int\][\s\S]*?diskNumber=\$observation.diskNumber[\s\S]*?VEIL-CEF-VM-OWNER-OBSERVATION-2[\s\S]*?\$Record.diskNumber -ne \$DiskNumber/);
+    assert.match(review,/Assert-VeilRecoveryOwnerVmEvidence \$receipt.record \$intent.sha256 \$o.brokerPid \$o.brokerCreatedFileTime \$o.ownerPid \$o.ownerCreatedFileTime \$o.ownerSessionId \$o.diskNumber/);
 });
