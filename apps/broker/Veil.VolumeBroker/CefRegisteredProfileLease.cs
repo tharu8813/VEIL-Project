@@ -211,6 +211,22 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         catch { retired = true; throw; }
     }
 
+    // Explicit disconnected entry. The caller must hold the broker gate,
+    // independently authorize historical freshness and retain the profile.
+    // No startup, unlock or IPC path calls this method.
+    internal CefLibraryEnrollmentResult EnrollLibraryExplicitly(Func<bool> independentlyFresh)
+    {
+        ArgumentNullException.ThrowIfNull(independentlyFresh);
+        RequireCurrent();
+        try
+        {
+            if (!independentlyFresh()) return CefLibraryEnrollmentResult.Refused;
+            using var registration = OpenLibraryRegistration();
+            return registration.EnrollExplicitly(RequireEmptyLibraryForEnrollment, independentlyFresh);
+        }
+        finally { retired = true; }
+    }
+
     public void Dispose()
     {
         if (disposed) return;
