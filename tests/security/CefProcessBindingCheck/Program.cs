@@ -659,6 +659,7 @@ Check(GetVolumeNameForVolumeMountPointW(driveRoot, volumeBuffer, (uint)volumeBuf
 string fixtureVolume = volumeBuffer.ToString();
 var fixtureStatus = new BackendStatus(true, fixtureVolume, true, true, true, true);
 CefLibraryCommitWindowsFixture.Run(fixtureVolume, fixtureStatus);
+CefLibraryEnrollmentWindowsFixture.Run();
 string fixtureWindows = Path.Combine(driveRoot, "veil-synthetic-system-" + Guid.NewGuid().ToString("N"));
 var profileLayout = new CefProfileLayout(profileFixture);
 bool authority = true;
