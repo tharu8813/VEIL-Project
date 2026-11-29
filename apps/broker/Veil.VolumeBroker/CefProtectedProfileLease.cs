@@ -327,6 +327,111 @@ internal sealed class CefProtectedProfileLease : IDisposable
         }
     }
 
+    // Fixed generation namespace, existing directory only. The owner must
+    // outlive inspection; no client path, creation or product writer.
+    internal LibraryRecoveryInspection InspectLibraryRecovery(CefLibraryAnchorState anchor)
+    {
+        RequireCurrent();
+        if (profileLock is null)
+            throw new UnauthorizedAccessException("CEF exclusive profile ownership required.");
+        CefProtectedDirectoryLease.LibraryRecoverySnapshot? snapshot = null;
+        try
+        {
+            snapshot = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(
+                layout.LibraryGenerationRoot, volume, readStatus, authorityCurrent, anchor);
+            var inspection = new LibraryRecoveryInspection(this, snapshot, anchor);
+            inspection.RequireCurrent();
+            return inspection;
+        }
+        catch
+        {
+            retired = true;
+            snapshot?.Dispose();
+            throw;
+        }
+    }
+
+    internal sealed class LibraryRecoveryInspection : IDisposable
+    {
+        private readonly CefProtectedProfileLease owner;
+        private readonly CefProtectedDirectoryLease.LibraryRecoverySnapshot snapshot;
+        private readonly CefLibraryAnchorState anchor;
+        private bool disposed, accessVerified;
+
+        internal LibraryRecoveryInspection(CefProtectedProfileLease owner,
+            CefProtectedDirectoryLease.LibraryRecoverySnapshot snapshot, CefLibraryAnchorState anchor)
+        {
+            this.owner = owner;
+            this.snapshot = snapshot;
+            this.anchor = anchor;
+        }
+
+        internal void RequireCurrent()
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            try
+            {
+                owner.RequireCurrent();
+                if (owner.profileLock is null)
+                    throw new UnauthorizedAccessException("CEF exclusive profile ownership required.");
+                snapshot.RequireSnapshotCurrent();
+                owner.RequireCurrent();
+            }
+            catch { owner.retired = true; throw; }
+        }
+
+        internal void RequireUserAccess(SafeAccessTokenHandle access)
+        {
+            accessVerified = false;
+            try
+            {
+                ArgumentNullException.ThrowIfNull(access);
+                RequireCurrent();
+                if (access.IsInvalid || access.IsClosed)
+                    throw new UnauthorizedAccessException("CEF recovery access token unavailable.");
+                // Check all existing profile ancestors and fixed directories
+                // using the existing policy before the narrower read probe.
+                owner.RequireUserAccess(access);
+                WindowsIdentity.RunImpersonated(access, () => snapshot.RequireUserReadAccess());
+                RequireCurrent();
+                accessVerified = true;
+            }
+            catch { owner.retired = true; throw; }
+        }
+
+        // One observation per access check; caller must serialize the
+        // registration/token lifetime and independently supply the anchor/root.
+        internal CefLibraryRecoveryObservation Inspect(CefLibraryKeyLease key, ReadOnlySpan<byte> protectedRoot)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            try
+            {
+                RequireCurrent();
+                if (!accessVerified)
+                    throw new UnauthorizedAccessException("CEF recovery user access not verified.");
+                accessVerified = false;
+                var result = snapshot.Inspect(key, anchor, protectedRoot);
+                RequireCurrent();
+                return result;
+            }
+            catch
+            {
+                accessVerified = false;
+                owner.retired = true;
+                key.Revoke();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            accessVerified = false;
+            snapshot.Dispose();
+        }
+    }
+
     // Read-only snapshot, not a permit. No native creation path consumes
     // this plan yet; the future caller must retain this lease through drain.
     internal IReadOnlyDictionary<string, string?> VerifiedEnvironment()
