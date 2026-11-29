@@ -2,12 +2,12 @@
 # Candidate preparation is separate from publication and service startup.
 . (Join-Path $PSScriptRoot 'cef-recovery-vm-publication.ps1')
 
-function Get-VeilRecoveryVmManifestBytes([string]$Root,[string]$Commit,[switch]$Unsigned) {
+function Get-VeilRecoveryVmManifestBytes([string]$Root,[string]$Commit,[switch]$Unsigned,[switch]$Restricted) {
     if ($Commit -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Exact source commit required.' }
-    Assert-VeilAdminPath $Root
+    if ($Restricted) { Assert-VeilAdminPath $Root }
     $entries = @(foreach ($name in $script:VeilRecoveryVmFiles) {
         $path = Join-Path $Root $name
-        Assert-VeilAdminPath $path
+        if ($Restricted) { Assert-VeilAdminPath $path }
         $file = Get-Item -LiteralPath $path -Force
         if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $file.Length -le 0 -or $file.Length -gt 16MB) { throw 'Invalid VM runtime file.' }
@@ -33,7 +33,7 @@ function Get-VeilRecoveryVmUnsigned([string]$Root,[string]$Commit,[string]$Expec
         throw 'Unsigned manifest digest mismatch.'
     }
     $actual = [IO.File]::ReadAllBytes($manifest)
-    $expected = Get-VeilRecoveryVmManifestBytes $Root $Commit -Unsigned
+    $expected = Get-VeilRecoveryVmManifestBytes $Root $Commit -Unsigned -Restricted
     if ([Convert]::ToBase64String($actual) -cne [Convert]::ToBase64String($expected)) {
         throw 'Unsigned candidate source or file digest mismatch.'
     }
@@ -55,7 +55,7 @@ function New-VeilRecoveryVmSignedCandidate([string]$Source,[string]$Destination,
     [scriptblock]$VerifyCandidate,[scriptblock]$WriteRecord) {
     & $RequireGuest
     [void](Get-VeilRecoveryVmUnsigned $Source $Commit $UnsignedSha256)
-    if (Test-Path -LiteralPath $Destination) { throw 'Existing VM candidate output; preserve for review.' }
+    if ((Test-Path -LiteralPath $Destination) -or (Test-Path -LiteralPath ($Destination + '.unsigned.json'))) { throw 'Existing VM candidate output; preserve for review.' }
     New-VeilRestrictedDirectory $Destination
     # Verify copied bytes against the independently pinned unsigned manifest.
     foreach ($name in ($script:VeilRecoveryVmFiles + @('unsigned.json'))) {
@@ -71,7 +71,15 @@ function New-VeilRecoveryVmSignedCandidate([string]$Source,[string]$Destination,
         & $SignImage (Join-Path $Destination $name)
     }
     & $RequireGuest
-    $bytes = Get-VeilRecoveryVmManifestBytes $Destination $Commit
+    $bytes = Get-VeilRecoveryVmManifestBytes $Destination $Commit -Restricted
+    $unsigned = [IO.File]::ReadAllBytes($sidecar)
+    $unsignedRecord = [Text.UTF8Encoding]::new($false,$true).GetString($unsigned) | ConvertFrom-Json
+    $signedRecord = [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json
+    foreach ($name in @('Veil.VolumeBroker.deps.json','Veil.VolumeBroker.runtimeconfig.json')) {
+        $before = @($unsignedRecord.files | Where-Object { $_.name -ceq $name })[0]
+        $after = @($signedRecord.files | Where-Object { $_.name -ceq $name })[0]
+        if ($before.sha256 -cne $after.sha256 -or $before.bytes -ne $after.bytes) { throw 'Non-image candidate file changed during signing.' }
+    }
     $signature = & $SignManifest $bytes
     & $WriteRecord (Join-Path $Destination 'candidate.json') $bytes
     & $WriteRecord (Join-Path $Destination 'candidate.p7s') $signature
