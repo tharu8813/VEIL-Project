@@ -1088,7 +1088,7 @@ test('installed broker acquires existing exclusive profile lock without takeover
     assert.match(owner, /handle.IsClosed \|\| handle.IsInvalid[\s\S]*?RequireRegisteredProtection\(volume, readStatus\(\)\);\s*RequireRegularFile\(handle, path, volume\);\s*RequireRegisteredProtection\(volume, readStatus\(\)\);/);
     assert.doesNotMatch(owner, /CreateFileW|OpenDirectory|OpenRegularFile/);
     assert.match(profile, /AcquireExclusiveLock\(\)\s*\{\s*RequireCurrent\(\);[\s\S]*?profileLock = CefProtectedDirectoryLease.OpenExclusiveProfileLock\(\s*layout.ProductRoot, volume, readStatus\);\s*RequireCurrent\(\);[\s\S]*?retired = true;/);
-    assert.match(profile, /retired = disposed = true;[\s\S]*?try \{ log\?\.Dispose\(\); \}\s*finally\s*\{\s*try\s*\{\s*for \(int i = directories.Count - 1; i >= 0; --i\) directories\[i\].Dispose\(\);\s*\}\s*finally \{ profileLock\?\.Dispose\(\); \}/);
+    assert.match(profile, /retired = disposed = true;[\s\S]*?try \{ log\?\.Dispose\(\); \}\s*finally\s*\{\s*try\s*\{\s*try \{ provisionedLibrary\?\.Dispose\(\); \}\s*finally \{ for \(int i = directories.Count - 1; i >= 0; --i\) directories\[i\].Dispose\(\); \}\s*\}\s*finally \{ profileLock\?\.Dispose\(\); \}/);
     assert.match(registration, /profile = CefProtectedProfileLease.OpenExclusive\(root, volumeGuid, windows, readStatus, authorityCurrent\);\s*var lease = new CefRegisteredProfileLease/);
     assert.match(fixture, /missingLock.AcquireExclusiveLock\(\)[\s\S]*?desktopLock = new FileStream\(profileLockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None\)[\s\S]*?owned.AcquireExclusiveLock\(\);[\s\S]*?CreateHardLinkW\(lockAlias, profileLockPath, IntPtr.Zero\)/);
 });
@@ -2066,4 +2066,23 @@ test('independent enrollment approval is consumed durably before creating any ro
     assert.doesNotMatch(lease, /File.Delete|FileMode.OpenOrCreate|FileMode.Truncate|Directory.CreateDirectory/);
     assert.match(fixture, /"success", "missing", "wrong", "denied", "partial", "revoked"[\s\S]*?Unexpected enrollment claim evidence[\s\S]*?Consumed approval claim was modified/);
     assert.match(program, /CefLibraryEnrollmentApprovalTests.Run\(\);/);
+});
+
+
+test('generation namespace provisioning is relative create-only under retained user token and exclusive profile', async () => {
+    const pin = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedDirectoryLease.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const token = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const create = pin.slice(pin.indexOf('internal CefProtectedDirectoryLease CreateLibraryGenerationChild()'), pin.indexOf('private static SafeFileHandle OpenAccess'));
+    assert.match(create, /WindowsIdentity.GetCurrent\(true\)[\s\S]*?impersonated is null[\s\S]*?OpenAccess\(path, 0xA5\)[\s\S]*?RequireSameIdentity\(handle, parent\)[\s\S]*?const string name = "library-generations"/);
+    assert.match(create, /RootDirectory = parent.DangerousGetHandle\(\)[\s\S]*?Attributes = 0x1040[\s\S]*?NtCreateLibraryDirectory\(out child, 0x00100080, ref attributes,\s*out var io, IntPtr.Zero, 0x10, 3, 2, 0x00200021, IntPtr.Zero, 0\)[\s\S]*?io.Information.ToUInt64\(\) != 2[\s\S]*?RequireDirectory\(child, childPath, volume\)[\s\S]*?result.RequireLibraryDirectoryAccess\(\)/);
+    assert.doesNotMatch(create, /readStatus|authorityCurrent|FileMode.OpenOrCreate|Directory.Delete|SetAccessControl/);
+    assert.match(profile, /ProvisionLibraryGenerationRoot\(SafeAccessTokenHandle access, Func<bool> approved\)[\s\S]*?profileLock is null \|\| provisionedLibrary is not null \|\| !approved\(\)[\s\S]*?RequireUserAccess\(access\);[\s\S]*?RequireNoLegacy\(\);[\s\S]*?WindowsIdentity.RunImpersonated\(access,\s*\(\) => directories\[\^4\].CreateLibraryGenerationChild\(\)\);[\s\S]*?created.RequireCurrent\(readStatus\);[\s\S]*?provisionedLibrary = created;[\s\S]*?RequireEmptyLibraryForEnrollment\(\);[\s\S]*?catch \{ retired = true; throw; \}/);
+    assert.match(token, /ProvisionLibraryGenerationRoot\(CefProtectedProfileLease profile, Func<bool> approved\)[\s\S]*?DuplicateTokenEx\(duplicate, 0x000C,[\s\S]*?RequireDuplicate\(duplicateSnapshot, snapshot\)[\s\S]*?profile.ProvisionLibraryGenerationRoot\(access, Approved\)[\s\S]*?RequireSame\(snapshot,/);
+    assert.match(registered, /token.ProvisionLibraryGenerationRoot\(profile, \(\) =>[\s\S]*?RequireCurrent\(\);\s*return approved\(\);[\s\S]*?token.RequireCurrent\(\);/);
+    assert.match(fixture, /Denied provisioning created namespace[\s\S]*?Unowned provisioning created namespace[\s\S]*?Legacy evidence changed during provisioning[\s\S]*?Denied user create-directory access was bypassed[\s\S]*?Retained generation directory was deleted[\s\S]*?Provisioned namespace was lost/);
+    assert.doesNotMatch(broker, /ProvisionLibraryGenerationRoot|CreateLibraryGenerationChild/);
 });
