@@ -14,7 +14,7 @@ internal static partial class CefLibraryAnchorRegistryReader
 
     // Explicit fresh enrollment only. Caller must retain the one-shot approval,
     // exact DPAPI root and empty generation namespace throughout this operation.
-    // Existing anchor alone is NOT proof of freshness. No installed caller yet.
+    // Existing anchor alone is NOT proof of freshness.
     internal static WriteResult EnrollRecoveryJournal(Guid store, ReadOnlySpan<byte> protectedRoot,
         ReadOnlySpan<byte> independentlyExpectedDigest, Func<bool> freshAuthority)
     {
@@ -45,6 +45,38 @@ internal static partial class CefLibraryAnchorRegistryReader
         }
         catch (Exception error) when (IsWriteFailure(error)) { return WriteResult.RecoveryRequired; }
     }
+
+    // Negative-only preflight: a missing container is not fresh evidence.
+    internal static void RequireUnusedRecoveryJournal()
+    {
+        using var impersonated = WindowsIdentity.GetCurrent(true);
+        using var identity = WindowsIdentity.GetCurrent();
+        if (impersonated is not null || !identity.IsSystem)
+            throw new UnauthorizedAccessException("Journal preflight requires LocalSystem.");
+        using var hive = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        RequireEmptyJournalCore(hive, RecoveryJournalContainer, null);
+    }
+
+    private static void RequireEmptyJournalCore(RegistryKey hive, string name, string? sid)
+    {
+        using var software = Open(hive, "SOFTWARE");
+        RequireOrdinary(software);
+        using var root = Open(software, name);
+        RequireProtected(root, sid);
+        if (root.ValueCount != 0 || root.SubKeyCount != 0)
+            throw new UnauthorizedAccessException("Existing journal evidence requires recovery.");
+        RequireProtected(root, sid);
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal static void RequireUnusedRecoveryJournalFixture(Guid fixture, string sid)
+    {
+        if (fixture == Guid.Empty || string.IsNullOrWhiteSpace(sid))
+            throw new ArgumentException("Invalid journal fixture.");
+        using var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+        RequireEmptyJournalCore(hive, "VEIL.CefLibraryJournal.AclFixture." + fixture.ToString("N"), sid);
+    }
+#endif
 
     private static WriteResult EnrollJournalCore(RegistryKey hive, string journalRoot, string anchorRoot,
         Guid store, ReadOnlySpan<byte> protectedRoot, ReadOnlySpan<byte> expectedDigest,
