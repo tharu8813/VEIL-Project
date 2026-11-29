@@ -417,7 +417,8 @@ test('CEF opt-in tab shell keeps native views parented and routes commands to th
     assert.match(cefTabbed, /tab\.Closing && CefNative\.VeilCefReadyToClose\(tab\.ClosingId\) != 0[\s\S]*?tab\.View\.Dispose\(\);[\s\S]*?pages\.Children\.Remove/);
     assert.match(cefNative, /bool DoClose\(CefRefPtr<CefBrowser>\) override \{\s*if \(!tabbed_development_enabled\) return false;[\s\S]*?state_->tab_close_ready = true;\s*return true;/);
     assert.match(cefNative, /int VeilCefReadyToClose\(uint64_t id\) \{[\s\S]*?return !state \|\| state->tab_close_ready \|\|/);
-    assert.match(cefTabbed, /shuttingDown && tabs\.Count == 0 && retired\.Count == 0 && CefNative\.VeilCefLiveViewCount\(\) == 0/);
+    assert.match(cefTabbed, /shuttingDown && tabs\.Count == 0 && retired\.Count == 0/);
+    assert.match(cefTabbed, /if \(hosts\.Count != 0 \|\| CefNative\.VeilCefLiveViewCount\(\) != 0\) return;[\s\S]*?app\.Shutdown\(\);/);
 });
 
 
@@ -1035,4 +1036,21 @@ test('CEF tab drag uses captured header mouse gestures and rejects non-tab drops
     assert.match(cefTabbed, /private Tab\? TabAtDropPosition\(Point point\)[\s\S]*?!strip.IsVisible[\s\S]*?point.X >= strip.ActualWidth\) return null;[\s\S]*?!AcceptTabEvent\(candidate\) \|\| !candidate.Header.IsVisible[\s\S]*?candidate.Header.TranslatePoint[\s\S]*?candidate.Header.ActualWidth[\s\S]*?candidate.Header.ActualHeight[\s\S]*?return candidate;[\s\S]*?return null;/);
     assert.doesNotMatch(cefTabbed, /DragDrop\.DoDragDrop|new DataObject/);
     assert.match(cefTabbed, /MoveTabTo\(second, second\) \|\| !MoveTabTo\(second, first\)[\s\S]*?Tab drag reorder target preserved both native views and rejected self drop/);
+});
+
+
+test('CEF development windows share a single session and drain only their own views', () => {
+    assert.match(cefTabbed, /private sealed class DevelopmentSession[\s\S]*?ShutdownMode\.OnExplicitShutdown[\s\S]*?readonly CefDevelopmentEngine Engine = new\(\);/);
+    assert.match(cefTabbed, /CanAddView => hosts\.Sum\(host => host\.tabs\.Count \+ host\.retired\.Count\) < CefNative\.VeilCefViewLimit\(\) &&\s*CefNative\.VeilCefLiveViewCount\(\) < CefNative\.VeilCefViewLimit\(\);/);
+    assert.match(cefTabbed, /CanOpenWindow => hosts\.Count < WindowLimit && CanAddView;/);
+    assert.match(cefTabbed, /Engine\.InitializeAsync\(CefDevelopmentEngine\.FixtureProfile, NetworkSettings\.Standard\)[\s\S]*?root = new TabbedDevelopmentHost\(this, fixture\);\s*hosts\.Add\(root\);/);
+    assert.match(cefTabbed, /if \(!hosts\.Contains\(source\) \|\| source\.shuttingDown \|\| !CanOpenWindow\) return null;\s*var next = new TabbedDevelopmentHost\(this, null\);\s*hosts\.Add\(next\);[^\n]*\n\s*next\.window\.Show\(\);/);
+    assert.match(cefTabbed, /private CefDevelopmentEngine engine => session\.Engine;/);
+    assert.match(cefTabbed, /if \(shuttingDown \|\| !session\.CanAddView\) return null;/);
+    assert.match(cefTabbed, /if \(session\.IsFixture\)[\s\S]*?window\.ShowActivated = window\.ShowInTaskbar = false;/);
+    assert.match(cefTabbed, /CefNative\.VeilCefPump\(\);\s*foreach \(var host in hosts\.ToArray\(\)\)\s*if \(!host\.windowClosed\) host\.Tick\(\);\s*hosts\.RemoveAll\(host => host\.windowClosed\);/);
+    assert.equal((cefTabbed.match(/CefNative\.VeilCefPump\(\);/g) ?? []).length, 1);
+    assert.match(cefTabbed, /if \(shuttingDown && tabs\.Count == 0 && retired\.Count == 0\)\s*\{\s*allowWindowClose = true;\s*if \(!windowClosed\) window\.Close\(\);\s*return;\s*\}/);
+    assert.match(cefTabbed, /if \(!IsFixture \|\| !ReferenceEquals\(source, root\)\) return;\s*foreach \(var host in hosts\.ToArray\(\)\)\s*if \(!ReferenceEquals\(host, source\)\) host\.BeginShutdown\(\);/);
+    assert.match(cefTabbed, /fixtureChild = session\.OpenWindow\(this\);[\s\S]*?fixtureChild\.window\.Close\(\);[\s\S]*?!session\.Contains\(closedChild\) && CefNative\.VeilCefClosed\(fixtureChildId\) != 0[\s\S]*?Closing a second window drained its native view and preserved the first window/);
 });
