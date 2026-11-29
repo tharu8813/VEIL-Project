@@ -94,3 +94,23 @@ function New-VeilUnsignedLibraryReview([guid]$StoreId,[string]$RegistrationSha25
     }
     return ,$record
 }
+
+
+# Compare the retained historical summary with both the independently
+# supplied pin and the exact signed record. This validates bytes, not facts.
+function Assert-VeilLibraryHistoricalEvidence([byte[]]$Review,[IO.FileStream]$Evidence,[string]$IndependentSha256) {
+    if ($Review.Length -ne 120 -or
+        [Text.Encoding]::ASCII.GetString($Review,0,8) -cne 'VEILREV1' -or
+        $IndependentSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or $IndependentSha256 -ceq ('0'*64)) {
+        throw 'Invalid historical review binding.'
+    }
+    $bytes = Read-VeilLibraryReviewBytes $Evidence 16777216
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()
+        $signedDigest = [BitConverter]::ToString($Review,88,32).Replace('-','').ToLowerInvariant()
+        if ($digest -cne $IndependentSha256 -or $signedDigest -cne $digest) {
+            throw 'Historical evidence does not match signed review and independent pin.'
+        }
+    } finally { $sha.Dispose() }
+}
