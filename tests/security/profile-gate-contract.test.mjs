@@ -1841,7 +1841,11 @@ test('retained stage fixture writes, flushes, renames and reads the original sou
     const end = pin.indexOf('// Synthetic Windows handle experiment only.', start);
     assert.ok(pin.lastIndexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST', start) > pin.lastIndexOf('#endif', start) && end > start && end < pin.indexOf('#endif', start));
     const stage = pin.slice(start, end);
-    assert.match(stage, /CreateFileW\(Path.Combine\(root, name\), 0xC0010000, FileShare.None,\s*IntPtr.Zero, FileMode.CreateNew, 0x00200000[\s\S]*?stage.RequireCurrent\(\);\s*RandomAccess.Write\(source, encoded, 0\);\s*RandomAccess.FlushToDisk\(source\);\s*stage.RequireCurrent\(\)/);
+    assert.match(stage, /directoryAccess = OpenAccess\(root, 0xA3\);[\s\S]*?RequireSameIdentity\(directory.handle, directoryAccess\);[\s\S]*?source = CreateRelativeStage\(directoryAccess, name\);[\s\S]*?stage.RequireCurrent\(\);\s*RandomAccess.Write\(source, encoded, 0\);\s*RandomAccess.FlushToDisk\(source\);\s*stage.RequireCurrent\(\)/);
+    assert.match(stage, /RootDirectory = root.DangerousGetHandle\(\),[\s\S]*?Attributes = 0x1040[\s\S]*?NtCreateFile\(out var file, 0xC0110000, ref attributes,\s*out var io, IntPtr.Zero, 0x80, 0, 2, 0x00200060, IntPtr.Zero, 0\);[\s\S]*?io.Information.ToUInt64\(\) != 2/);
+    assert.match(stage, /directoryAccess.DangerousAddRef\(ref retained\);[\s\S]*?WriteInt64LittleEndian\(buffer.AsSpan\(8, 8\),\s*directoryAccess.DangerousGetHandle\(\).ToInt64\(\)\);[\s\S]*?NtSetInformationFile\(source,[\s\S]*?directoryAccess.DangerousRelease\(\)/);
+    assert.doesNotMatch(stage, /CreateFileW\(|FileMode.CreateNew|File\.Move|File\.Replace/);
+    assert.match(program, /Relative create overwrote closed existing stage[\s\S]*?Relative create replaced directory[\s\S]*?Denied relative creation left a stage/);
     assert.match(stage, /attempted = true;[\s\S]*?RequireCurrent\(\);[\s\S]*?NtSetInformationFile\(source, out _, buffer, \(uint\)buffer.Length, 10\)[\s\S]*?published = true;\s*RequireCurrent\(\);\s*RandomAccess.FlushToDisk\(source\)/);
     assert.match(stage, /RandomAccess.GetLength\(source\)[\s\S]*?RandomAccess.Read\(source, bytes.AsSpan\(offset\), offset\)[\s\S]*?RequireCurrent\(\);\s*return bytes/);
     assert.doesNotMatch(stage, /buffer\[0\]\s*=|File\.Move|File\.Delete|FileMode.OpenOrCreate|FileMode.Truncate/);
