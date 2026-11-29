@@ -11,6 +11,7 @@ if (-not $ConfirmIndependentReviewer -or $PSVersionTable.PSEdition -ne 'Desktop'
 }
 . (Join-Path $PSScriptRoot 'package-common.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'CefLibraryPreparation.cs')
+Add-Type -Path (Join-Path $PSScriptRoot 'CefLibraryRecoveryReviewerEnrollment.cs')
 $data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'VEIL'
 $image = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'VEIL\Broker\Veil.VolumeBroker.exe'
 function Assert-VeilReviewerEnrollmentIdle {
@@ -31,5 +32,5 @@ for ($i=0; $i -lt 32; $i++) { $digest[$i] = [Convert]::ToByte($IndependentlyVeri
 Assert-VeilReviewerEnrollmentIdle
 if (-not $PSCmdlet.ShouldProcess('HKLM64 VEIL recovery reviewer','Enroll independently verified SPKI SHA-256 once; no key rotation')) { return }
 Assert-VeilReviewerEnrollmentIdle
-[Veil.Install.LibraryPreparation]::EnrollRecoveryReviewer($digest)
+[Veil.Install.RecoveryReviewerEnrollment]::EnrollRecoveryReviewer($digest)
 Write-Host 'Recovery reviewer pin enrolled. No approval issued, recovery performed, or CEF activation enabled.'
