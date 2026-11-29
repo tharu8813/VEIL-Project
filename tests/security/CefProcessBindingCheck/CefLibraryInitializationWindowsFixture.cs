@@ -154,6 +154,23 @@ internal static class CefLibraryInitializationWindowsFixture
                         Check(!inspection.Inspect(bound.Key, beforeRoot!).RecoveryRequired &&
                             bound.Key.Encode(1, new byte[32], "integrated enrollment"u8).Length > 0,
                             "Independent Windows recovery of enrolled empty library failed.");
+                        inspection.Dispose();
+                        for (int generation = 1; generation <= 2; generation++)
+                        {
+                            using var append = profile.AuthorizeLibraryAppend(identity.AccessToken, bound.ReadAnchor());
+                            Check(bound.CommitFixture(append, "bound Windows payload"u8, () => true, fixture, sid.Value) ==
+                                CefLibraryCommitResult.Committed, "Bound commit failed: " + generation);
+                            Check(bound.ReadAnchor().Generation == generation, "Bound commit anchor did not advance.");
+                        }
+                        using var reopened = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                            bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes));
+                        var last = reopened.ReadAnchor();
+                        using var finalInspection = profile.InspectLibraryRecovery(last);
+                        finalInspection.RequireUserAccess(identity.AccessToken);
+                        Check(last.Generation == 2 && !finalInspection.Inspect(reopened.Key, beforeRoot!).RecoveryRequired,
+                            "Bound commit failed independent Windows chain recovery.");
+                        Check(File.ReadAllBytes(rootPath).SequenceEqual(beforeRoot!) &&
+                            File.ReadAllBytes(claimPath).SequenceEqual(beforeClaim!), "Bound commit changed enrollment evidence.");
                     }
                 }
                 finally
