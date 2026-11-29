@@ -1135,7 +1135,7 @@ test('CEF host internal pages are exact local chrome routes, never CEF URLs', ()
 
 
 test('CEF development settings categories are host-only read-only pages with render-bound controls', () => {
-    assert.match(cefTabbed, /private static readonly string\[\] InternalRoutes =\s*\[\s*"veil:\/\/settings", "veil:\/\/settings\/security", "veil:\/\/settings\/network",\s*"veil:\/\/settings\/search", "veil:\/\/settings\/site-data", "veil:\/\/bookmarks", "veil:\/\/history",\s*"veil:\/\/settings\/permissions", "veil:\/\/about"\s*\];/);
+    assert.match(cefTabbed, /private static readonly string\[\] InternalRoutes =\s*\[\s*"veil:\/\/settings", "veil:\/\/settings\/security", "veil:\/\/settings\/network",\s*"veil:\/\/settings\/search", "veil:\/\/settings\/site-data", "veil:\/\/bookmarks", "veil:\/\/history",\s*"veil:\/\/downloads", "veil:\/\/settings\/permissions", "veil:\/\/about"\s*\];/);
     assert.match(cefTabbed, /private static \(string Label, string Value\)\[\] InternalRows\(string url\) => url switch[\s\S]*?\("Protected profile", "Not connected"\)[\s\S]*?\("Navigation", "Local HTTP test URLs only"\)[\s\S]*?\("Search provider", "Not connected; no external search requests"\)[\s\S]*?\("Site-data operations", "Restricted to authorized synthetic fixtures"\)[\s\S]*?\("Permission exceptions", "Not connected; no changes permitted here"\)[\s\S]*?_ => \[\]/);
     assert.match(cefTabbed, /private bool IsCurrentInternalRender\(Tab tab, string url, object epoch\) =>\s*ReferenceEquals\(internalRenderEpoch, epoch\) && AcceptTabEvent\(tab\) &&\s*ReferenceEquals\(active, tab\) && tab.InternalPage == url &&\s*internalPanel.Visibility == Visibility.Visible;/);
     assert.match(cefTabbed, /var epoch = internalRenderEpoch = new\(\);\s*internalBody.Children.Clear\(\);/);
@@ -1172,7 +1172,7 @@ test('CEF fixture library pages share bounded in-memory collections and reject s
     assert.match(cefTabbed, /if \(IsLibraryRoute\(url\)\) RenderFixtureLibrary\(details, tab, url, epoch\);/);
     assert.match(cefTabbed, /removeBookmark.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*staleOpen.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*staleRemove.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Fixture bookmark page removed exact entry and refused stale open and remove controls/);
     assert.match(cefTabbed, /removeVisit.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?clearHistory.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Fixture history page removed exact visit and cleared the shared fixture list/);
-    const library = cefTabbed.slice(cefTabbed.indexOf('private static bool IsLibraryRoute'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    const library = cefTabbed.slice(cefTabbed.indexOf('private static bool IsLibraryRoute'), cefTabbed.indexOf('// Read denial callbacks, not unique downloads.'));
     assert.doesNotMatch(library, /CefNative\.|\.Navigate\(|ShowInternalHtml\(|File\.|Directory\./);
 });
 
@@ -1190,4 +1190,18 @@ test('CEF appearance preferences are session-only and apply to current and futur
     assert.match(cefTabbed, /compactButton.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*staleZoom.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?childTab.Header.MaxWidth != 160[\s\S]*?fixtureChild.zoomReset.Visibility != Visibility.Collapsed[\s\S]*?resetButton.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Session appearance updated both windows and refused stale controls then reset defaults/);
     const appearance = cefTabbed.slice(cefTabbed.indexOf('private void ApplyTabWidth('), cefTabbed.indexOf('private static bool IsLibraryRoute'));
     assert.doesNotMatch(appearance, /CefNative\.|\.Navigate\(|File\.|Directory\.|NetworkSettings|ShowInternalHtml/);
+});
+
+
+test('CEF downloads page displays live denial callback counts without enabling transfers', () => {
+    assert.match(cefTabbed, /"veil:\/\/downloads" => "Downloads",/);
+    assert.match(cefTabbed, /private sealed record DownloadDenials\(int TabNumber, bool Selected, uint Total, uint Blob\);/);
+    assert.match(cefTabbed, /private DownloadDenials\[\] ReadDownloadDenials\(\)\s*\{\s*if \(shuttingDown \|\| windowClosed \|\| !engine.IsReady\) return \[\];[\s\S]*?if \(!AcceptTabEvent\(tab\)\) continue;\s*ulong id = tab.View.NativeHandle;\s*if \(id == 0 \|\| CefNative.VeilCefClosed\(id\) != 0\) continue;\s*uint total = CefNative.VeilCefDownloadsBlocked\(id\);\s*uint blob = CefNative.VeilCefBlobDownloadsBlocked\(id\);/);
+    assert.match(cefTabbed, /rows.Add\(new DownloadDenials\(i \+ 1, ReferenceEquals\(active, tab\), total, blob\)\);/);
+    assert.match(cefTabbed, /if \(IsCurrentInternalRender\(tab, "veil:\/\/downloads", epoch\) && CanShowInternalPage\(tab\)\)\s*RenderInternalPage\(tab\);/);
+    assert.match(cefTabbed, /if \(url == "veil:\/\/downloads"\) RenderDownloadDenials\(details, tab, epoch\);/);
+    assert.match(cefTabbed, /downloadsOpen.Click \+= \(_, _\) =>\s*\{\s*if \(active is \{ \} tab\) TryShowInternalPage\(tab, "veil:\/\/downloads"\);/);
+    assert.match(cefTabbed, /refreshDownloads.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*var refreshedEpoch = internalRenderEpoch;\s*refreshDownloads.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Download diagnostics read current-window denial counters and refused stale refresh/);
+    const downloads = cefTabbed.slice(cefTabbed.indexOf('private sealed record DownloadDenials'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    assert.doesNotMatch(downloads, /File\.|Directory\.|\.Navigate\(|\.Source|DocumentTitle|VeilCef(?:Start|Cancel|Click|Write)|ShowInternalHtml/);
 });
