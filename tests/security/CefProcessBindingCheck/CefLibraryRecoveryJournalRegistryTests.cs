@@ -123,5 +123,80 @@ internal static class CefLibraryRecoveryJournalRegistryTests
             }
         }
         Console.WriteLine("PASS: protected journal registry arm, independent anchor completion and reopen evidence");
+        RunEnrollment();
+    }
+
+    private static void RunEnrollment()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        string sid = identity.User!.Value;
+        string sddl = "O:" + sid + "D:P(A;;KA;;;SY)(A;;KA;;;BA)" +
+            (sid is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;KA;;;" + sid + ")");
+        using var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+        using var software = hive.OpenSubKey("SOFTWARE", writable: true)!;
+        foreach (string fault in new[] { "success", "denied", "digest", "missing-anchor",
+            "advanced-anchor", "occupied", "after-create", "after-write", "revoked" })
+        {
+            Guid fixture = Guid.NewGuid(), store = Guid.NewGuid();
+            string anchorName = "VEIL.CefLibraryAnchor.AclFixture." + fixture.ToString("N");
+            string journalName = "VEIL.CefLibraryJournal.AclFixture." + fixture.ToString("N");
+            byte[] blob = "synthetic journal enrollment root"u8.ToArray();
+            byte[] digest = SHA256.HashData(blob);
+            var genesis = CefLibraryAnchorState.CreateGenesis(store, blob);
+            var clean = CefLibraryRecoveryJournalRecord.CleanGenesis(genesis);
+            byte[] secret = RandomNumberGenerator.GetBytes(32);
+            try
+            {
+                using var anchorRoot = CefLibraryAnchorAclFixture.CreateNew(software, anchorName, sddl);
+                using var journalRoot = CefLibraryAnchorAclFixture.CreateNew(software, journalName, sddl);
+                if (fault != "missing-anchor")
+                    Check(CefLibraryAnchorRegistryReader.EnrollFixture(fixture, sid, store, blob, digest,
+                        () => true) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved, "Seed anchor failed.");
+                if (fault == "advanced-anchor")
+                {
+                    using var key = CefLibraryKeyLease.Open(store, secret, () => true);
+                    byte[] envelope = key.Encode(1, genesis.CopyAnchor().Tag, "prior data"u8);
+                    Check(CefLibraryAnchorRegistryReader.AdvanceFixture(fixture, sid, genesis, blob, key,
+                        envelope, () => true) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+                        "Seed advanced anchor failed.");
+                }
+                if (fault == "occupied")
+                {
+                    using var existing = CefLibraryAnchorAclFixture.CreateNew(journalRoot, store.ToString("N"), sddl);
+                    existing.SetValue("Journal", clean.Arm().CopyRecord(), RegistryValueKind.Binary);
+                    existing.Flush();
+                }
+                bool Fresh() => fault != "denied" && (fault != "revoked" || journalRoot.SubKeyCount == 0);
+                var result = CefLibraryAnchorRegistryReader.EnrollRecoveryJournalFixture(fixture, sid, store,
+                    blob, fault == "digest" ? new byte[32] : digest, Fresh,
+                    fault == "after-create", fault == "after-write");
+                Check(result == (fault == "success" ? CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved :
+                    fault is "denied" or "digest" ? CefLibraryAnchorRegistryReader.WriteResult.Refused :
+                    CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired), "Journal enrollment outcome: " + fault);
+                bool exists = fault is "success" or "occupied" or "after-create" or "after-write" or "revoked";
+                Check(journalRoot.SubKeyCount == (exists ? 1 : 0), "Journal enrollment evidence: " + fault);
+                if (!exists) continue;
+                using var observed = journalRoot.OpenSubKey(store.ToString("N"))!;
+                var before = observed.GetValue("Journal") as byte[];
+                if (fault is "after-create" or "revoked")
+                    Check(before is null && observed.ValueCount == 0, "Partial enrollment was repaired.");
+                else
+                    Check((fault == "occupied" ? clean.Arm() : clean).Matches(
+                        CefLibraryRecoveryJournalRecord.Parse(before!)), "Enrollment record mismatch.");
+                Check(CefLibraryAnchorRegistryReader.EnrollRecoveryJournalFixture(fixture, sid, store,
+                    blob, digest, () => true) == CefLibraryAnchorRegistryReader.WriteResult.RecoveryRequired,
+                    "Repeated journal enrollment accepted.");
+                var after = observed.GetValue("Journal") as byte[];
+                Check(before is null ? after is null : after is not null && before.SequenceEqual(after),
+                    "Repeated journal enrollment changed evidence.");
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(secret);
+                software.DeleteSubKeyTree(journalName, throwOnMissingSubKey: false);
+                software.DeleteSubKeyTree(anchorName, throwOnMissingSubKey: false);
+            }
+        }
+        Console.WriteLine("PASS: create-only journal enrollment preserves interrupted and existing evidence");
     }
 }
