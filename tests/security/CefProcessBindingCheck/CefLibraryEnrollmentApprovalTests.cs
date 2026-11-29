@@ -33,7 +33,21 @@ internal static class CefLibraryEnrollmentApprovalTests
         "VEILNEW1"u8.CopyTo(approval);
         Check(store.TryWriteBytes(approval.AsSpan(8, 16)), "Fixture store encoding failed.");
         SHA256.HashData(registration, approval.AsSpan(24, 32));
-        SHA256.HashData("synthetic independent review only"u8, approval.AsSpan(56, 32));
+        byte[] review = new byte[CefLibraryEnrollmentApproval.ReviewSize];
+        "VEILREV1"u8.CopyTo(review);
+        approval.AsSpan(8, 48).CopyTo(review.AsSpan(8, 48));
+        SHA256.HashData("synthetic image"u8, review.AsSpan(56, 32));
+        SHA256.HashData("synthetic independent review only"u8, review.AsSpan(88, 32));
+        SHA256.HashData(review, approval.AsSpan(56, 32));
+        CefLibraryEnrollmentApproval.RequireReview(approval, review, store, registration);
+        foreach (int offset in new[] { 0, 8, 24, 56, 88, 119 })
+        {
+            byte[] altered = (byte[])review.Clone();
+            altered[offset] ^= 1;
+            Reject(() => CefLibraryEnrollmentApproval.RequireReview(approval, altered, store, registration));
+        }
+        Reject(() => CefLibraryEnrollmentApproval.RequireReview(approval, review[..^1], store, registration));
+        Reject(() => CefLibraryEnrollmentApproval.RequireReview(approval, [.. review, 0], store, registration));
         CefLibraryEnrollmentApproval.Require(approval, store, registration);
         Reject(() => CefLibraryEnrollmentApproval.Require(approval, Guid.NewGuid(), registration));
         Reject(() => CefLibraryEnrollmentApproval.Require(approval, store, "different"u8));
@@ -43,11 +57,12 @@ internal static class CefLibraryEnrollmentApprovalTests
         Reject(() => CefLibraryEnrollmentApproval.Require(missingEvidence, store, registration));
         Reject(() => { using var ignored = CefLibraryEnrollmentApprovalLease.ClaimInstalled(store, registration, () => true); });
 
-        foreach (string mode in new[] { "success", "missing", "wrong", "denied", "partial", "revoked" })
+        foreach (string mode in new[] { "success", "missing", "wrong", "denied", "partial", "revoked", "review-missing", "review-tampered", "review-short" })
         {
             string directory = Directory.CreateTempSubdirectory("veil-approval-").FullName;
             string source = Path.Combine(directory, "library-enrollment.approval");
             string target = Path.Combine(directory, "library-enrollment.claim");
+            string reviewPath = Path.Combine(directory, "library-enrollment.review");
             try
             {
                 if (mode != "missing")
@@ -55,6 +70,16 @@ internal static class CefLibraryEnrollmentApprovalTests
                     using var file = new FileInfo(source).Create(FileMode.CreateNew, FileSystemRights.FullControl,
                         FileShare.None, 4096, FileOptions.None, security);
                     file.Write(mode == "wrong" ? missingEvidence : approval);
+                    file.Flush(true);
+                }
+                if (mode != "review-missing")
+                {
+                    byte[] bytes = (byte[])review.Clone();
+                    if (mode == "review-tampered") bytes[119] ^= 1;
+                    if (mode == "review-short") bytes = bytes[..^1];
+                    using var file = new FileInfo(reviewPath).Create(FileMode.CreateNew, FileSystemRights.FullControl,
+                        FileShare.None, 4096, FileOptions.None, security);
+                    file.Write(bytes);
                     file.Flush(true);
                 }
                 if (mode == "partial")
@@ -71,6 +96,8 @@ internal static class CefLibraryEnrollmentApprovalTests
                         lease.RequireCurrent();
                         Reject(() => File.WriteAllBytes(source, approval));
                         Reject(() => File.Delete(target));
+                        Reject(() => File.WriteAllBytes(reviewPath, review));
+                        Reject(() => File.Delete(reviewPath));
                     }
                 }
                 else Reject(() =>
@@ -96,6 +123,7 @@ internal static class CefLibraryEnrollmentApprovalTests
             {
                 File.Delete(target);
                 File.Delete(source);
+                File.Delete(reviewPath);
                 Directory.Delete(directory);
             }
         }
