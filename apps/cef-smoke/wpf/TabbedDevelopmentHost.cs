@@ -298,6 +298,7 @@ internal sealed class TabbedDevelopmentHost
         var tab = new Tab(view, header);
         view.BrowserShortcutRequested = command => QueueNativeShortcut(tab, command);
         header.Click += (_, _) => Select(tab);
+        AttachTabMenu(tab);
         view.NavigationStarting += (_, request) =>
         {
             // Native and managed loopback restrictions remain in force.
@@ -369,6 +370,74 @@ internal sealed class TabbedDevelopmentHost
         tab.Status = message;
         if (ReferenceEquals(active, tab)) status.Text = message;
     }
+
+    private void AttachTabMenu(Tab tab)
+    {
+        var menu = new ContextMenu();
+        var left = new MenuItem { Header = "Move left" };
+        var right = new MenuItem { Header = "Move right" };
+        var closeThis = new MenuItem { Header = "Close tab" };
+        var closeOthers = new MenuItem { Header = "Close other tabs" };
+        menu.Items.Add(left);
+        menu.Items.Add(right);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(closeThis);
+        menu.Items.Add(closeOthers);
+        menu.Opened += (_, _) =>
+        {
+            left.IsEnabled = CanMoveTab(tab, -1);
+            right.IsEnabled = CanMoveTab(tab, 1);
+            closeThis.IsEnabled = AcceptTabEvent(tab);
+            closeOthers.IsEnabled = AcceptTabEvent(tab) &&
+                tabs.Any(other => !ReferenceEquals(other, tab) && !other.Closing);
+        };
+        left.Click += (_, _) => MoveTab(tab, -1);
+        right.Click += (_, _) => MoveTab(tab, 1);
+        closeThis.Click += (_, _) => RequestClose(tab);
+        closeOthers.Click += (_, _) => CloseOtherTabs(tab);
+        tab.Header.ContextMenu = menu;
+        tab.Header.PreviewMouseDown += (_, e) =>
+        {
+            if (e.ChangedButton != MouseButton.Middle || !AcceptTabEvent(tab)) return;
+            e.Handled = true;
+            RequestClose(tab);
+        };
+    }
+
+    private bool CanMoveTab(Tab tab, int direction)
+    {
+        if (!AcceptTabEvent(tab) || direction is not (1 or -1)) return false;
+        int index = tabs.IndexOf(tab);
+        int target = index + direction;
+        return target >= 0 && target < tabs.Count && !tabs[target].Closing;
+    }
+
+    private bool MoveTab(Tab tab, int direction)
+    {
+        if (!CanMoveTab(tab, direction)) return false;
+        int index = tabs.IndexOf(tab);
+        int target = index + direction;
+        // Only the tab list and header order change. Keep the existing
+        // HwndHost parent, native view, selected tab and navigation state.
+        tabs.RemoveAt(index);
+        tabs.Insert(target, tab);
+        strip.Children.Remove(tab.Header);
+        strip.Children.Insert(target, tab.Header);
+        RefreshToolbar();
+        return true;
+    }
+
+    private void CloseOtherTabs(Tab keep)
+    {
+        if (!AcceptTabEvent(keep)) return;
+        Select(keep);
+        foreach (var tab in tabs.ToArray())
+            if (!ReferenceEquals(tab, keep) && !tab.Closing) RequestClose(tab);
+    }
+
+    private Tab? AdjacentTab(int removedIndex) =>
+        tabs.Skip(removedIndex).FirstOrDefault(candidate => !candidate.Closing) ??
+        tabs.Take(removedIndex).LastOrDefault(candidate => !candidate.Closing);
 
     private void Select(Tab tab)
     {
@@ -845,12 +914,13 @@ internal sealed class TabbedDevelopmentHost
                 tab.View.Dispose();
                 pages.Children.Remove(tab.View.Element);
                 strip.Children.Remove(tab.Header);
-                tabs.Remove(tab);
+                int removedIndex = tabs.IndexOf(tab);
+                tabs.RemoveAt(removedIndex);
                 if (tab.ClosingId != 0) retired.Add(tab.ClosingId);
                 if (ReferenceEquals(active, tab))
                 {
                     active = null;
-                    var next = tabs.FirstOrDefault(candidate => !candidate.Closing);
+                    var next = AdjacentTab(removedIndex);
                     if (next is not null && !shuttingDown) Select(next);
                     else
                     {
@@ -961,6 +1031,18 @@ internal sealed class TabbedDevelopmentHost
                 first.View.NativeHandle != firstId || second.View.NativeHandle != secondId ||
                 address.Text != Url("/tabs-second")) { Fail(); return; }
             Log("Navigation shortcuts cycled live tabs without replacing native views; idle stop refused");
+            // Reorder and restore the two live headers without touching their HWNDs.
+            if (MoveTab(first, -1) || !MoveTab(second, -1) ||
+                tabs[0] != second || tabs[1] != first || strip.Children[0] != second.Header ||
+                strip.Children[1] != first.Header || active != second ||
+                first.View.NativeHandle != firstId || second.View.NativeHandle != secondId ||
+                first.View.Element.Visibility != Visibility.Hidden || second.View.Element.Visibility != Visibility.Visible ||
+                !MoveTab(second, 1) || MoveTab(second, 1) ||
+                tabs[0] != first || tabs[1] != second || strip.Children[0] != first.Header ||
+                strip.Children[1] != second.Header || active != second ||
+                AdjacentTab(0) != first || AdjacentTab(1) != second || AdjacentTab(2) != second ||
+                address.Text != Url("/tabs-second")) { Fail(); return; }
+            Log("Tab header reorder preserved both HWND identities and active navigation");
             Log("Blocked popup count visible only for the owning tab; no extra native view");
             // Exercise the same status publication path used by real callbacks.
             // This is a synthetic background status update, not a renderer crash.
