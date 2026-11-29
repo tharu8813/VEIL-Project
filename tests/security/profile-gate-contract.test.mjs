@@ -671,7 +671,7 @@ test('preflight success requires explicit exact-volume cleanup before best-effor
 test('authenticated owner is monitored even without an active CEF candidate', async () => {
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
     const unlock = broker.slice(broker.indexOf('case BrokerCommand.Unlock:'), broker.indexOf('case BrokerCommand.Lock when'));
-    assert.match(unlock, /var authority = new CefAuthenticatedGeneration\(client, unlockOwner!\);\s*authenticatedGeneration = authority;\s*if \(!RefreshAuthenticatedOwner\(status\)\)[\s\S]*?else\s*\{\s*object libraryGeneration = unlockOwner!;\s*libraryCommitCoordinator = new CefLibraryCommitCoordinator\(serial,\s*\(\) => ReferenceEquals\(authenticatedGeneration, authority\) &&\s*CandidateAuthorityCurrent\(libraryGeneration\)\);\s*_ = MonitorAuthenticatedGenerationAsync\(authority\);/);
+    assert.match(unlock, /var authority = new CefAuthenticatedGeneration\(client, unlockOwner!\);\s*authenticatedGeneration = authority;\s*if \(!RefreshAuthenticatedOwner\(status\)\)[\s\S]*?else\s*\{\s*object libraryGeneration = unlockOwner!;\s*libraryCommitCoordinator = new CefLibraryCommitCoordinator\(serial,\s*\(\) => ReferenceEquals\(authenticatedGeneration, authority\) &&\s*CandidateAuthorityCurrent\(libraryGeneration\)\);\s*libraryEnrollmentCoordinator = new CefLibraryEnrollmentCoordinator\([\s\S]*?CandidateAuthorityCurrent\(libraryGeneration\)\);\s*_ = MonitorAuthenticatedGenerationAsync\(authority\);/);
     const monitor = broker.slice(broker.indexOf('private async Task MonitorAuthenticatedGenerationAsync('), broker.indexOf('private async Task MonitorCompletedPreflightAsync('));
     assert.match(monitor, /await Task\.Delay\(TimeSpan\.FromSeconds\(1\)\);\s*await serial\.WaitAsync\(\);[\s\S]*?if \(!ReferenceEquals\(authenticatedGeneration, expected\)\) return;\s*if \(!RefreshAuthenticatedOwner\(backend\.Status\(\)\)\) return;/);
     assert.match(monitor, /catch \(Exception error\)[\s\S]*?if \(ReferenceEquals\(authenticatedGeneration, expected\)\)\s*ClearAuthenticatedOwner\(\);[\s\S]*?return;[\s\S]*?finally \{ serial\.Release\(\); \}/);
@@ -2017,5 +2017,5 @@ test('service root enrollment uses explicit fresh authority and retains create-o
     assert.match(profile, /EnrollLibraryExplicitly\(Func<bool> independentlyFresh\)[\s\S]*?if \(!independentlyFresh\(\)\) return CefLibraryEnrollmentResult.Refused;[\s\S]*?registration.EnrollExplicitly\(RequireEmptyLibraryForEnrollment, independentlyFresh\)/);
     assert.match(fixture, /Shared enrollment adapter receipt mismatch[\s\S]*?Shared enrollment evidence mismatch[\s\S]*?Shared enrollment overwrote root[\s\S]*?Shared enrollment overwrote anchor[\s\S]*?Shared enrollment allowed retry[\s\S]*?Shared enrollment failed independent DPAPI reopen/);
     assert.doesNotMatch(enrollment, /FileMode.OpenOrCreate|FileMode.Truncate|File.Delete|Directory.CreateDirectory|RegistryHive.CurrentUser/);
-    assert.doesNotMatch(broker, /EnrollLibraryExplicitly|EnrollInstalled\(|EnrollExplicitly\(/);
+    assert.doesNotMatch(broker, /EnrollInstalled\(|EnrollExplicitly\(/);
 });
