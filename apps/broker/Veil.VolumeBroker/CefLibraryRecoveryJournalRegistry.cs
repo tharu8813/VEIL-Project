@@ -26,17 +26,17 @@ internal static partial class CefLibraryAnchorRegistryReader
         private readonly CefSystemBaselineWriterLock? writer;
         private readonly int thread = Environment.CurrentManagedThreadId;
         private bool disposed, retired;
-        private readonly bool interruptAfterWrite;
+        private readonly bool interruptAfterWrite, readOnly;
 
         private RecoveryJournalLease(RegistryKey hive, RegistryKey software, RegistryKey root,
             RegistryKey leaf, string rootName, Guid store, byte[] protectedRoot, string? fixtureSid,
             Func<bool> current, Action requireIdentity, Func<CefLibraryAnchorState> readAnchor,
-            CefSystemBaselineWriterLock? writer, bool interruptAfterWrite)
+            CefSystemBaselineWriterLock? writer, bool interruptAfterWrite, bool readOnly)
         {
             this.hive = hive; this.software = software; this.root = root; this.leaf = leaf;
             this.rootName = rootName; this.store = store; this.protectedRoot = protectedRoot;
             this.fixtureSid = fixtureSid; this.current = current; this.requireIdentity = requireIdentity;
-            this.readAnchor = readAnchor; this.writer = writer; this.interruptAfterWrite = interruptAfterWrite;
+            this.readAnchor = readAnchor; this.writer = writer; this.interruptAfterWrite = interruptAfterWrite; this.readOnly = readOnly;
         }
 
         private static void RequireSystem()
@@ -48,7 +48,7 @@ internal static partial class CefLibraryAnchorRegistryReader
         }
 
         internal static RecoveryJournalLease OpenInstalled(Guid store, ReadOnlySpan<byte> protectedRoot,
-            Func<bool> current)
+            Func<bool> current, bool readOnly = false)
         {
             if (!OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != Architecture.X64 ||
                 RuntimeInformation.ProcessArchitecture != Architecture.X64)
@@ -59,14 +59,14 @@ internal static partial class CefLibraryAnchorRegistryReader
             try
             {
                 return OpenCore(RegistryHive.LocalMachine, JournalRoot, store, blob, null,
-                    current, RequireSystem, () => ReadStable(store, blob), writer, false);
+                    current, RequireSystem, () => ReadStable(store, blob), writer, false, readOnly);
             }
             catch { writer.Dispose(); throw; }
         }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
         internal static RecoveryJournalLease OpenFixture(Guid fixture, string sid, Guid store,
-            ReadOnlySpan<byte> protectedRoot, Func<bool> current, bool interruptAfterWrite = false)
+            ReadOnlySpan<byte> protectedRoot, Func<bool> current, bool interruptAfterWrite = false, bool readOnly = false)
         {
             if (fixture == Guid.Empty || string.IsNullOrWhiteSpace(sid))
                 throw new ArgumentException("Invalid journal fixture.");
@@ -80,13 +80,13 @@ internal static partial class CefLibraryAnchorRegistryReader
             byte[] blob = protectedRoot.ToArray();
             return OpenCore(RegistryHive.CurrentUser, "VEIL.CefLibraryJournal.AclFixture." + fixture.ToString("N"),
                 store, blob, sid, current, RequireFixtureIdentity,
-                () => ReadFixture(fixture, sid, store, blob), null, interruptAfterWrite);
+                () => ReadFixture(fixture, sid, store, blob), null, interruptAfterWrite, readOnly);
         }
 #endif
 
         private static RecoveryJournalLease OpenCore(RegistryHive hiveKind, string rootName, Guid store,
             byte[] protectedRoot, string? sid, Func<bool> current, Action requireIdentity,
-            Func<CefLibraryAnchorState> readAnchor, CefSystemBaselineWriterLock? writer, bool interruptAfterWrite)
+            Func<CefLibraryAnchorState> readAnchor, CefSystemBaselineWriterLock? writer, bool interruptAfterWrite, bool readOnly)
         {
             ArgumentNullException.ThrowIfNull(current);
             if (store == Guid.Empty || protectedRoot.Length is <= 0 or > 16384)
@@ -101,12 +101,14 @@ internal static partial class CefLibraryAnchorRegistryReader
                 RequireOrdinary(software);
                 root = Open(software, rootName);
                 RequireProtected(root, sid);
-                int error = RegOpenKeyExW(root.Handle, store.ToString("N"), OpenLink, Read64 | 2, out var handle);
+                int error = readOnly
+                    ? RegOpenKeyExW(root.Handle, store.ToString("N"), OpenLink, Read64, out var handle)
+                    : RegOpenKeyExW(root.Handle, store.ToString("N"), OpenLink, Read64 | 2, out handle);
                 if (error != 0) { handle?.Dispose(); throw new Win32Exception(error); }
                 try { leaf = RegistryKey.FromHandle(handle, RegistryView.Registry64); }
                 catch { handle.Dispose(); throw; }
                 var lease = new RecoveryJournalLease(hive, software, root, leaf, rootName, store,
-                    protectedRoot, sid, current, requireIdentity, readAnchor, writer, interruptAfterWrite);
+                    protectedRoot, sid, current, requireIdentity, readAnchor, writer, interruptAfterWrite, readOnly);
                 _ = lease.ReadRecord();
                 return lease;
             }
@@ -173,6 +175,7 @@ internal static partial class CefLibraryAnchorRegistryReader
             try
             {
                 RequireCurrent();
+                if (readOnly) throw new UnauthorizedAccessException("Read-only recovery journal.");
                 var before = CefLibraryRecoveryJournalRecord.Parse(expected);
                 var after = CefLibraryRecoveryJournalRecord.Parse(replacement);
                 before.Anchor.RequireRoot(store, protectedRoot);
