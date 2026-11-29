@@ -1809,6 +1809,23 @@ test('Windows commit fixture uses disposable real files and HKCU anchor without 
     assert.match(fixture, /Windows commit did not preserve interruption evidence[\s\S]*?using var reopened = CefLibraryKeyLease.Open[\s\S]*?Unexpected reopened Windows recovery state[\s\S]*?Second Windows generation append failed/);
     assert.match(fixture, /Directory.Delete\(directory, recursive: false\)/);
     assert.doesNotMatch(fixture, /RegistryHive.LocalMachine|AdvanceExisting\(|EnrollNew\(/);
-    assert.match(program, /CefLibraryCommitWindowsFixture.Run\(\);/);
+    assert.match(program, /CefLibraryCommitWindowsFixture.Run\(fixtureVolume, fixtureStatus\);/);
     assert.doesNotMatch(broker, /CefLibraryCommitWindowsFixture|ICefLibraryCommitStorage/);
+});
+
+
+test('retained recovery snapshot pins real committed file identities and refuses changed namespace', async () => {
+    const pin = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedDirectoryLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
+    const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const snapshot = pin.split('internal sealed class LibraryRecoverySnapshot')[1].split('#if VEIL_CEF_PROFILE_ACCESS_TEST')[0];
+    assert.match(snapshot, /Take\(CefLibraryGenerationCatalog.MaximumGenerations \+ 2\)[\s\S]*?CefLibraryGenerationCatalog.Inspect\(names, anchor.Generation,[\s\S]*?CreateFileW\(filePath, 0x80000000, FileShare.Read, IntPtr.Zero,\s*FileMode.Open, 0x00200000[\s\S]*?RequireRegularFile\(fileHandle, filePath, volume\)/);
+    assert.match(snapshot, /RequireSameIdentity\(file.SafeFileHandle, observed\);[\s\S]*?names.SequenceEqual\(ObserveNames\(directory.path\), StringComparer.Ordinal\)/);
+    assert.match(snapshot, /file.ReadExactly\(bytes\);[\s\S]*?RequireFileCurrent\(generation, file\);\s*RequireDirectoryCurrent\(\);[\s\S]*?ZeroMemory\(bytes\)/);
+    assert.match(snapshot, /RequireAllCurrent\(\);\s*var result = key.InspectRecovery\(anchor, protectedRoot, names, ReadOwned\);\s*RequireAllCurrent\(\);[\s\S]*?retired = true;\s*key.Revoke\(\)/);
+    assert.match(fixture, /Retained generation permitted competing write[\s\S]*?Retained generation permitted delete[\s\S]*?busyStage[\s\S]*?Changed namespace accepted[\s\S]*?Retired snapshot revived[\s\S]*?Revoked snapshot accepted/);
+    assert.match(program, /CreateHardLinkW\(linkedGeneration, GenerationPath\(1\), IntPtr.Zero\)[\s\S]*?Reject\(\(\) => CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open/);
+    assert.doesNotMatch(snapshot, /FileMode.Create|FileMode.Truncate|File\.Move|File\.Delete|File\.Write/);
+    assert.doesNotMatch(broker, /LibraryRecoverySnapshot/);
 });
