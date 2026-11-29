@@ -267,6 +267,31 @@ internal sealed class ProtectedProfileSession : IDisposable
         }
     }
 
+#if VEIL_CEF_RECOVERY_OWNER_VM
+    // No profile lock or engine. Verify the actual broker owner from this STA.
+    internal void RequireRecoveryVmOwner()
+    {
+        if (Environment.CurrentManagedThreadId != ownerThread || disposed ||
+            !unlockAttempted || !attachedHere || notifications.LockRequested ||
+            authenticatedVolumeGuid is null)
+            throw new ProfileLocationException("VM owner authority unavailable.");
+        RequireBrokerOwner();
+        if (notifications.LockRequested)
+            throw new ProfileLocationException("VM owner authority revoked.");
+    }
+
+    internal void CompleteRecoveryVmCleanup()
+    {
+        if (Environment.CurrentManagedThreadId != ownerThread || disposed ||
+            !unlockAttempted || !attachedHere || authenticatedVolumeGuid is not { } guid)
+            throw new ProfileLocationException("VM owner cleanup unavailable.");
+        CefPreflightCleanup.RequireClosed(guid, attachedHere, broker.QueryRegisteredVolume,
+            broker.Lock, broker.Detach);
+        authenticatedVolumeGuid = null;
+        disposed = true;
+    }
+#endif
+
     internal static void ClearPassword(char[]? password) =>
         CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(password.AsSpan()));
 
