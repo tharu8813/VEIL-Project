@@ -1241,6 +1241,12 @@ try
         {
             provision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true);
             provision.RequireEmptyLibraryForEnrollment();
+            string movedRoot = recoveryRoot + ".rename-probe";
+            bool renameDenied = false;
+            try { Directory.Move(recoveryRoot, movedRoot); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { renameDenied = true; }
+            if (!renameDenied) Directory.Move(movedRoot, recoveryRoot);
+            Check(renameDenied && Directory.Exists(recoveryRoot), "Retained generation directory was renamed.");
             bool deleteDenied = false;
             try { Directory.Delete(recoveryRoot); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { deleteDenied = true; }
@@ -1248,6 +1254,11 @@ try
             Reject(() => provision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true));
         }
         Check(Directory.Exists(recoveryRoot), "Provisioned namespace was lost.");
+        // The same ACL must permit rename after releasing custody; this
+        // distinguishes share protection from a permanently denied ACL.
+        string releasedRoot = recoveryRoot + ".released-probe";
+        Directory.Move(recoveryRoot, releasedRoot);
+        Directory.Move(releasedRoot, recoveryRoot);
         using (var duplicateProvision = CefProtectedProfileLease.OpenExclusive(profileFixture, fixtureVolume,
             fixtureWindows, () => fixtureStatus, () => authority))
             Reject(() => duplicateProvision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true));
