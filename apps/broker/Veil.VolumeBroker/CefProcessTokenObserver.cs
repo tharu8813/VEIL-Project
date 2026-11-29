@@ -348,6 +348,29 @@ internal static class CefProcessTokenObserver
                 RequireCurrent();
             }
         }
+        // Read-only fixed generation access; retained launch-token identity
+        // must remain unchanged across the narrow impersonation probe.
+        internal void RequireLibraryRecoveryAccess(CefProtectedProfileLease.LibraryRecoveryInspection inspection)
+        {
+            ArgumentNullException.ThrowIfNull(inspection);
+            RequireCurrent();
+            if (!DuplicateTokenEx(duplicate, 0x000C, IntPtr.Zero, 2, 2, out var access))
+            {
+                int error = Marshal.GetLastWin32Error();
+                access?.Dispose();
+                throw new Win32Exception(error, "CEF recovery access token unavailable.");
+            }
+            using (access)
+            {
+                var snapshot = ReadTokenSnapshot(access, sourceSnapshot.Token.Identity, true, impersonation: true);
+                CefLaunchTokenPolicy.RequireDuplicate(duplicateSnapshot, snapshot);
+                RequireCurrent();
+                inspection.RequireUserAccess(access);
+                CefLaunchTokenPolicy.RequireSame(snapshot,
+                    ReadTokenSnapshot(access, sourceSnapshot.Token.Identity, true, impersonation: true));
+                RequireCurrent();
+            }
+        }
 #endif
 
 #if VEIL_CEF_BROKER
