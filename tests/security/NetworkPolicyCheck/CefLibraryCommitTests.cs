@@ -215,6 +215,7 @@ internal static class CefLibraryCommitTests
         }
         finally { CryptographicOperations.ZeroMemory(root); }
         Console.WriteLine("PASS: owner-bound library lifetime, queued retirement and stage interruption");
+        await RunOwnedGateAsync();
     }
 
     internal static void Run()
@@ -268,5 +269,82 @@ internal static class CefLibraryCommitTests
             finally { CryptographicOperations.ZeroMemory(root); }
         }
         Console.WriteLine("PASS: one-shot library commit order, exact readback and interruption evidence");
+    }
+
+
+    private static async Task RunOwnedGateAsync()
+    {
+        var gate = new CefBrokerOperationGate();
+        bool live = true;
+        int acquired = 0;
+        var coordinator = new CefLibraryCommitCoordinator(gate, () => live);
+        async Task<CefLibraryCommitResult> Attempt(CefLibraryCommitCoordinator target,
+            Func<Func<bool>, CefLibraryCommitResult> commit, CancellationToken cancellation = default)
+        {
+            try { await gate.WaitAsync(cancellation); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            { return CefLibraryCommitResult.Refused; }
+            try { return target.CommitOwnedUnderGate(() => live, commit, cancellation); }
+            finally { gate.Release(); }
+        }
+
+        CefLibraryCommitResult Success(Func<bool> current)
+        {
+            Check(current(), "Owned commit lacks authority.");
+            acquired++;
+            return CefLibraryCommitResult.Committed;
+        }
+
+        await gate.WaitAsync();
+        Task<CefLibraryCommitResult> queued;
+        try
+        {
+            using var canceled = new CancellationTokenSource();
+            var waiting = Attempt(coordinator, Success, canceled.Token);
+            Check(!waiting.IsCompleted, "Owned commit acquired custody outside gate.");
+            canceled.Cancel();
+            Check(await waiting.WaitAsync(TimeSpan.FromSeconds(5)) == CefLibraryCommitResult.Refused &&
+                acquired == 0, "Canceled owned commit acquired custody.");
+            queued = Attempt(coordinator, Success);
+            coordinator.Revoke();
+            live = false;
+        }
+        finally { gate.Release(); }
+        Check(await queued.WaitAsync(TimeSpan.FromSeconds(5)) == CefLibraryCommitResult.Refused &&
+            acquired == 0, "Revoked queued owned commit acquired custody.");
+        live = true;
+        Check(await Attempt(coordinator, Success) == CefLibraryCommitResult.Refused, "Retired owned commit revived.");
+
+        var active = new CefLibraryCommitCoordinator(gate, () => live);
+        Check(await Attempt(active, Success) == CefLibraryCommitResult.Committed &&
+            await Attempt(active, Success) == CefLibraryCommitResult.Committed && acquired == 2,
+            "Sequential owned commits failed.");
+        Check(await Attempt(active, current =>
+        {
+            Check(current(), "Missing owned commit authority.");
+            live = false;
+            Check(!current(), "Owner loss was not observed during commit.");
+            return CefLibraryCommitResult.RecoveryRequired;
+        }) == CefLibraryCommitResult.RecoveryRequired, "Owned recovery receipt lost.");
+        live = true;
+        Check(await Attempt(active, Success) == CefLibraryCommitResult.RecoveryRequired && acquired == 2,
+            "Owned commit recovery quarantine bypassed.");
+
+        using var late = new CancellationTokenSource();
+        var complete = new CefLibraryCommitCoordinator(gate, () => live);
+        Check(await Attempt(complete, current =>
+        {
+            Check(current(), "Missing pre-commit authority.");
+            late.Cancel();
+            return CefLibraryCommitResult.Committed;
+        }, late.Token) == CefLibraryCommitResult.Committed, "Late cancellation changed owned commit receipt.");
+
+        var failed = new CefLibraryCommitCoordinator(gate, () => live);
+        bool thrown = false;
+        try { await Attempt(failed, _ => throw new IOException("Synthetic custody failure.")); }
+        catch (IOException) { thrown = true; }
+        Check(thrown && await Attempt(failed, Success) == CefLibraryCommitResult.RecoveryRequired,
+            "Owned custody exception failed to quarantine.");
+        Console.WriteLine("PASS: gate-owned commit custody, cancellation, owner retirement and recovery quarantine");
     }
 }
