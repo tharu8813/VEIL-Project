@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Install')][string]$BrokerSource,
     [Parameter(Mandatory, ParameterSetName = 'Install')][string]$DesktopSource,
     [Parameter(ParameterSetName = 'Install')][string]$PackageRoot,
+    [Parameter(ParameterSetName = 'Install')][switch]$PrepareCefLibrary,
     [Parameter(Mandatory, ParameterSetName = 'Install')][string]$ImagePath,
     [Parameter(Mandatory, ParameterSetName = 'Install')][string]$ProfilePath,
     [Parameter(Mandatory, ParameterSetName = 'Install')][guid]$VolumeGuid,
@@ -124,7 +125,12 @@ if ($Remove) {
         if ($LASTEXITCODE -ne 0) { throw "Service removal failed: $LASTEXITCODE" }
     }
     Remove-VeilTree $binRoot $env:ProgramFiles
-    Remove-VeilTree $dataRoot $env:ProgramData
+    # Preserve all registration and root evidence, including partial preparation.
+    if (@(Get-ChildItem -LiteralPath $dataRoot -Force | Where-Object {
+        $_.Name -iin @('library-registration.json','library-roots') }).Count -eq 0) {
+        Remove-VeilTree $dataRoot $env:ProgramData
+    }
+    else { Write-Host 'CEF library registration and root evidence retained.' }
     return
 }
 
@@ -143,6 +149,7 @@ $pipe = 'VEIL.VolumeBroker'
 $installed = $false
 $binCreated = $false
 $dataCreated = $false
+$libraryPreparationAttempted = $false
 try {
     New-RestrictedDirectory $binRoot
     $binCreated = $true
@@ -174,13 +181,20 @@ try {
         clientImages=@($desktopImage); clientSha256=(Get-FileHash -LiteralPath $desktopImage).Hash
     } | ConvertTo-Json | Set-Content -LiteralPath $brokerConfig -Encoding UTF8
     @{
-        volumeId=$volumeId; pipeName=$pipe; brokerImage=$brokerImage; profilePath=$ProfilePath; requireWindowsService=$true
+        volumeId=$volumeId; pipeName=$pipe; brokerImage=$brokerImage; profilePath=$ProfilePath; requireWindowsService=$true; development=$false
     } | ConvertTo-Json | Set-Content -LiteralPath $clientConfig -Encoding UTF8
     foreach ($file in @($brokerConfig, $clientConfig)) {
         $acl = Get-Acl -LiteralPath $file
         $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
         Set-Acl -LiteralPath $file -AclObject $acl
         Assert-AdminOnly $file
+    }
+    if ($PrepareCefLibrary) {
+        # Explicit fresh install only. Preserve evidence even if preparation fails before SCM creation.
+        $libraryPreparationAttempted = $true
+        . (Join-Path $PSScriptRoot 'cef-library-preparation.ps1')
+        Add-Type -Path (Join-Path $PSScriptRoot 'CefLibraryPreparation.cs')
+        Initialize-VeilLibraryPreparation $dataRoot $volumeId $volumePath $ProfilePath
     }
     # Do not permit automatic boot activation before recovery policy and startup are verified.
     New-Service -Name $serviceName -BinaryPathName $serviceCommand -DisplayName 'VEIL Volume Broker' -StartupType Manual | Out-Null
@@ -212,6 +226,7 @@ catch {
         # Never remove files or a volume once SCM registration may exist.
         throw $installError
     }
+    if ($libraryPreparationAttempted) { throw $installError }
     if ($binCreated) { Remove-VeilTree $binRoot $env:ProgramFiles }
     if ($dataCreated) { Remove-VeilTree $dataRoot $env:ProgramData }
     throw $installError
