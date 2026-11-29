@@ -2460,7 +2460,30 @@ test('recovery maintenance admits one independently elevated administrator conne
     assert.ok(start >= 0 && end > start);
     const dispatch = broker.slice(start, end);
     assert.match(dispatch, /await serial.WaitAsync\(cancellation\)[\s\S]*?CandidateAuthorityCurrent\(currentGeneration\)[\s\S]*?connection.Bind\(generation, owner\)[\s\S]*?admission.Begin\(operation, generation, owner\)[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?admission.Current\(operation, generation, owner\)[\s\S]*?ExportRegisteredLibraryRecoveryReviewAsync\(generation, Authorized, cancellation\)[\s\S]*?FinalizeRegisteredLibraryRecoveryAsync\(generation, Authorized, cancellation\)[\s\S]*?admission\?.Retire\(\)/);
-    assert.equal([...broker.matchAll(/\bDispatchRecoveryMaintenanceAsync\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/\bDispatchRecoveryMaintenanceAsync\(/g)].length, 2);
     assert.doesNotMatch(protocol, /CefRecoveryMaintenance|VEILMNT1|DispatchRecoveryMaintenance/);
     assert.match(tests, /Invalid maintenance admission accepted[\s\S]*?Maintenance live check mismatch[\s\S]*?Retired maintenance revived[\s\S]*?Maintenance admission reused/);
+});
+
+
+test('maintenance transport is a separate local one-message endpoint with no active caller', async () => {
+    const transport = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceTransport.cs', 'utf8');
+    const reply = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceReply.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const native = await readFile('apps/broker/Veil.VolumeBroker/Native.cs', 'utf8');
+    const service = await readFile('apps/broker/Veil.VolumeBroker/BrokerService.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefRecoveryMaintenanceTransportTests.cs', 'utf8');
+    assert.match(transport, /PipeName = "VEIL.VolumeBroker.RecoveryMaintenance.v1"[\s\S]*?D:P\(D;;GA;;;NU\)\(A;;GA;;;SY\)\(A;;0x0012019b;;;BA\)/);
+    assert.equal(0x0012019b & 4, 0);
+    assert.match(transport, /CreateInstalled\(\)[\s\S]*?WindowsIdentity.GetCurrent\(true\)[\s\S]*?!identity.IsSystem[\s\S]*?Environment.ProcessPath, installed[\s\S]*?return Create\(PipeName, Descriptor\)/);
+    assert.match(transport, /CreateNamedPipeW\([\s\S]*?Duplex \| First \| Overlapped,\s*Message \| ReadMessage \| RejectRemote, 1, 4096, 4096/);
+    assert.match(transport, /ReadRequestAsync[\s\S]*?CancelAfter\(TimeSpan.FromSeconds\(5\)\)[\s\S]*?PipeTransmissionMode.Message[\s\S]*?new byte\[CefRecoveryMaintenanceRequest.Size \+ 1\][\s\S]*?ReadAsync[\s\S]*?count != CefRecoveryMaintenanceRequest.Size \|\| !pipe.IsMessageComplete[\s\S]*?CefRecoveryMaintenanceRequest.Parse\(exact\)/);
+    assert.equal([...transport.matchAll(/pipe\.ReadAsync\(/g)].length, 1);
+    assert.match(reply, /HeaderSize = 9[\s\S]*?MaximumSize = HeaderSize \+ CefLibraryRecoveryReviewExport.Size[\s\S]*?VEILMNR1/);
+    const endpoint = broker.slice(broker.indexOf('private async Task ServeRecoveryMaintenanceOnceAsync('), broker.indexOf('private static string? LockCode'));
+    assert.match(endpoint, /CreateInstalled\(\)[\s\S]*?WaitForConnectionAsync\(stop\)[\s\S]*?ReadRequestAsync\(pipe, stop\)[\s\S]*?CefRecoveryMaintenanceConnection.Open\(pipe, request\)[\s\S]*?DispatchRecoveryMaintenanceAsync\(connection, stop\)[\s\S]*?FromResult\(operation, result.Export, result.Finalization\)[\s\S]*?CompletionUncertain[\s\S]*?WriteReplyAsync\(pipe, reply\)/);
+    assert.equal([...broker.matchAll(/\bServeRecoveryMaintenanceOnceAsync\(/g)].length, 1);
+    assert.doesNotMatch(native + service + protocol, /CefRecoveryMaintenanceTransport|ServeRecoveryMaintenanceOnceAsync|VEILMNR1/);
+    assert.match(fixture, /duplicate server was admitted[\s\S]*?two-messages[\s\S]*?Malformed maintenance message admitted[\s\S]*?Maintenance response framing mismatch/);
 });
