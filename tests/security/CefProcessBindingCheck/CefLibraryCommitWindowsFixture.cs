@@ -4,9 +4,8 @@ using System.Security.Principal;
 using Microsoft.Win32;
 using Veil.VolumeBroker;
 
-// Disposable, cooperative Windows experiment only. Path-based file operations
-// in a unique test directory are NOT a retained-handle production adapter,
-// and Flush(true)/rename/readback are NOT proof of power-loss durability.
+// Disposable, cooperative Windows experiment only. Retained stage handles
+// do not establish production ancestor custody or power-loss durability.
 internal static class CefLibraryCommitWindowsFixture
 {
     private static void Check(bool condition, string message)
@@ -15,10 +14,13 @@ internal static class CefLibraryCommitWindowsFixture
     }
 
     private sealed class Storage(string directory, Guid fixture, string sid, Guid store,
-        byte[] blob, CefLibraryKeyLease key, string fault) : ICefLibraryCommitStorage
+        byte[] blob, CefLibraryKeyLease key, string fault, string volume, BackendStatus syntheticStatus) : ICefLibraryCommitStorage, IDisposable
     {
         internal bool Current = true;
         internal int AnchorCalls;
+        private CefProtectedDirectoryLease.LibraryStageFixture? stage;
+        private int stageGeneration;
+        public void Dispose() { stage?.Dispose(); stage = null; }
         private string Name(int generation, bool stage = false) =>
             Path.Combine(directory, CefLibraryGenerationCatalog.Name(generation, stage));
 
@@ -30,6 +32,7 @@ internal static class CefLibraryCommitWindowsFixture
 
         public byte[]? ReadOwnedGeneration(int generation)
         {
+            if (stage is not null && generation == stageGeneration) return stage.ReadPublished(generation);
             using var file = new FileStream(Name(generation), FileMode.Open, FileAccess.Read, FileShare.Read);
             if (file.Length is <= 0 or > CefLibraryGenerationEnvelope.MaximumEncodedBytes)
                 throw new InvalidDataException("Unexpected fixture generation size.");
@@ -45,24 +48,29 @@ internal static class CefLibraryCommitWindowsFixture
 
         public void StageNew(int generation, ReadOnlySpan<byte> encoded)
         {
-            using (var file = new FileStream(Name(generation, true), FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                file.Write(encoded);
-                file.Flush(flushToDisk: true);
-            }
+            if (stage is not null) throw new InvalidOperationException("Stage already retained.");
+            stage = CefProtectedDirectoryLease.LibraryStageFixture.Create(directory, volume,
+                () => syntheticStatus, () => Current, generation, encoded);
+            stageGeneration = generation;
+            Reject(() => { using var denied = new FileStream(Name(generation, true), FileMode.Open, FileAccess.Write, FileShare.ReadWrite); },
+                "Retained stage permitted competing write.");
             if (fault == "stage") throw new IOException("Synthetic stage interruption.");
             if (fault == "revoke") Current = false;
         }
 
         public void PublishNew(int generation)
         {
-            File.Move(Name(generation, true), Name(generation), overwrite: false);
+            if (stage is null || generation != stageGeneration) throw new InvalidOperationException("Missing retained stage.");
+            stage.Publish();
             if (fault == "publish") throw new IOException("Synthetic publication interruption.");
         }
 
         public bool AdvanceAnchor(CefLibraryAnchorState expected, ReadOnlySpan<byte> published)
         {
             AnchorCalls++;
+            if (stage is null || expected.Generation + 1 != stageGeneration) throw new InvalidOperationException("Missing retained publication.");
+            // The original source handle remains held through the registry write.
+            Reject(() => File.Delete(Name(stageGeneration)), "Retained publication permitted delete before anchor write.");
             if (fault == "anchor-refuse") return false;
             return CefLibraryAnchorRegistryReader.AdvanceFixture(fixture, sid, expected, blob,
                 key, published, () => Current, interruptAfterWrite: fault == "anchor-write") ==
@@ -104,9 +112,10 @@ internal static class CefLibraryCommitWindowsFixture
                         "Windows commit enrollment failed.");
                     var genesis = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
                     using var key = CefLibraryKeyLease.Open(store, rootKey, () => true);
-                    var storage = new Storage(directory, fixture, sid, store, blob, key, fault);
+                    using var storage = new Storage(directory, fixture, sid, store, blob, key, fault, volume, syntheticStatus);
                     var result = new CefLibraryCommitTransaction().Commit(key, genesis, blob,
                         "first fixture payload"u8, storage, () => storage.Current);
+                    storage.Dispose(); // release only after commit or refusal, before independent reopen
                     Check(result == (fault == "" ? CefLibraryCommitResult.Committed : CefLibraryCommitResult.RecoveryRequired),
                         "Unexpected Windows commit outcome: " + fault);
                     Check(key.IsRevoked == (fault != ""), "Windows commit key retirement mismatch: " + fault);
@@ -149,10 +158,11 @@ internal static class CefLibraryCommitWindowsFixture
                         "Pending Windows stage observation mismatch: " + fault);
                     if (fault == "")
                     {
-                        var nextStorage = new Storage(directory, fixture, sid, store, blob, reopened, "");
+                        using var nextStorage = new Storage(directory, fixture, sid, store, blob, reopened, "", volume, syntheticStatus);
                         Check(new CefLibraryCommitTransaction().Commit(reopened, observed, blob,
                             "second fixture payload"u8, nextStorage, () => nextStorage.Current) == CefLibraryCommitResult.Committed,
                             "Second Windows generation append failed.");
+                        nextStorage.Dispose();
                         var second = nextStorage.ReadAnchor();
                         Check(second.Generation == 2 &&
                             !reopened.InspectRecovery(second, blob, nextStorage.ReadNames(), nextStorage.ReadOwnedGeneration).RecoveryRequired,
