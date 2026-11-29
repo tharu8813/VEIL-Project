@@ -2176,3 +2176,20 @@ test('private registered commit acquires custody under broker gate and rechecks 
     assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 1);
     assert.doesNotMatch(protocol, /CommitRegisteredLibrary|CommitLibrary|CommitOwnedUnderGate/);
 });
+
+
+test('durable library journal contract arms before mutation and never enables installed callers', async () => {
+    const journal = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournal.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefLibraryCommitTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(journal, /bytes.Length != Size \|\| !bytes\[\.\.8\]\.SequenceEqual\("VEILJRN1"u8\) \|\| bytes\[8\] > 1/);
+    assert.match(journal, /clean is null \|\| clean.Armed \|\| !expected.Matches\(clean.Anchor\)[\s\S]*?if \(!Replace\(clean, armed\) \|\| !Current\(\)\) return Recovery\(\);[\s\S]*?new CefLibraryCommitTransaction\(\).Commit/);
+    assert.match(journal, /result != CefLibraryCommitResult.Committed[\s\S]*?committed = true;[\s\S]*?!candidate.Matches\(storage.ReadAnchor\(\)\)[\s\S]*?!armed.Matches\(Read\(\)\)[\s\S]*?Replace\(armed, armed.Complete\(candidate\)\)/);
+    assert.match(journal, /journal.ReplaceFlushed\(before.CopyRecord\(\), after.CopyRecord\(\)\) && after.Matches\(Read\(\)\)/);
+    assert.match(journal, /if \(quarantine && !completed\) key.Revoke\(\);/);
+    assert.match(fixture, /Stage preceded exact journal arm[\s\S]*?Interrupted journal lost armed evidence[\s\S]*?Fresh journal admission[\s\S]*?Fresh quarantine attempted repair/);
+    assert.doesNotMatch(journal, /\b(?:File|Directory|Registry|Native|Protocol)\./);
+    assert.doesNotMatch(broker + root + protocol, /CefLibraryJournalCommit|CefLibraryRecoveryJournal/);
+});
