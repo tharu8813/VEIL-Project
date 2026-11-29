@@ -526,7 +526,8 @@ class Client final : public CefClient,
     const int command = ShortcutCommand(event.windows_key_code, event.modifiers);
     if (!command) return false;
     // Repeated keydown must not create/close many tabs. Do not log keys.
-    if ((static_cast<unsigned>(event.native_key_code) & (1u << 30)) != 0) return true;
+    if ((event.modifiers & EVENTFLAG_IS_REPEAT) != 0 ||
+        (static_cast<unsigned>(event.native_key_code) & (1u << 30)) != 0) return false;
     return state_->browser_shortcut(state_->id, command) != 0;
   }
   void OnFindResult(CefRefPtr<CefBrowser>, int identifier, int count,
