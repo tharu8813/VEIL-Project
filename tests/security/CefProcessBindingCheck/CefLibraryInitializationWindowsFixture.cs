@@ -27,10 +27,13 @@ internal static class CefLibraryInitializationWindowsFixture
         using var software = hive.OpenSubKey("SOFTWARE", writable: true)!;
         foreach (string fault in new[] { "success", "denied", "legacy", "existing-directory",
             "existing-root", "existing-anchor", "partial-claim", "after-claim",
-            "after-provision", "after-root" })
+            "after-provision", "after-root", "journal-success", "journal-existing",
+            "journal-missing", "journal-after-create", "journal-after-write" })
         {
             Guid fixture = Guid.NewGuid(), store = Guid.NewGuid();
             string name = "VEIL.CefLibraryAnchor.AclFixture." + fixture.ToString("N");
+            string journalName = "VEIL.CefLibraryJournal.AclFixture." + fixture.ToString("N");
+            bool withJournal = fault.StartsWith("journal-", StringComparison.Ordinal);
             string temp = Directory.CreateTempSubdirectory("veil-init-").FullName;
             string root = Path.Combine(temp, "root"), approvalDir = Path.Combine(temp, "approval");
             string product = Path.Combine(temp, "profile");
@@ -64,8 +67,16 @@ internal static class CefLibraryInitializationWindowsFixture
                 }
                 WritePrivate(Path.Combine(approvalDir, "library-enrollment.approval"), approvalBytes);
                 using var container = CefLibraryAnchorAclFixture.CreateNew(software, name, registrySddl);
+                using var journalContainer = withJournal && fault != "journal-missing" ?
+                    CefLibraryAnchorAclFixture.CreateNew(software, journalName, registrySddl) : null;
                 try
                 {
+                    if (fault == "journal-existing")
+                    {
+                        using var occupied = CefLibraryAnchorAclFixture.CreateNew(journalContainer!, store.ToString("N"), registrySddl);
+                        occupied.SetValue("Journal", sentinel, RegistryValueKind.Binary);
+                        occupied.Flush();
+                    }
                     if (fault == "legacy") File.WriteAllBytes(layout.LibraryFile, sentinel);
                     if (fault == "existing-directory") Directory.CreateDirectory(layout.LibraryGenerationRoot);
                     if (fault == "existing-root") WritePrivate(rootPath, sentinel);
@@ -88,6 +99,8 @@ internal static class CefLibraryInitializationWindowsFixture
                             if (Directory.EnumerateFileSystemEntries(root).Any() ||
                                 CefLibraryAnchorRegistryReader.EnrollmentAnchorExistsFixture(fixture, sid.Value, store))
                                 throw new UnauthorizedAccessException("Existing root or anchor.");
+                            if (withJournal)
+                                CefLibraryAnchorRegistryReader.RequireUnusedRecoveryJournalFixture(fixture, sid.Value);
                         }
                         return new CefLibraryInitializationTransaction().Run(Fresh, Preflight,
                             current => CefLibraryEnrollmentApprovalLease.ClaimFixture(approvalDir, store, registration, current, sid),
@@ -105,23 +118,25 @@ internal static class CefLibraryInitializationWindowsFixture
                             {
                                 enrollments++;
                                 return CefLibraryProtectedRootLease.EnrollRootFixture(root, store, fixture, sid,
-                                    () => ready() && (!inject || fault != "after-root" || !File.Exists(rootPath)));
+                                    () => ready() && (!inject || fault != "after-root" || !File.Exists(rootPath)), withJournal,
+                                    inject && fault == "journal-after-create", inject && fault == "journal-after-write");
                             });
                     }
                     var result = Attempt(true);
-                    Check(result == (fault == "success" ? CefLibraryEnrollmentResult.Enrolled :
+                    Check(result == (fault is "success" or "journal-success" ? CefLibraryEnrollmentResult.Enrolled :
                         fault == "denied" ? CefLibraryEnrollmentResult.Refused : CefLibraryEnrollmentResult.RecoveryRequired),
                         "Integrated Windows receipt mismatch: " + fault);
-                    bool claim = fault is "success" or "partial-claim" or "after-claim" or "after-provision" or "after-root";
-                    bool generations = fault is "success" or "existing-directory" or "after-provision" or "after-root";
-                    bool rootPresent = fault is "success" or "existing-root" or "after-root";
-                    bool anchor = fault is "success" or "existing-anchor";
+                    bool journalMutation = fault is "journal-success" or "journal-after-create" or "journal-after-write";
+                    bool claim = journalMutation || fault is "success" or "partial-claim" or "after-claim" or "after-provision" or "after-root";
+                    bool generations = journalMutation || fault is "success" or "existing-directory" or "after-provision" or "after-root";
+                    bool rootPresent = journalMutation || fault is "success" or "existing-root" or "after-root";
+                    bool anchor = journalMutation || fault is "success" or "existing-anchor";
                     Check(File.Exists(claimPath) == claim && Directory.Exists(layout.LibraryGenerationRoot) == generations &&
                         File.Exists(rootPath) == rootPresent &&
                         CefLibraryAnchorRegistryReader.EnrollmentAnchorExistsFixture(fixture, sid.Value, store) == anchor,
                         "Integrated Windows evidence mismatch: " + fault);
-                    Check(provisions == (fault is "success" or "after-provision" or "after-root" ? 1 : 0) &&
-                        enrollments == (fault is "success" or "after-root" ? 1 : 0),
+                    Check(provisions == (journalMutation || fault is "success" or "after-provision" or "after-root" ? 1 : 0) &&
+                        enrollments == (journalMutation || fault is "success" or "after-root" ? 1 : 0),
                         "Unexpected integrated mutation: " + fault);
                     if (fault == "legacy") Check(File.ReadAllBytes(layout.LibraryFile).SequenceEqual(sentinel), "Legacy evidence overwritten.");
                     if (fault == "existing-root") Check(File.ReadAllBytes(rootPath).SequenceEqual(sentinel), "Root evidence overwritten.");
@@ -131,6 +146,21 @@ internal static class CefLibraryInitializationWindowsFixture
                         Array.Empty<byte>() : CefLibraryEnrollmentApproval.Claim(approvalBytes)), "Incorrect durable claim.");
                     byte[]? beforeRoot = rootPresent ? File.ReadAllBytes(rootPath) : null;
                     byte[]? beforeClaim = claim ? File.ReadAllBytes(claimPath) : null;
+                    bool journalPresent = journalMutation || fault == "journal-existing";
+                    byte[]? beforeJournal = null;
+                    if (journalContainer is not null)
+                    {
+                        Check(journalContainer.SubKeyCount == (journalPresent ? 1 : 0), "Integrated journal presence mismatch.");
+                        using var leaf = journalContainer.OpenSubKey(store.ToString("N"));
+                        beforeJournal = leaf?.GetValue("Journal") as byte[];
+                        if (fault == "journal-existing") Check(beforeJournal!.SequenceEqual(sentinel), "Prior journal overwritten.");
+                        if (fault == "journal-after-create") Check(leaf is not null && leaf.ValueCount == 0, "Partial journal erased or repaired.");
+                        if (fault is "journal-success" or "journal-after-write")
+                        {
+                            var expected = CefLibraryRecoveryJournalRecord.CleanGenesis(CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, beforeRoot!));
+                            Check(expected.Matches(CefLibraryRecoveryJournalRecord.Parse(beforeJournal!)), "Integrated journal genesis mismatch.");
+                        }
+                    }
                     if (fault != "denied")
                     {
                         live = true;
@@ -140,6 +170,18 @@ internal static class CefLibraryInitializationWindowsFixture
                             "Fresh Windows lifetime reused consumed approval or evidence.");
                         if (beforeRoot is not null) Check(File.ReadAllBytes(rootPath).SequenceEqual(beforeRoot), "Retry changed root.");
                         if (beforeClaim is not null) Check(File.ReadAllBytes(claimPath).SequenceEqual(beforeClaim), "Retry changed claim.");
+                        if (journalContainer is not null)
+                        {
+                            using var leaf = journalContainer.OpenSubKey(store.ToString("N"));
+                            var after = leaf?.GetValue("Journal") as byte[];
+                            Check((leaf is not null) == journalPresent && (beforeJournal is null ? after is null : after is not null && beforeJournal.SequenceEqual(after)), "Retry changed journal evidence.");
+                        }
+                    }
+                    if (fault == "journal-success")
+                    {
+                        using var journal = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture, sid.Value, store, beforeRoot!, () => true);
+                        var observed = CefLibraryRecoveryJournalRecord.Parse(journal.ReadRecord()!);
+                        Check(!observed.Armed && observed.Anchor.Generation == 0 && observed.Anchor.Matches(CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, beforeRoot!)), "Independent journal reopen failed.");
                     }
                     if (fault == "success")
                     {
@@ -183,6 +225,17 @@ internal static class CefLibraryInitializationWindowsFixture
                     }
                     container.Dispose();
                     CefLibraryAnchorAclFixture.DeleteKnownLeaf(software, name);
+                    if (journalContainer is not null)
+                    {
+                        using var journalLeaf = journalContainer.OpenSubKey(store.ToString("N"));
+                        if (journalLeaf is not null)
+                        {
+                            journalLeaf.Dispose();
+                            CefLibraryAnchorAclFixture.DeleteKnownLeaf(journalContainer, store.ToString("N"));
+                        }
+                        journalContainer.Dispose();
+                        CefLibraryAnchorAclFixture.DeleteKnownLeaf(software, journalName);
+                    }
                 }
             }
             finally { Directory.Delete(temp, recursive: true); }
