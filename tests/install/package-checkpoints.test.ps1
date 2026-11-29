@@ -202,3 +202,54 @@ try {
     $script:RejectJournalAcl = $false
     if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
 }
+
+
+# Read-only recovery VM snapshot model: synthetic files only, no HKLM read
+# or mutation and no service/volume operations on CI runners.
+. (Join-Path $PSScriptRoot '..\vm\cef-recovery-evidence.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot '..\vm\CefRecoveryRegistrySnapshot.cs')
+$guestSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\vm\guest-cef-recovery-preservation.ps1'))
+$tokens = $null; $errors = $null
+$null = [Management.Automation.Language.Parser]::ParseInput($guestSource,[ref]$tokens,[ref]$errors)
+Check ($errors.Count -eq 0) 'recovery VM observation script parses'
+$lab = Join-Path ([IO.Path]::GetTempPath()) ('veil-recovery-observe-'+[guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory($lab)
+    $root = Join-Path $lab 'library-roots'
+    [void][IO.Directory]::CreateDirectory($root)
+    $keyFile = Join-Path $root 'root.dpapi'
+    [IO.File]::WriteAllBytes($keyFile,[byte[]](12,34,56))
+    [IO.File]::WriteAllBytes((Join-Path $lab 'broker.json'),[byte[]](9))
+    [IO.File]::WriteAllBytes((Join-Path $lab 'library-review-partial.evidence'),[byte[]](7,8))
+    $rows = @(Get-VeilRecoveryFileRows $lab)
+    Check ($rows.Count -eq 3) 'only recovery namespace file and directory rows collected'
+    Check (Refused { Assert-VeilRecoveryRowsEqual $rows @($rows[0]) }) 'missing recovery row refused'
+    $before = [ordered]@{
+        schema='VEIL-RECOVERY-VM-SNAPSHOT-1'; commit=('a'*40); guest=[guid]::NewGuid().ToString('D')
+        trial=[guid]::NewGuid().ToString('N'); boot='boot-one'; detached=$true; image=('b'*64)
+        files=$rows; registry=@('anchor|absent','journal|absent','claim|absent','trust|absent')
+    }
+    $after = [ordered]@{}; foreach ($key in $before.Keys) { $after[$key] = $before[$key] }
+    Assert-VeilRecoveryPreserved $before $after
+    Check (Refused { Assert-VeilRecoveryPreserved $before $after -RequireReboot }) 'same boot refused for reboot check'
+    $after.boot='boot-two'
+    Assert-VeilRecoveryPreserved $before $after -RequireReboot
+    foreach ($field in @('commit','guest','trial','image','schema')) {
+        $bad = [ordered]@{}; foreach ($key in $after.Keys) { $bad[$key] = $after[$key] }
+        $bad[$field] = 'wrong'
+        Check (Refused { Assert-VeilRecoveryPreserved $before $bad }) "mismatched snapshot $field refused"
+    }
+    $bad = [ordered]@{}; foreach ($key in $after.Keys) { $bad[$key] = $after[$key] }
+    $bad.registry = @('anchor|changed','journal|absent','claim|absent','trust|absent')
+    Check (Refused { Assert-VeilRecoveryPreserved $before $bad }) 'changed registry digest refused'
+    [IO.File]::WriteAllBytes($keyFile,[byte[]](12,34,57))
+    $after.files = @(Get-VeilRecoveryFileRows $lab)
+    Check (Refused { Assert-VeilRecoveryPreserved $before $after }) 'changed protected root digest refused'
+    $output = Join-Path $lab 'observation.json'
+    Write-VeilRecoverySnapshot $output $before
+    $original = [Convert]::ToBase64String([IO.File]::ReadAllBytes($output))
+    Check (Refused { Write-VeilRecoverySnapshot $output $after }) 'observation overwrite refused'
+    Check ([Convert]::ToBase64String([IO.File]::ReadAllBytes($output)) -ceq $original) 'original observation preserved'
+} finally {
+    if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+}
