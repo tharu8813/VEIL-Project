@@ -49,6 +49,13 @@ if (args.Length > 0 && args[0] is "--cef-enroll-diagnostic-trust" or "--cef-chec
 }
 #endif
 
+// Explicit maintenance client modes. Never start or configure the broker,
+// never accept caller-specified paths or volume/owner identity.
+if (args is ["--cef-recovery-export", "--confirm-maintenance"])
+    return await CefRecoveryMaintenanceCommand.RunAsync(CefRecoveryMaintenanceOperation.ExportReview);
+if (args is ["--cef-recovery-finalize", "--confirm-maintenance"])
+    return await CefRecoveryMaintenanceCommand.RunAsync(CefRecoveryMaintenanceOperation.Finalize);
+
 // The service always reads the production registration. Console modes retain their existing behavior.
 if (args is ["--service"])
     return BrokerService.Run();
