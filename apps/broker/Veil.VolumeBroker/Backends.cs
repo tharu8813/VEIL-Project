@@ -95,6 +95,16 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
 
     public BackendStatus Status()
     {
+#if VEIL_CEF_RECOVERY_VM
+        try { return ReadStatus(); }
+        catch { RetireAttachment(); throw; }
+#else
+        return ReadStatus();
+#endif
+    }
+
+    private BackendStatus ReadStatus()
+    {
         string json = Run($$"""
             $ErrorActionPreference = 'Stop'
             $image = Get-DiskImage -ImagePath {{Image}}
@@ -165,6 +175,8 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
             uint? diskNumber = root.TryGetProperty("diskNumber", out var number) && number.ValueKind == JsonValueKind.Number &&
                 number.TryGetUInt32(out uint index) ? index : null;
             Native.RequirePhysicalDiskMatch(attachedDevice!, device, diskNumber);
+            if (!string.Equals(guid, config.VolumeGuid, StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException("Registered volume identity changed.");
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
