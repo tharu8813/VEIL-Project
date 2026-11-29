@@ -357,7 +357,16 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             ArgumentNullException.ThrowIfNull(anchor);
             ArgumentNullException.ThrowIfNull(current);
             if (!current()) throw new UnauthorizedAccessException("Library recovery authority unavailable.");
-            var directory = CefProtectedDirectoryLease.Open(root, volume, readStatus);
+            RequireCanonicalPath(root);
+            RequireRegisteredProtection(volume, readStatus());
+            var handle = OpenAccess(root, 0xA1);
+            CefProtectedDirectoryLease directory;
+            try
+            {
+                RequireDirectory(handle, root, volume);
+                directory = new CefProtectedDirectoryLease(root, volume, handle);
+            }
+            catch { handle.Dispose(); throw; }
             LibraryRecoverySnapshot? snapshot = null;
             try
             {
@@ -497,8 +506,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             finally { directory.Dispose(); }
         }
 
-#if VEIL_CEF_PROFILE_ACCESS_TEST
-        internal void RequireUserAppendAccessFixture()
+        internal void RequireUserAppendAccess()
         {
             RequireUserReadAccess();
             try { directory.RequireLibraryDirectoryAccess(); }
@@ -507,7 +515,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         // Test-only append adapter: keep the original authenticated prefix
         // pinned, while allowing exactly the one expected namespace change.
         // Neither this method nor the returned names authorize publication.
-        internal string[] ObserveAppendFixture(int baseGeneration, int phase)
+        internal string[] ObserveAppend(int baseGeneration, int phase)
         {
             try
             {
@@ -531,21 +539,18 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             catch { retired = true; throw; }
         }
 
-        internal byte[]? ReadAppendPrefixFixture(int generation)
+        internal byte[]? ReadAppendPrefix(int generation)
         {
             try { return ReadOwned(generation); }
             catch { retired = true; throw; }
         }
-#endif
 
     }
 
-#if VEIL_CEF_PROFILE_ACCESS_TEST
-    // Test-only one-shot stage. Create and rename relative to a retained
+    // One-shot stage. Create and rename relative to a retained
     // directory access handle; write, flush and read back the same file.
-    // Not an installed writer: ancestor custody, real user authority and
-    // real protection/durability must still be established separately.
-    internal sealed class LibraryStageFixture : IDisposable
+    // Product callers must retain verified user authority and ancestor custody.
+    internal sealed class LibraryStage : IDisposable
     {
         private readonly CefProtectedDirectoryLease directory;
         private readonly SafeFileHandle source, directoryAccess;
@@ -555,7 +560,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         private readonly SafeAccessTokenHandle? userAccess;
         private bool attempted, published, retired, disposed;
 
-        private LibraryStageFixture(CefProtectedDirectoryLease directory, SafeFileHandle directoryAccess, SafeFileHandle source,
+        private LibraryStage(CefProtectedDirectoryLease directory, SafeFileHandle directoryAccess, SafeFileHandle source,
             Func<BackendStatus> readStatus, Func<bool> current, int generation, SafeAccessTokenHandle? userAccess)
         {
             this.directory = directory;
@@ -581,7 +586,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             if (!current()) throw new UnauthorizedAccessException("Stage authority changed.");
         }
 
-        internal static LibraryStageFixture Create(string root, string volume,
+        internal static LibraryStage Create(string root, string volume,
             Func<BackendStatus> readStatus, Func<bool> current, int generation, ReadOnlySpan<byte> encoded,
             SafeAccessTokenHandle? userAccess = null)
         {
@@ -599,7 +604,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
                 RequireSameIdentity(directory.handle, directoryAccess);
                 if (!current()) throw new UnauthorizedAccessException("Stage creation authority lost.");
                 source = UnderUser(userAccess, () => CreateRelativeStage(directoryAccess, name));
-                var stage = new LibraryStageFixture(directory, directoryAccess, source, readStatus, current, generation, userAccess);
+                var stage = new LibraryStage(directory, directoryAccess, source, readStatus, current, generation, userAccess);
                 stage.RequireCurrent();
                 RandomAccess.Write(source, encoded, 0);
                 RandomAccess.FlushToDisk(source);
@@ -616,7 +621,10 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
 
         private static T UnderUser<T>(SafeAccessTokenHandle? access, Func<T> operation)
         {
-            if (access is null) return operation(); // existing standalone fixture only
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+            if (access is null) return operation(); // standalone fixture only
+#endif
+            if (access is null) throw new UnauthorizedAccessException("Stage user token required.");
             if (access.IsClosed || access.IsInvalid) throw new UnauthorizedAccessException("Stage user token unavailable.");
             return System.Security.Principal.WindowsIdentity.RunImpersonated(access, operation);
         }
@@ -760,6 +768,7 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         }
     }
 
+#if VEIL_CEF_PROFILE_ACCESS_TEST
     // Synthetic Windows handle experiment only. Not compiled in the broker.
     // This is a first-publication primitive, never a replace-existing API.
     // Retain a data-access directory handle and a DELETE-capable source
@@ -872,6 +881,8 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
         throw new Win32Exception(error, "Synthetic CEF legacy replacement refused.");
     }
 
+#endif
+
     [StructLayout(LayoutKind.Sequential)]
     private struct IoStatusBlock
     {
@@ -885,7 +896,6 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
 
     [DllImport("ntdll.dll", ExactSpelling = true)]
     private static extern uint RtlNtStatusToDosError(int status);
-#endif
 
     // Acquire the same existing profile.lock used by the desktop. This
     // is a broker-owned exclusive open, not proof of another process's
