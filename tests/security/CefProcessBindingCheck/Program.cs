@@ -513,6 +513,8 @@ if (args is ["--anchor-writer-fixture", var writerId, var writerMode] &&
     Console.WriteLine("PASS: explicit anchor enrollment, digest/authority refusal and partial enrollment preservation");
 }
 
+CefLibraryCommitWindowsFixture.Run();
+
 // Same strict parser compiled in both ordinary and diagnostic configurations.
 const string probeRequest = """{"command":"ProbeCefSuspended","volumeId":"synthetic"}""";
 #if VEIL_CEF_DIAGNOSTIC_IPC
