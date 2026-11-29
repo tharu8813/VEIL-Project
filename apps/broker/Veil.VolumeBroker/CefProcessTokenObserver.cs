@@ -383,6 +383,36 @@ internal static class CefProcessTokenObserver
             }
         }
 
+        // Retain the verified duplicate across the whole synchronous recovery,
+        // never impersonate the registry or package operations.
+        internal CefLibraryRecoveryFinalizationResult WithLibraryRecoveryToken(
+            Func<SafeAccessTokenHandle, Func<bool>, CefLibraryRecoveryFinalizationResult> recover)
+        {
+            ArgumentNullException.ThrowIfNull(recover);
+            RequireCurrent();
+            if (!DuplicateTokenEx(duplicate, 0x000C, IntPtr.Zero, 2, 2, out var access))
+            {
+                int error = Marshal.GetLastWin32Error();
+                access?.Dispose();
+                throw new Win32Exception(error, "CEF recovery token unavailable.");
+            }
+            using (access)
+            {
+                var snapshot = ReadTokenSnapshot(access, sourceSnapshot.Token.Identity, true, impersonation: true);
+                CefLaunchTokenPolicy.RequireDuplicate(duplicateSnapshot, snapshot);
+                bool Current()
+                {
+                    RequireCurrent();
+                    CefLaunchTokenPolicy.RequireSame(snapshot,
+                        ReadTokenSnapshot(access, sourceSnapshot.Token.Identity, true, impersonation: true));
+                    RequireCurrent();
+                    return true;
+                }
+                _ = Current();
+                return recover(access, Current);
+            }
+        }
+
         // Dormant provisioning bridge. Only a future serialized caller
         // holding independent approval custody may invoke this operation.
         internal void ProvisionLibraryGenerationRoot(CefProtectedProfileLease profile, Func<bool> approved)
