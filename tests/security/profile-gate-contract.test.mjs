@@ -804,15 +804,16 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.match(lease, /catch \{ copy\.Dispose\(\); throw; \}/);
     assert.match(lease, /ObjectDisposedException\.ThrowIf\(disposed, this\);[\s\S]*?RequireSame\(sourceSnapshot, ObserveLaunchToken[\s\S]*?RequireSame\(duplicateSnapshot,/);
     assert.doesNotMatch(lease, /CreateProcessAsUser|AdjustTokenPrivileges|SetTokenInformation|WindowsIdentity\.GetCurrent|GetLinkedToken/);
-    // Only the three dormant serialized entries may acquire the launch
+    // Only the four dormant serialized entries may acquire the launch
     // token. Raw duplication remains forbidden throughout Broker.cs.
     const start = broker.indexOf('private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync(');
     const middle = broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(', start);
     const recovery = broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> FinalizeRegisteredLibraryRecoveryAsync(', middle);
-    const end = broker.indexOf('private static string? LockCode', recovery);
-    assert.ok(start >= 0 && middle > start && recovery > middle && end > recovery);
+    const review = broker.indexOf('private async Task<CefLibraryRecoveryReviewExport?> ExportRegisteredLibraryRecoveryReviewAsync(', recovery);
+    const end = broker.indexOf('private static string? LockCode', review);
+    assert.ok(start >= 0 && middle > start && recovery > middle && review > recovery && end > review);
     const permitted = 'using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);';
-    for (const entry of [broker.slice(start, middle), broker.slice(middle, recovery), broker.slice(recovery, end)]) {
+    for (const entry of [broker.slice(start, middle), broker.slice(middle, recovery), broker.slice(recovery, review), broker.slice(review, end)]) {
         assert.equal(entry.split(permitted).length, 2);
         assert.doesNotMatch(entry.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
     }
@@ -2403,11 +2404,30 @@ test('bound recovery retains registration token and native evidence under dorman
     assert.match(entry, /await serial.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?IdleOwner\(\) && independentlyAuthorized\(\) && IdleOwner\(\)[\s\S]*?admitted = true;[\s\S]*?LaunchTokenLease.Acquire[\s\S]*?profile.FinalizeLibraryRecovery\(token, Current\)[\s\S]*?if \(admitted && ReferenceEquals\(unlockOwner, expectedGeneration\)\)[\s\S]*?ClearAuthenticatedOwner\(\);[\s\S]*?finally \{ serial.Release\(\); \}/);
     assert.equal([...broker.matchAll(/\bFinalizeRegisteredLibraryRecoveryAsync\(/g)].length, 1);
     assert.doesNotMatch(protocol, /FinalizeRegisteredLibraryRecovery|FinalizeLibraryRecovery|FinalizeRecoveryInstalled/);
-    assert.match(token, /WithLibraryRecoveryToken\([\s\S]*?DuplicateTokenEx\(duplicate, 0x000C,[\s\S]*?RequireDuplicate\(duplicateSnapshot, snapshot\)[\s\S]*?RequireSame\(snapshot,[\s\S]*?return recover\(access, Current\)/);
+    assert.match(token, /WithLibraryRecoveryToken<T>\([\s\S]*?DuplicateTokenEx\(duplicate, 0x000C,[\s\S]*?RequireDuplicate\(duplicateSnapshot, snapshot\)[\s\S]*?RequireSame\(snapshot,[\s\S]*?return recover\(access, Current\)/);
     assert.match(registered, /FinalizeLibraryRecovery\([\s\S]*?CefLibraryRegistrationLease.OpenInstalled[\s\S]*?library.OpenExistingRoot\(\)[\s\S]*?library.CopyRecoveryRegistration\(\)[\s\S]*?token.WithLibraryRecoveryToken[\s\S]*?library.RequireCurrent\(\);[\s\S]*?root.FinalizeRecoveryInstalled\(profile, access, registrationBytes, Bound\)[\s\S]*?finally \{ retired = true; \}/);
     assert.match(registration, /CopyRecoveryRegistration\(\)\s*\{\s*RequireCurrent\(\);\s*return original.ToArray\(\)/);
     assert.match(root, /FinalizeRecoveryInstalled[\s\S]*?RequireServiceIdentity\(\)[\s\S]*?RecoveryJournalLease.OpenInstalled[\s\S]*?RecoveryReviewerTrustLease.OpenInstalled[\s\S]*?CefLibraryRecoveryPackageLease.OpenInstalled[\s\S]*?RecoveryClaimLease.OpenInstalled/);
     assert.match(root, /using var journal = openJournal\(Current\);\s*using var inspection = profile.InspectLibraryRecoveryEvidence\(ReadAnchor\(\)\);\s*inspection.RequireUserAccess\(access\);[\s\S]*?using var trust = openTrust\(check\);[\s\S]*?using var package = openPackage\(reviewed, trust, check\);[\s\S]*?using var claims = openClaims\(reviewed, check\);[\s\S]*?new CefLibraryRecoveryFinalization\(\).Run/);
     assert.match(profile, /FinalizeEvidence\([\s\S]*?if \(!accessVerified\)[\s\S]*?CefLibraryRecoveryInspector.Inspect[\s\S]*?CefLibraryRecoveryDisposition.ArmedAnchored[\s\S]*?return run\(reviewed, storage, Current\);[\s\S]*?owner.retired = true; key.Revoke\(\)/);
     assert.match(fixture, /Unanchored bound recovery did not refuse[\s\S]*?Bound signed recovery failed[\s\S]*?Bound recovery key remained usable[\s\S]*?Bound recovery modified immutable evidence/);
+});
+
+
+test('detached review export contains only bounded identities and remains disconnected from normal requests', async () => {
+    const model = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryReviewExport.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const reviewer = await readFile('scripts/prepare-cef-recovery-review.ps1', 'utf8');
+    const entry = broker.slice(broker.indexOf('private async Task<CefLibraryRecoveryReviewExport?> ExportRegisteredLibraryRecoveryReviewAsync('), broker.indexOf('private static string? LockCode'));
+    assert.match(entry, /await serial.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?IdleOwner\(\) && independentlyAuthorized\(\) && IdleOwner\(\)[\s\S]*?LaunchTokenLease.Acquire[\s\S]*?profile.ExportLibraryRecoveryReview\(token, Current\)[\s\S]*?return Current\(\) \? record : null;[\s\S]*?ClearAuthenticatedOwner\(\)/);
+    assert.equal([...broker.matchAll(/\bExportRegisteredLibraryRecoveryReviewAsync\(/g)].length, 1);
+    assert.doesNotMatch(protocol, /ExportRegisteredLibraryRecoveryReview|ExportLibraryRecoveryReview|VEILREX1/);
+    assert.match(registered, /ExportLibraryRecoveryReview\([\s\S]*?library.CopyRecoveryRegistration\(\)[\s\S]*?WithLibraryRecoveryToken<CefLibraryRecoveryReviewExport\?>[\s\S]*?root.InspectRecoveryEvidenceInstalled\(profile, access, Bound\)[\s\S]*?CefLibraryRecoveryReviewExport.Create\(observed, registrationBytes\)[\s\S]*?return Bound\(\) \? record : null/);
+    assert.match(model, /Size = 89[\s\S]*?VEILREX1[\s\S]*?SHA256.HashData\(registration, bytes.AsSpan\(25, 32\)\)[\s\S]*?fingerprint.CopyTo\(bytes, 57\)/);
+    assert.match(model, /EligibleForReview => record\[24\] == 4[\s\S]*?if \(!EligibleForReview[\s\S]*?VEILREC1/);
+    assert.doesNotMatch(model, /File\.|Directory\.|Registry\.|ReplaceFlushed|SignData\(/);
+    assert.match(reviewer, /ConfirmIndependentReview[\s\S]*?if \(-not \$ConfirmIndependentReview\)[\s\S]*?Length -ne 89[\s\S]*?VEILREX1[\s\S]*?\$bytes\[24\] -ne 4[\s\S]*?VEILREC1[\s\S]*?VEIL-CEF-RECOVERY-REVIEW-SIGNATURE-v1[\s\S]*?ShouldProcess[\s\S]*?FileMode\]::CreateNew/);
+    assert.doesNotMatch(reviewer, /SignData\(|Start-Service|Mount-DiskImage|Remove-Item|SetValue\(/);
 });
