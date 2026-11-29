@@ -79,6 +79,14 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
         attachedImage = null;
         attachedDevice = null;
     }
+    // Only the existing serialized authenticated-owner observation calls
+    // this after a successful device-bound Status sample.
+    internal uint ObserveTrialDiskNumber()
+    {
+        _ = RequireAttachedImage();
+        return Native.ParsePhysicalDiskNumber(attachedDevice);
+    }
+
     private Native.RegisteredImageIdentity RequireAttachedImage()
     {
         try
