@@ -16,9 +16,9 @@ internal static class CefLibraryCommitWindowsFixture
         if (!condition) throw new InvalidOperationException(message);
     }
 
-    private sealed class Storage(string directory, Guid fixture, string sid, Guid store,
+    internal sealed class Storage(string directory, Guid fixture, string sid, Guid store,
         byte[] blob, CefLibraryKeyLease key, string fault, string volume, BackendStatus syntheticStatus,
-        CefProtectedProfileLease.LibraryAppendAccess? profileAccess = null) : ICefLibraryCommitStorage, IDisposable
+        CefProtectedProfileLease.LibraryAppendAccess? profileAccess = null, Action<string>? checkpoint = null) : ICefLibraryCommitStorage, IDisposable
     {
         internal bool Current = true;
         internal int AnchorCalls;
@@ -100,6 +100,7 @@ internal static class CefLibraryCommitWindowsFixture
             VerifyPrefixSharing();
             Reject(() => { using var denied = new FileStream(Name(generation, true), FileMode.Open, FileAccess.Write, FileShare.ReadWrite); },
                 "Retained stage permitted competing write.");
+            checkpoint?.Invoke("stage");
             if (fault == "stage") throw new IOException("Synthetic stage interruption.");
             if (fault == "revoke") Current = false;
         }
@@ -113,6 +114,7 @@ internal static class CefLibraryCommitWindowsFixture
             phase = 2;
             _ = ObservePrefix();
             VerifyPrefixSharing();
+            checkpoint?.Invoke("publish");
             if (fault == "publish") throw new IOException("Synthetic publication interruption.");
             if (fault == "prefix-change")
                 File.WriteAllText(Name(generation + 1, true), "unexpected next stage");
@@ -127,9 +129,11 @@ internal static class CefLibraryCommitWindowsFixture
             // The original source handle remains held through the registry write.
             Reject(() => File.Delete(Name(stageGeneration)), "Retained publication permitted delete before anchor write.");
             if (fault == "anchor-refuse") return false;
-            return CefLibraryAnchorRegistryReader.AdvanceFixture(fixture, sid, expected, blob,
+            bool advanced = CefLibraryAnchorRegistryReader.AdvanceFixture(fixture, sid, expected, blob,
                 key, published, () => { _ = ObservePrefix(); return Current && (profileAccess?.RequireCurrent() ?? true); }, interruptAfterWrite: fault == "anchor-write") ==
                 CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved;
+            if (advanced) checkpoint?.Invoke("anchor");
+            return advanced;
         }
     }
 
