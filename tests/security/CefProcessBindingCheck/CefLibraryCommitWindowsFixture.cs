@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MPL-2.0
+using System.Security.Cryptography;
+using System.Security.Principal;
+using Microsoft.Win32;
+using Veil.VolumeBroker;
+
+// Disposable, cooperative Windows experiment only. Path-based file operations
+// in a unique test directory are NOT a retained-handle production adapter,
+// and Flush(true)/rename/readback are NOT proof of power-loss durability.
+internal static class CefLibraryCommitWindowsFixture
+{
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private sealed class Storage(string directory, Guid fixture, string sid, Guid store,
+        byte[] blob, CefLibraryKeyLease key, string fault) : ICefLibraryCommitStorage
+    {
+        internal bool Current = true;
+        internal int AnchorCalls;
+        private string Name(int generation, bool stage = false) =>
+            Path.Combine(directory, CefLibraryGenerationCatalog.Name(generation, stage));
+
+        public CefLibraryAnchorState ReadAnchor() =>
+            CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
+
+        public IEnumerable<string> ReadNames() =>
+            Directory.EnumerateFileSystemEntries(directory).Select(path => Path.GetFileName(path)!);
+
+        public byte[]? ReadOwnedGeneration(int generation)
+        {
+            using var file = new FileStream(Name(generation), FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (file.Length is <= 0 or > CefLibraryGenerationEnvelope.MaximumEncodedBytes)
+                throw new InvalidDataException("Unexpected fixture generation size.");
+            byte[] bytes = new byte[(int)file.Length];
+            try
+            {
+                file.ReadExactly(bytes);
+                if (file.ReadByte() != -1) throw new InvalidDataException("Unexpected fixture generation suffix.");
+                return bytes;
+            }
+            catch { CryptographicOperations.ZeroMemory(bytes); throw; }
+        }
+
+        public void StageNew(int generation, ReadOnlySpan<byte> encoded)
+        {
+            using (var file = new FileStream(Name(generation, true), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(encoded);
+                file.Flush(flushToDisk: true);
+            }
+            if (fault == "stage") throw new IOException("Synthetic stage interruption.");
+            if (fault == "revoke") Current = false;
+        }
+
+        public void PublishNew(int generation)
+        {
+            File.Move(Name(generation, true), Name(generation), overwrite: false);
+            if (fault == "publish") throw new IOException("Synthetic publication interruption.");
+        }
+
+        public bool AdvanceAnchor(CefLibraryAnchorState expected, ReadOnlySpan<byte> published)
+        {
+            AnchorCalls++;
+            if (fault == "anchor-refuse") return false;
+            return CefLibraryAnchorRegistryReader.AdvanceFixture(fixture, sid, expected, blob,
+                key, published, () => Current, interruptAfterWrite: fault == "anchor-write") ==
+                CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved;
+        }
+    }
+
+    internal static void Run()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        string sid = identity.User!.Value;
+        string descriptor = "O:" + sid + "D:P(A;;KA;;;SY)(A;;KA;;;BA)" +
+            (sid is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;KA;;;" + sid + ")");
+        using var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+        using var software = hive.OpenSubKey("SOFTWARE", writable: true)!;
+        foreach (string fault in new[] { "", "stage", "revoke", "publish", "anchor-refuse", "anchor-write" })
+        {
+            var fixture = Guid.NewGuid();
+            var store = Guid.NewGuid();
+            string containerName = "VEIL.CefLibraryAnchor.AclFixture." + fixture.ToString("N");
+            string directory = Directory.CreateTempSubdirectory("veil-cef-commit-").FullName;
+            byte[] rootKey = RandomNumberGenerator.GetBytes(32);
+            byte[] blob = "synthetic-windows-commit-root"u8.ToArray();
+            try
+            {
+                using var container = CefLibraryAnchorAclFixture.CreateNew(software, containerName, descriptor);
+                try
+                {
+                    Check(CefLibraryAnchorRegistryReader.EnrollFixture(fixture, sid, store, blob,
+                        SHA256.HashData(blob), () => true) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+                        "Windows commit enrollment failed.");
+                    var genesis = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
+                    using var key = CefLibraryKeyLease.Open(store, rootKey, () => true);
+                    var storage = new Storage(directory, fixture, sid, store, blob, key, fault);
+                    var result = new CefLibraryCommitTransaction().Commit(key, genesis, blob,
+                        "first fixture payload"u8, storage, () => storage.Current);
+                    Check(result == (fault == "" ? CefLibraryCommitResult.Committed : CefLibraryCommitResult.RecoveryRequired),
+                        "Unexpected Windows commit outcome: " + fault);
+                    Check(key.IsRevoked == (fault != ""), "Windows commit key retirement mismatch: " + fault);
+                    Check(storage.AnchorCalls == (fault is "" or "anchor-refuse" or "anchor-write" ? 1 : 0),
+                        "Unexpected Windows anchor call: " + fault);
+                    bool stageExpected = fault is "stage" or "revoke";
+                    Check(File.Exists(Path.Combine(directory, CefLibraryGenerationCatalog.Name(1, true))) == stageExpected &&
+                        File.Exists(Path.Combine(directory, CefLibraryGenerationCatalog.Name(1))) != stageExpected,
+                        "Windows commit did not preserve interruption evidence: " + fault);
+
+                    // Independent reopen uses a new key lease and freshly read registry anchor.
+                    // It observes current state only, not reboot/power-loss durability.
+                    using var reopened = CefLibraryKeyLease.Open(store, rootKey, () => true);
+                    var observed = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob);
+                    var recovery = reopened.InspectRecovery(observed, blob, storage.ReadNames(), storage.ReadOwnedGeneration);
+                    Check(observed.Generation == (fault is "" or "anchor-write" ? 1 : 0),
+                        "Unexpected reopened Windows anchor: " + fault);
+                    Check(recovery.RecoveryRequired == (fault is "stage" or "revoke" or "publish" or "anchor-refuse"),
+                        "Unexpected reopened Windows recovery state: " + fault);
+                    Check(recovery.PendingGeneration == (stageExpected ? 1 : (int?)null),
+                        "Pending Windows stage observation mismatch: " + fault);
+                    if (fault == "")
+                    {
+                        var nextStorage = new Storage(directory, fixture, sid, store, blob, reopened, "");
+                        Check(new CefLibraryCommitTransaction().Commit(reopened, observed, blob,
+                            "second fixture payload"u8, nextStorage, () => nextStorage.Current) == CefLibraryCommitResult.Committed,
+                            "Second Windows generation append failed.");
+                        var second = nextStorage.ReadAnchor();
+                        Check(second.Generation == 2 &&
+                            !reopened.InspectRecovery(second, blob, nextStorage.ReadNames(), nextStorage.ReadOwnedGeneration).RecoveryRequired,
+                            "Reopened Windows chain did not authenticate.");
+                    }
+                    // Even a consistent readback after interrupted anchor write is
+                    // not permission to retry or automatically recover.
+                }
+                finally
+                {
+                    using var leaf = container.OpenSubKey(store.ToString("N"));
+                    if (leaf is not null)
+                    {
+                        leaf.Dispose();
+                        CefLibraryAnchorAclFixture.DeleteKnownLeaf(container, store.ToString("N"));
+                    }
+                    container.Dispose();
+                    CefLibraryAnchorAclFixture.DeleteKnownLeaf(software, containerName);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(rootKey);
+                // Delete only fixed names in the unique disposable fixture.
+                foreach (int generation in new[] { 1, 2 })
+                {
+                    File.Delete(Path.Combine(directory, CefLibraryGenerationCatalog.Name(generation, true)));
+                    File.Delete(Path.Combine(directory, CefLibraryGenerationCatalog.Name(generation)));
+                }
+                Directory.Delete(directory, recursive: false);
+            }
+        }
+        Console.WriteLine("PASS: disposable Windows file and registry commit interruption/reopen matrix");
+    }
+}
