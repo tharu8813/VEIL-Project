@@ -1797,3 +1797,18 @@ test('cross-store transaction preserves ambiguous state and requires exact publi
     assert.match(program, /CefLibraryCommitTests.Run\(\);/);
     assert.doesNotMatch(broker, /CefLibraryCommitTransaction|ICefLibraryCommitStorage/);
 });
+
+
+test('Windows commit fixture uses disposable real files and HKCU anchor without product integration', async () => {
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
+    const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(fixture, /FileMode.CreateNew[\s\S]*?file.Flush\(flushToDisk: true\)[\s\S]*?File.Move\(Name\(generation, true\), Name\(generation\), overwrite: false\)/);
+    assert.match(fixture, /AdvanceFixture\(fixture, sid, expected, blob,[\s\S]*?interruptAfterWrite: fault == "anchor-write"/);
+    assert.match(fixture, /RegistryHive.CurrentUser, RegistryView.Registry64[\s\S]*?Directory.CreateTempSubdirectory\("veil-cef-commit-"\)[\s\S]*?EnrollFixture\(/);
+    assert.match(fixture, /Windows commit did not preserve interruption evidence[\s\S]*?using var reopened = CefLibraryKeyLease.Open[\s\S]*?Unexpected reopened Windows recovery state[\s\S]*?Second Windows generation append failed/);
+    assert.match(fixture, /Directory.Delete\(directory, recursive: false\)/);
+    assert.doesNotMatch(fixture, /RegistryHive.LocalMachine|AdvanceExisting\(|EnrollNew\(/);
+    assert.match(program, /CefLibraryCommitWindowsFixture.Run\(\);/);
+    assert.doesNotMatch(broker, /CefLibraryCommitWindowsFixture|ICefLibraryCommitStorage/);
+});
