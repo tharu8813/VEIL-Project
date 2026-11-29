@@ -74,7 +74,7 @@ function Assert-VeilRecoveryOwnerVmEvidence($Record,[string]$IntentSha256,[int]$
 function Get-VeilOwnerTrialDiskNumber($Image,[object[]]$Disks,[object[]]$Paths,[string]$VolumeGuid) {
     if ($null -eq $Image -or $Image.Attached -isnot [bool] -or -not $Image.Attached -or
         $Disks.Count -ne 1 -or $null -eq $Disks[0].Number -or
-        $Disks[0].Number -isnot [uint32] -and $Disks[0].Number -isnot [int] -or
+        ($Disks[0].Number -isnot [uint32] -and $Disks[0].Number -isnot [int]) -or
         $Disks[0].Number -lt 0 -or $Disks[0].Number -gt [int]::MaxValue -or
         $Image.DevicePath -ine ('\\.\PhysicalDrive'+([int]$Disks[0].Number).ToString([Globalization.CultureInfo]::InvariantCulture)) -or
         [string]::IsNullOrWhiteSpace($VolumeGuid) -or @($Paths | Where-Object { $_ -ieq $VolumeGuid }).Count -ne 1) {
