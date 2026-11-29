@@ -105,7 +105,13 @@ internal sealed class TabbedDevelopmentHost
     private readonly Grid pages = new();
     // Host chrome, not HTML or a web-to-host bridge.
     private readonly StackPanel internalBody = new() { Margin = new Thickness(28) };
-    private readonly ScrollViewer internalPanel = new() { Visibility = Visibility.Collapsed };
+    private readonly ScrollViewer internalPanel = new() { Visibility = Visibility.Collapsed, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    private object internalRenderEpoch = new();
+    private static readonly string[] InternalRoutes =
+    [
+        "veil://settings", "veil://settings/security", "veil://settings/network",
+        "veil://settings/search", "veil://settings/site-data", "veil://settings/permissions", "veil://about"
+    ];
     private readonly Button settingsOpen = new() { Content = "Settings", ToolTip = "veil://settings" };
     // Development fixture metadata only. Never write to a product profile,
     // plaintext file, or a CEF bookmark database.
@@ -1245,6 +1251,11 @@ internal sealed class TabbedDevelopmentHost
     private static string? InternalTitle(string url) => url switch
     {
         "veil://settings" => "Settings",
+        "veil://settings/security" => "Security",
+        "veil://settings/network" => "Network",
+        "veil://settings/search" => "Search and address bar",
+        "veil://settings/site-data" => "Cookies and site data",
+        "veil://settings/permissions" => "Site permissions",
         "veil://about" => "About VEIL",
         _ => null
     };
@@ -1277,35 +1288,114 @@ internal sealed class TabbedDevelopmentHost
         Select(tab);
     }
 
+    // Static descriptions of implemented development boundaries, not
+    // live product policy readback or editable protected settings.
+    private static (string Label, string Value)[] InternalRows(string url) => url switch
+    {
+        "veil://settings" =>
+        [
+            ("Mode", "CEF development host; settings preview"),
+            ("Settings storage", "Product settings are not connected"),
+            ("Profile", "Temporary development profile only")
+        ],
+        "veil://settings/security" =>
+        [
+            ("Protected profile", "Not connected"),
+            ("Product startup", "CEF product activation remains disabled"),
+            ("Popups and downloads", "Denied by development policy"),
+            ("Private contexts", "Unavailable in this development engine")
+        ],
+        "veil://settings/network" =>
+        [
+            ("Navigation", "Local HTTP test URLs only"),
+            ("Engine configuration", "Default fixture network settings only"),
+            ("DNS over HTTPS / proxy", "Product configuration not connected")
+        ],
+        "veil://settings/search" =>
+        [
+            ("Address bar", "Exact internal routes or local HTTP test URLs"),
+            ("Search provider", "Not connected; no external search requests"),
+            ("Search suggestions", "Not connected")
+        ],
+        "veil://settings/site-data" =>
+        [
+            ("Development storage", "Temporary development profile"),
+            ("Site-data operations", "Restricted to authorized synthetic fixtures"),
+            ("Protected profile data", "Not connected; no data listed or modified here")
+        ],
+        "veil://settings/permissions" =>
+        [
+            ("Site permission prompts", "Denied by development policy"),
+            ("Camera and microphone", "Denied by development policy"),
+            ("Permission exceptions", "Not connected; no changes permitted here")
+        ],
+        "veil://about" =>
+        [
+            ("Engine", "CEF development host"),
+            ("Product browser", "Existing WebView2 engine unchanged"),
+            ("Runtime verification", "Interactive validation remains required")
+        ],
+        _ => []
+    };
+
+    private bool IsCurrentInternalRender(Tab tab, string url, object epoch) =>
+        ReferenceEquals(internalRenderEpoch, epoch) && AcceptTabEvent(tab) &&
+        ReferenceEquals(active, tab) && tab.InternalPage == url &&
+        internalPanel.Visibility == Visibility.Visible;
+
     private void RenderInternalPage(Tab tab)
     {
+        var epoch = internalRenderEpoch = new();
         internalBody.Children.Clear();
         internalPanel.Visibility = Visibility.Collapsed;
         if (tab.InternalPage is not { } url || InternalTitle(url) is not { } title ||
             !AcceptTabEvent(tab) || !ReferenceEquals(active, tab)) return;
-        internalBody.Children.Add(new TextBlock { Text = title, FontSize = 26, FontWeight = FontWeights.Bold });
+
+        var heading = new TextBlock { Text = title, FontSize = 26, FontWeight = FontWeights.Bold };
+        internalBody.Children.Add(heading);
         internalBody.Children.Add(new TextBlock
         {
-            Margin = new Thickness(0, 12, 0, 16),
-            TextWrapping = TextWrapping.Wrap,
-            Text = url == "veil://settings"
-                ? "Development settings preview. Product settings and protected profile access are not connected. Network access remains limited to local HTTP test pages."
-                : "VEIL CEF development host. Uses a temporary test profile. The product browser engine and startup policy are unchanged."
+            Text = "Development preview • read-only policy descriptions",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 16)
         });
-        var otherUrl = url == "veil://settings" ? "veil://about" : "veil://settings";
-        var other = new Button { Content = InternalTitle(otherUrl), HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 0, 0, 8) };
-        other.Click += (_, _) =>
+        var columns = new Grid();
+        columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+        columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var navigation = new StackPanel { Margin = new Thickness(0, 0, 16, 0) };
+        foreach (string route in InternalRoutes)
         {
-            if (tab.InternalPage == url) TryShowInternalPage(tab, otherUrl);
-        };
-        var backToPage = new Button { Content = "Return to web page", HorizontalAlignment = HorizontalAlignment.Left };
+            var link = new Button
+            {
+                Content = InternalTitle(route), Tag = route, ToolTip = route,
+                IsEnabled = route != url, HorizontalContentAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(8, 6, 8, 6)
+            };
+            link.Click += (_, _) =>
+            {
+                if (IsCurrentInternalRender(tab, url, epoch)) TryShowInternalPage(tab, route);
+            };
+            navigation.Children.Add(link);
+        }
+        var details = new StackPanel();
+        foreach (var row in InternalRows(url))
+        {
+            details.Children.Add(new TextBlock { Text = row.Label, FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap });
+            details.Children.Add(new TextBlock { Text = row.Value, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 14) });
+        }
+        Grid.SetColumn(details, 1);
+        columns.Children.Add(navigation);
+        columns.Children.Add(details);
+        internalBody.Children.Add(columns);
+        var backToPage = new Button { Content = "Return to web page", HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 16, 0, 0) };
         backToPage.Click += (_, _) =>
         {
-            if (tab.InternalPage == url) ReturnFromInternalPage(tab);
+            if (IsCurrentInternalRender(tab, url, epoch)) ReturnFromInternalPage(tab);
         };
-        internalBody.Children.Add(other);
         internalBody.Children.Add(backToPage);
+        internalPanel.ScrollToTop();
         internalPanel.Visibility = Visibility.Visible;
     }
 
@@ -1382,6 +1472,7 @@ internal sealed class TabbedDevelopmentHost
         {
             if (internalPanel.Visibility != Visibility.Collapsed)
             {
+                internalRenderEpoch = new();
                 internalPanel.Visibility = Visibility.Collapsed;
                 internalBody.Children.Clear();
             }
@@ -1552,8 +1643,35 @@ internal sealed class TabbedDevelopmentHost
             if (internalPanel.Visibility != Visibility.Collapsed || address.Text != Url("/tabs-first") ||
                 first.View.Element.Visibility != Visibility.Visible) { Fail(); return; }
             Select(second);
-            if (address.Text != "veil://settings" || !TryShowInternalPage(second, "veil://about") ||
-                address.Text != "veil://about") { Fail(); return; }
+            if (address.Text != "veil://settings" || InternalRoutes.Distinct().Count() != 7 ||
+                InternalRoutes.Any(route => InternalTitle(route) is null || InternalRows(route).Length == 0))
+            { Fail(); return; }
+            Button? CategoryButton(string route) =>
+                internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children.OfType<StackPanel>()
+                    .FirstOrDefault()?.Children.OfType<Button>().SingleOrDefault(button => Equals(button.Tag, route));
+            var staleLink = CategoryButton("veil://settings/network");
+            if (staleLink is null) { Fail(); return; }
+            foreach (string route in InternalRoutes.Where(route => route != "veil://settings"))
+            {
+                var link = CategoryButton(route);
+                if (link is null || !link.IsEnabled) { Fail(); return; }
+                link.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (second.InternalPage != route || address.Text != route ||
+                    !Equals(second.Header.Content, InternalTitle(route)) || CategoryButton(route)?.IsEnabled != false ||
+                    second.View.NativeHandle != secondId || second.View.Source != Url("/tabs-second"))
+                { Fail(); return; }
+                if (route == "veil://settings/security")
+                {
+                    staleLink.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (second.InternalPage != route) { Fail(); return; }
+                }
+            }
+            if (InternalTitle("veil://settings/network/") is not null ||
+                InternalTitle("veil://settings/security#x") is not null ||
+                InternalTitle("veil://settings/site-data?clear=1") is not null ||
+                InternalRows("veil://settings/unknown").Length != 0)
+            { Fail(); return; }
+            Log("Settings categories used exact read-only routes and refused stale controls");
             ReturnFromInternalPage(second);
             if (second.InternalPage is not null || internalPanel.Visibility != Visibility.Collapsed ||
                 second.View.Element.Visibility != Visibility.Visible || address.Text != Url("/tabs-second") ||
