@@ -19,11 +19,16 @@ function Invoke-VeilRecoveryOwnerVmTrial([scriptblock]$RequireIdle,[scriptblock]
             $observation.exitCode -ne 0 -or $observation.attachedObserved -isnot [bool] -or
             -not $observation.attachedObserved -or $observation.detachedObserved -isnot [bool] -or
             -not $observation.detachedObserved -or
+            $observation.brokerCreatedFileTime -isnot [long] -or $observation.brokerCreatedFileTime -le 0 -or
+            $observation.ownerCreatedFileTime -isnot [long] -or $observation.ownerCreatedFileTime -le $observation.brokerCreatedFileTime -or
+            $observation.ownerSessionId -isnot [int] -or $observation.ownerSessionId -le 0 -or
             $observation.brokerEvidenceSha256 -isnot [string] -or
             $observation.brokerEvidenceSha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Owner lifecycle observation incomplete.' }
         if ((& $ObserveBroker) -ne $brokerId) { throw 'Broker changed during owner trial.' }
         & $WriteRecord '02-owner-observed.json' ([ordered]@{state='owner-lifecycle-observed';brokerPid=$brokerId
             ownerPid=$observation.ownerPid;exitCode=0;attachedObserved=$true;detachedObserved=$true
+            brokerCreatedFileTime=$observation.brokerCreatedFileTime;ownerCreatedFileTime=$observation.ownerCreatedFileTime
+            ownerSessionId=$observation.ownerSessionId
             brokerEvidenceSha256=$observation.brokerEvidenceSha256;brokerAuthorityCorrelated=$true
             startupEnabled=$false;recoveryTest='NOT RUN';independentAuthorityProof=$false})
     } finally {
