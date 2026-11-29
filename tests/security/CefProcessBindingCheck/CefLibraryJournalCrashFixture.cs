@@ -98,6 +98,15 @@ internal static class CefLibraryJournalCrashFixture
         Directory.EnumerateFileSystemEntries(directory).ToDictionary(path => Path.GetFileName(path)!,
             File.ReadAllBytes, StringComparer.Ordinal);
 
+    private sealed class EvidenceStorage(CefProtectedDirectoryLease.LibraryRecoverySnapshot snapshot,
+        Func<CefLibraryAnchorState> anchor, Func<byte[]?> journal) : ICefLibraryRecoveryEvidenceStorage
+    {
+        public CefLibraryAnchorState ReadAnchor() => anchor();
+        public byte[]? ReadJournal() => journal();
+        public IEnumerable<string> ReadNames() => snapshot.ReadEvidenceNames();
+        public byte[]? ReadOwnedEntry(string name) => snapshot.ReadEvidenceEntry(name);
+    }
+
     internal static void Run(string volume)
     {
         using var identity = WindowsIdentity.GetCurrent();
@@ -159,6 +168,41 @@ internal static class CefLibraryJournalCrashFixture
                 Check(anchor.Generation == (point is "anchor" or "clean" ? 1 : 0), "Crash anchor generation mismatch.");
                 Check(observed.Armed == !clean && observed.Anchor.Matches(clean ? anchor : genesis),
                     "Crash journal evidence mismatch: " + point);
+                using (var evidenceWriter = CefLibraryAnchorWriterFixture.Create(fixture))
+                using (var ownership = evidenceWriter.TryEnter() ?? throw new IOException("Evidence writer busy."))
+                using (var readKey = CefLibraryRootProtectionFixture.Open(store, blob, () => true))
+                using (var readJournal = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(
+                    fixture, sid, store, blob, () => true, readOnly: true))
+                using (var snapshot = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open(generations, volume,
+                    () => new BackendStatus(true, volume, true, true, true, true), () => true, anchor, retainPending: true))
+                {
+                    WindowsIdentity.RunImpersonated(identity.AccessToken, snapshot.RequireUserReadAccess);
+                    var evidence = CefLibraryRecoveryInspector.Inspect(readKey, store, blob,
+                        new EvidenceStorage(snapshot,
+                            () => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob),
+                            readJournal.ReadRecord), () => { snapshot.RequireSnapshotCurrent(); return true; });
+                    var expected = point switch
+                    {
+                        "arm" => CefLibraryRecoveryDisposition.ArmedUnchanged,
+                        "stage" => CefLibraryRecoveryDisposition.ArmedStage,
+                        "publish" => CefLibraryRecoveryDisposition.ArmedPublished,
+                        "anchor" => CefLibraryRecoveryDisposition.ArmedAnchored,
+                        _ => CefLibraryRecoveryDisposition.Clean
+                    };
+                    Check(evidence?.Disposition == expected, "Native crash evidence classification mismatch: " + point);
+                    foreach (string name in snapshot.ReadEvidenceNames())
+                    {
+                        bool denied = false;
+                        try { using var competing = new FileStream(Path.Combine(generations, name), FileMode.Open, FileAccess.Write, FileShare.ReadWrite); }
+                        catch (IOException) { denied = true; }
+                        catch (UnauthorizedAccessException) { denied = true; }
+                        Check(denied, "Recovery evidence permitted competing write.");
+                    }
+                    bool writeRefused = false;
+                    try { readJournal.ReplaceFlushed(journalBytes, journalBytes); }
+                    catch (UnauthorizedAccessException) { writeRefused = true; }
+                    Check(writeRefused, "Read-only journal accepted write.");
+                }
                 var before = Snapshot(generations);
                 string expectedName = CefLibraryGenerationCatalog.Name(1, point == "stage");
                 Check(point == "arm" ? before.Count == 0 : before.Count == 1 && before.ContainsKey(expectedName),
