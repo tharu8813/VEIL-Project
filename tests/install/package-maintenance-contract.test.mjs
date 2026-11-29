@@ -164,3 +164,21 @@ test('recovery VM build and signing are distinct and independently pinned', asyn
     assert.match(helper,/Get-VeilRecoveryVmUnsigned \$Destination[\s\S]*?File\]::Move[\s\S]*?SignImage[\s\S]*?Non-image candidate file changed during signing[\s\S]*?WriteRecord \(Join-Path \$Destination 'candidate.json'\)[\s\S]*?VerifyCandidate/);
     assert.match(helper,/SignedCms\]::new\([\s\S]*?\$true\)[\s\S]*?ComputeSignature/);
 });
+
+
+test('recovery VM service trial observes identity without sending a maintenance operation', async () => {
+    const client = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceClient.cs','utf8');
+    const program = await readFile('apps/broker/Veil.VolumeBroker/Program.cs','utf8');
+    const guest = await readFile('tests/vm/guest-cef-recovery-vm-service-trial.ps1','utf8');
+    const helper = await readFile('tests/vm/cef-recovery-vm-service-trial.ps1','utf8');
+    const probe = client.split('internal static int ProbeInstalledServer()')[1].split('#endif')[0];
+    assert.match(probe,/Administrator[\s\S]*?Connect\(CefRecoveryMaintenanceTransport.PipeName\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?server.RequireCurrent\(\)/);
+    assert.doesNotMatch(probe,/WriteAsync|ExchangeAsync|ExecuteInstalledAsync|ReadAsync/);
+    assert.match(program,/#if VEIL_CEF_RECOVERY_VM[\s\S]*?CefRecoveryVmGate.RequireEnvironment\(\)[\s\S]*?ProbeInstalledServer\(\)[\s\S]*?#endif/);
+    assert.match(guest,/guest\.uuid -ne \$ExpectedGuest -or \$machine -ne \$ExpectedMachine[\s\S]*?OperationalStatus -notin @\('Down','NotPresent'\)/);
+    assert.match(guest,/Read-ExactService[\s\S]*?LocalSystem[\s\S]*?Get-DiskImage -ImagePath \$image\)\.Attached/);
+    assert.match(guest,/Get-VeilRecoveryVmCandidate \$broker[\s\S]*?New-VeilRecoveryVmBinding[\s\S]*?Length -ne 88/);
+    assert.match(guest,/Global\\VEIL.PackageMaintenance[\s\S]*?ShouldProcess[\s\S]*?Set-Service -Name \$serviceName -StartupType Manual[\s\S]*?Wait-State Running[\s\S]*?--cef-recovery-probe-server --confirm-maintenance[\s\S]*?Set-Service -Name \$serviceName -StartupType Disabled[\s\S]*?Wait-State Stopped/);
+    assert.match(helper,/01-intent.json[\s\S]*?SetManual[\s\S]*?Start[\s\S]*?ObserveRunning[\s\S]*?Probe[\s\S]*?pidBefore -ne \$pidAfter[\s\S]*?requestSent=\$false[\s\S]*?finally[\s\S]*?try \{ & \$Disable \}[\s\S]*?finally \{ & \$Stop \}[\s\S]*?RequireIdle[\s\S]*?03-stopped-verified.json/);
+    assert.doesNotMatch(guest+helper,/Mount-DiskImage|Dismount-DiskImage|Stop-Process|--cef-recovery-finalize|--cef-recovery-export/);
+});
