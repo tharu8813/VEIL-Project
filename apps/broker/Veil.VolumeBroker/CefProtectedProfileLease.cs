@@ -230,6 +230,24 @@ internal sealed class CefProtectedProfileLease : IDisposable
         }
     }
 
+    // Negative-only preflight. No historical-freshness inference from
+    // absence. An existing empty directory is also evidence, not reusable.
+    internal void RequireUnprovisionedLibraryForEnrollment()
+    {
+        try
+        {
+            RequireCurrent();
+            if (profileLock is null || provisionedLibrary is not null ||
+                Directory.EnumerateFileSystemEntries(layout.EngineRoot).Any(path =>
+                    string.Equals(path, layout.LibraryFile, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(path, layout.LibraryStageFile, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(path, layout.LibraryGenerationRoot, StringComparison.OrdinalIgnoreCase)))
+                throw new UnauthorizedAccessException("Existing library namespace requires recovery.");
+            RequireCurrent();
+        }
+        catch { retired = true; throw; }
+    }
+
     // Explicit provisioning only. This callback must represent independent
     // approval custody, not absence of files. The broker does not call this
     // path until that custody can span provisioning and enrollment.
