@@ -45,11 +45,7 @@ internal static class CefRecoveryVmGate
             throw new UnauthorizedAccessException("VirtualBox guest required.");
         // Stricter than merely having no default route: disable every
         // non-loopback adapter, including host-only and virtual adapters.
-        var adapters = NetworkInterface.GetAllNetworkInterfaces();
-        if (adapters.Length == 0 || adapters.Any(adapter =>
-            adapter.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
-            adapter.OperationalStatus is not (OperationalStatus.Down or OperationalStatus.NotPresent)))
-            throw new UnauthorizedAccessException("Offline VM network isolation required.");
+        RequireOffline();
         string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "VEIL", "Broker");
         string exe = Path.Combine(directory, "Veil.VolumeBroker.exe");
         string dll = Path.Combine(directory, "Veil.VolumeBroker.dll");
@@ -73,9 +69,16 @@ internal static class CefRecoveryVmGate
         Native.RequireCanonicalSingleLinkImage(image.SafeFileHandle, dll);
         Native.RequireCanonicalSingleLinkImage(approval.SafeFileHandle, marker);
         AdminOnlyFile.RequireProtectedExecutable(marker);
-        if (adapters.Any(adapter => adapter.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
+        RequireOffline();
+    }
+
+    private static void RequireOffline()
+    {
+        var adapters = NetworkInterface.GetAllNetworkInterfaces();
+        if (adapters.Length == 0 || adapters.Any(adapter =>
+            adapter.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
             adapter.OperationalStatus is not (OperationalStatus.Down or OperationalStatus.NotPresent)))
-            throw new UnauthorizedAccessException("VM network isolation changed.");
+            throw new UnauthorizedAccessException("Offline VM network isolation required.");
     }
 }
 #endif
