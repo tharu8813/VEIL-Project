@@ -1938,3 +1938,22 @@ test('broker owner retirement also permanently retires dormant library coordinat
     assert.match(fixture, /Retired owner admitted queued commit[\s\S]*?Retired owner lifetime revived[\s\S]*?Owner loss during stage failed to preserve evidence[\s\S]*?Owner recovery quarantine was bypassed[\s\S]*?Reentrant owner revocation accepted/);
     assert.doesNotMatch(broker, /libraryCommitCoordinator\??\.CommitAsync\(|ICefLibraryCommitStorage|LibraryStageFixture/);
 });
+
+
+test('existing protected root reader binds service account, pinned file and independent anchor before key derivation', async () => {
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(root, /impersonated is not null \|\| !identity.IsSystem \|\|[\s\S]*?Environment.ProcessPath, expected/);
+    assert.match(root, /OpenInstalled\(Guid store, Func<bool> current\)[\s\S]*?RequireServiceIdentity\(\);[\s\S]*?"VEIL", "library-roots", store.ToString\("N"\)[\s\S]*?CefLibraryAnchorRegistryReader.ReadStable\(store, bytes\), strictParent: true/);
+    assert.match(root, /#if VEIL_CEF_PROFILE_ACCESS_TEST\s*internal static CefLibraryProtectedRootLease OpenFixture[\s\S]*?#endif/);
+    assert.match(root, /ancestors.Push\(path\);[\s\S]*?foreach \(string path in ancestors\)[\s\S]*?FileShare.ReadWrite, IntPtr.Zero,\s*FileMode.Open, 0x02000000 \| 0x00200000[\s\S]*?RequireDirectory\(handle, path\);[\s\S]*?RequireDescriptor\(ReadDescriptor\(handle\), fixtureSid\)/);
+    assert.match(root, /"root.dpapi"\);[\s\S]*?0x80000000, FileShare.Read, IntPtr.Zero,\s*FileMode.Open, 0x00200000[\s\S]*?Native.RequireCanonicalSingleLinkImage\(source, filePath\)/);
+    assert.match(root, /var before = lease.ReadBoundAnchor\(\);\s*byte\[\] plaintext = Unprotect\(store, lease.blob\);[\s\S]*?!before.Matches\(lease.ReadBoundAnchor\(\)\)[\s\S]*?CefLibraryKeyLease.Open\(store, plaintext,[\s\S]*?ZeroMemory\(plaintext\)/);
+    assert.match(root, /var anchor = readAnchor\(blob\);\s*anchor.RequireRoot\(store, blob\);\s*RequireCurrent\(\);/);
+    assert.match(root, /CryptUnprotectData\(ref data, IntPtr.Zero, ref context, IntPtr.Zero, IntPtr.Zero, 1, out output\)[\s\S]*?output.Size != CefLibraryGenerationChain.TagSize[\s\S]*?Marshal.WriteByte\(output.Data, i, 0\);[\s\S]*?LocalFree\(output.Data\)/);
+    assert.match(root, /disposed = retired = true;\s*try \{ key\?\.Dispose\(\); \}[\s\S]*?ZeroMemory\(blob\)/);
+    assert.doesNotMatch(root, /CryptProtectData|FileMode.Create|FileMode.OpenOrCreate|RandomNumberGenerator|RegistryHive.CurrentUser|File\.Write|Directory\.CreateDirectory/);
+    assert.match(fixture, /CefLibraryProtectedRootLease.OpenInstalled\(store, \(\) => true\)[\s\S]*?wrongAnchor[\s\S]*?Root lease did not bind initial anchor[\s\S]*?Bound root failed to observe authenticated anchor advance[\s\S]*?Bound root authority loss failed to revoke key[\s\S]*?Bound root disposal failed to revoke owned key/);
+    assert.doesNotMatch(broker, /CefLibraryProtectedRootLease/);
+});
