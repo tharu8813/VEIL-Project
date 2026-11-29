@@ -1014,11 +1014,25 @@ test('CEF development tab management keeps HWNDs parented and uses normal close 
     assert.match(cefTabbed,/private void AttachTabMenu\(Tab tab\)[\s\S]*?left.IsEnabled = CanMoveTab\(tab, -1\);[\s\S]*?right.IsEnabled = CanMoveTab\(tab, 1\);[\s\S]*?closeOthers.Click \+= \(_, _\) => CloseOtherTabs\(tab\);[\s\S]*?MouseButton.Middle[\s\S]*?RequestClose\(tab\);/);
     assert.match(cefTabbed,/private bool CanMoveTab\(Tab tab, int direction\)[\s\S]*?!AcceptTabEvent\(tab\) \|\| direction is not \(1 or -1\)[\s\S]*?target >= 0 && target < tabs.Count && !tabs\[target\].Closing/);
     const move = cefTabbed.slice(cefTabbed.indexOf('private bool MoveTab('), cefTabbed.indexOf('private void CloseOtherTabs('));
-    assert.match(move,/if \(!CanMoveTab\(tab, direction\)\) return false;[\s\S]*?shortcutEpoch = new\(\);\s*tabs.RemoveAt\(index\);\s*tabs.Insert\(target, tab\);\s*strip.Children.Remove\(tab.Header\);\s*strip.Children.Insert\(target, tab.Header\);/);
+    assert.match(move,/if \(!CanMoveTab\(tab, direction\)\) return false;\s*return MoveTabTo\(tab, tabs\[tabs.IndexOf\(tab\) \+ direction\]\);/);
+    assert.match(move,/private bool MoveTabTo\(Tab tab, Tab destination\)[\s\S]*?!AcceptTabEvent\(tab\) \|\| !AcceptTabEvent\(destination\) \|\| ReferenceEquals\(tab, destination\)[\s\S]*?Any\(item => item.Closing\)\)\s*return false;[\s\S]*?shortcutEpoch = new\(\);\s*tabs.RemoveAt\(index\);\s*tabs.Insert\(target, tab\);\s*strip.Children.Remove\(tab.Header\);\s*strip.Children.Insert\(target, tab.Header\);/);
     assert.doesNotMatch(move,/pages\.Children|\.Dispose\(|CreateView\(|\.Navigate\(|Select\(/);
     assert.match(cefTabbed,/private void CloseOtherTabs\(Tab keep\)\s*\{\s*if \(!AcceptTabEvent\(keep\)\) return;\s*Select\(keep\);\s*foreach \(var tab in tabs.ToArray\(\)\)\s*if \(!ReferenceEquals\(tab, keep\) && !tab.Closing\) RequestClose\(tab\);/);
     assert.match(cefTabbed,/private Tab\? AdjacentTab\(int removedIndex\) =>\s*tabs.Skip\(removedIndex\).FirstOrDefault\(candidate => !candidate.Closing\) \?\?\s*tabs.Take\(removedIndex\).LastOrDefault\(candidate => !candidate.Closing\);/);
     assert.match(cefTabbed,/int removedIndex = tabs.IndexOf\(tab\);\s*tabs.RemoveAt\(removedIndex\);[\s\S]*?var next = AdjacentTab\(removedIndex\);/);
     assert.match(cefTabbed,/Tab header reorder preserved both HWND identities and active navigation/);
     assert.match(cefTabbed,/Close other tabs retained the selected view and requested normal closure/);
+});
+
+
+test('CEF tab drag uses captured header mouse gestures and rejects non-tab drops', () => {
+    assert.match(cefTabbed, /AttachTabMenu\(tab\);\s*AttachTabDrag\(tab\);/);
+    assert.match(cefTabbed, /PreviewMouseLeftButtonDown \+= [\s\S]*?window.IsActive && AcceptTabEvent\(tab\) \? e.GetPosition\(strip\) : null/);
+    assert.match(cefTabbed, /PreviewMouseMove \+= [\s\S]*?!tab.Header.IsMouseCaptured[\s\S]*?e.LeftButton != MouseButtonState.Pressed[\s\S]*?dragging \|= ExceedsTabDragThreshold/);
+    assert.match(cefTabbed, /LostMouseCapture \+= [\s\S]*?origin = null;\s*dragging = false;/);
+    assert.match(cefTabbed, /PreviewMouseLeftButtonUp \+= [\s\S]*?if \(!moved\) return;[\s\S]*?e.Handled = true;\s*tab.Header.ReleaseMouseCapture\(\);\s*if \(!window.IsActive \|\| !AcceptTabEvent\(tab\)\) return;\s*if \(TabAtDropPosition\(position\) is \{ \} target\) MoveTabTo\(tab, target\);/);
+    assert.match(cefTabbed, /Math.Abs\(current.X - start.X\) >= SystemParameters.MinimumHorizontalDragDistance \|\|\s*Math.Abs\(current.Y - start.Y\) >= SystemParameters.MinimumVerticalDragDistance/);
+    assert.match(cefTabbed, /private Tab\? TabAtDropPosition\(Point point\)[\s\S]*?!strip.IsVisible[\s\S]*?point.X >= strip.ActualWidth\) return null;[\s\S]*?!AcceptTabEvent\(candidate\) \|\| !candidate.Header.IsVisible[\s\S]*?candidate.Header.TranslatePoint[\s\S]*?candidate.Header.ActualWidth[\s\S]*?candidate.Header.ActualHeight[\s\S]*?return candidate;[\s\S]*?return null;/);
+    assert.doesNotMatch(cefTabbed, /DragDrop\.DoDragDrop|new DataObject/);
+    assert.match(cefTabbed, /MoveTabTo\(second, second\) \|\| !MoveTabTo\(second, first\)[\s\S]*?Tab drag reorder target preserved both native views and rejected self drop/);
 });
