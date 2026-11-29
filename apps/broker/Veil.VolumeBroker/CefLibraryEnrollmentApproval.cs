@@ -44,6 +44,37 @@ internal static class CefLibraryEnrollmentApproval
             throw new InvalidDataException("Detached image does not match reviewed image.");
     }
 
+    // Soft elapsed-time budget checked at each read boundary. A blocking
+    // filesystem read cannot be preempted by this synchronous helper.
+    internal static byte[] HashDetachedForAttach(Stream image, TimeSpan budget)
+    {
+        if (budget <= TimeSpan.Zero || !image.CanRead || !image.CanSeek || image.Position != 0 || image.Length <= 0)
+            throw new InvalidDataException("Invalid detached hash input.");
+        long length = image.Length;
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = new byte[1024 * 1024];
+        long total = 0;
+        void CheckBudget()
+        {
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(started) >= budget)
+                throw new TimeoutException("Detached image hash budget exceeded.");
+        }
+        while (total < length)
+        {
+            CheckBudget();
+            int count = image.Read(buffer, 0, (int)Math.Min(buffer.Length, length - total));
+            CheckBudget();
+            if (count <= 0) throw new IOException("Detached image truncated.");
+            hash.AppendData(buffer, 0, count);
+            total += count;
+        }
+        if (image.ReadByte() != -1 || image.Length != length || image.Position != length)
+            throw new IOException("Detached image changed.");
+        CheckBudget();
+        return hash.GetHashAndReset();
+    }
+
     // The claim is a durable tombstone, not an enrollment success receipt.
     // It is never deleted or reset by this subsystem.
     internal static byte[] Claim(ReadOnlySpan<byte> approval)
