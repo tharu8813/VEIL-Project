@@ -1082,3 +1082,18 @@ test('CEF tab callbacks resolve the current owner and refuse detached tabs', () 
     assert.match(cefTabbed, /first.Owner = null;[\s\S]*?first.Header.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?refused = CurrentTabOwner\(first\) is null && !AcceptTabEvent\(first\) && active == second;[\s\S]*?finally \{ first.Owner = this; \}[\s\S]*?Tab callbacks refused missing owner and selected through current owner/);
     assert.match(cefTabbed, /CurrentTabOwner\(movingTab\) != fixtureChild \|\| AcceptTabEvent\(movingTab\) \|\|\s*fixtureChild.AcceptTabEvent\(first!\)/);
 });
+
+
+test('CEF fixture transfer commits owner only after native identity and restores on failure', () => {
+    const transfer = cefTabbed.slice(cefTabbed.indexOf('private TransferOutcome TryFixtureTabTransfer('), cefTabbed.indexOf('// Offscreen test only. The source remains'));
+    assert.match(transfer, /if \(fixture is null \|\| !session.IsFixture[\s\S]*?ReferenceEquals\(source, destination\)[\s\S]*?!source.IsTransferIdle\(\) \|\| !destination.IsTransferIdle\(\)[\s\S]*?return TransferOutcome.Rejected;/);
+    assert.match(transfer, /if \(!tab.View.HasObservedWindowParent\(id, hwnd, source.window\)\) return TransferOutcome.Rejected;/);
+    assert.match(transfer, /bool Preserved\(TabbedDevelopmentHost owner\) =>[\s\S]*?tab.View.HasObservedWindowParent\(id, hwnd, owner.window\)[\s\S]*?tab.LastNavigationId == navigation && tab.PendingNavigationId == 0[\s\S]*?CefNative.VeilCefLiveViewCount\(\) == live;/);
+    assert.match(transfer, /tab.Owner = null;\s*try[\s\S]*?source.tabs.RemoveAt\(tabIndex\);[\s\S]*?destination.tabs.Add\(tab\);\s*if \(!Preserved\(destination\) \|\| forceRollback\)[\s\S]*?tab.Owner = destination;[\s\S]*?CurrentTabOwner\(tab\) != destination[\s\S]*?return TransferOutcome.Moved;/);
+    assert.match(transfer, /catch \(Exception error\)[\s\S]*?tab.Owner = null;[\s\S]*?destination.tabs.Remove\(tab\);\s*if \(!source.tabs.Contains\(tab\)\) source.tabs.Insert\(tabIndex, tab\);[\s\S]*?source.pages.Children.Insert\(pageIndex, element\);[\s\S]*?source.strip.Children.Insert\(headerIndex, tab.Header\);[\s\S]*?tab.Owner = source;[\s\S]*?source.RestoreTransferSelection\(sourceSelection\);[\s\S]*?destination.RestoreTransferSelection\(destinationSelection\);[\s\S]*?return TransferOutcome.RolledBack;/);
+    assert.match(transfer, /finally\s*\{\s*tab.Owner = source;\s*tab.View.InvalidateFixtureLoginContext\(\);\s*\}[\s\S]*?return TransferOutcome.RecoveryFailed;/);
+    assert.doesNotMatch(transfer, /VeilCefPump\(|await\b|\.Dispose\(|CreateView\(|\.Navigate\(|SetParent\(/);
+    assert.match(cefTabbed, /private bool IsTransferIdle\(\) =>[\s\S]*?!pageExitPending && !findInFlight && !nativeShortcutQueued && retired.Count == 0[\s\S]*?item.Header.ContextMenu\?\.IsOpen != true && item.PendingNavigationId == 0/);
+    assert.match(cefTabbed, /TryFixtureTabTransfer\(fixtureChild, fixtureChild, restoredTab\) != TransferOutcome.Rejected[\s\S]*?forceRollback: true\) != TransferOutcome.RolledBack[\s\S]*?Fixture transfer refusal and forced rollback restored original owner and selection/);
+    assert.match(cefTabbed, /phase == 108[\s\S]*?CurrentTabOwner\(transferredTab\) != this[\s\S]*?transferredTab.Header.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Fixture live tab transfer preserved native identity and routed header to destination[\s\S]*?TryFixtureTabTransfer\(this, fixtureChild, transferredTab\) != TransferOutcome.Moved[\s\S]*?phase == 109[\s\S]*?Fixture return transfer restored both windows with the same loaded view/);
+});
