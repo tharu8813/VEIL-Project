@@ -162,7 +162,14 @@ internal sealed class CefLibraryRegistrationLease : IDisposable
         try
         {
             if (!Fresh()) return CefLibraryEnrollmentResult.Refused;
-            return CefLibraryProtectedRootLease.EnrollInstalled(store, Fresh);
+            using var approval = CefLibraryEnrollmentApprovalLease.ClaimInstalled(store, original, Fresh);
+            bool ApprovedFresh()
+            {
+                if (!Fresh()) return false;
+                approval.RequireCurrent();
+                return Fresh();
+            }
+            return CefLibraryProtectedRootLease.EnrollInstalled(store, ApprovedFresh);
         }
         finally { retired = true; }
     }
