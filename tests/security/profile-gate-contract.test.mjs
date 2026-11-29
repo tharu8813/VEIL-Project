@@ -1490,7 +1490,7 @@ test('legacy replacement experiment distinguishes retained target refusal from i
     const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
     const start = pin.indexOf('internal static bool ProbeLibraryReplacementFixture');
     const end = pin.indexOf('[StructLayout(LayoutKind.Sequential)]', start);
-    assert.ok(start > pin.indexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST') && end > start && end < pin.indexOf('#endif'));
+    assert.ok(pin.lastIndexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST', start) > pin.lastIndexOf('#endif', start) && end > start && end < pin.indexOf('#endif', start));
     const probe = pin.slice(start, end);
     assert.match(probe, /using var target = OpenAccess\(destinationPath, 0x81\);\s*RequireRegularFile\(target, destinationPath, volume\);/);
     assert.match(probe, /if \(!current\(\)\) return false;\s*RequireRegularFile\(source, stagedPath, volume\);\s*RequireRegularFile\(target, destinationPath, volume\);/);
@@ -1510,7 +1510,7 @@ test('immutable generation policy rejects ambiguous names and native fixture nev
     const fixture = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
     const start = pin.indexOf('internal static bool ProbeLibraryGenerationFixture');
     const end = pin.indexOf('// Disposable fixture only: compare legacy replacement', start);
-    assert.ok(start > pin.indexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST') && end > start && end < pin.indexOf('#endif'));
+    assert.ok(pin.lastIndexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST', start) > pin.lastIndexOf('#endif', start) && end > start && end < pin.indexOf('#endif', start));
     const probe = pin.slice(start, end);
     assert.match(catalog, /MaximumGenerations = 1024;[\s\S]*?ToString\("D19", CultureInfo.InvariantCulture\)/);
     assert.match(catalog, /!string.Equals\(name, Name\(generation, staged\), StringComparison.Ordinal\)/);
@@ -1839,7 +1839,7 @@ test('retained stage fixture writes, flushes, renames and reads the original sou
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
     const start = pin.indexOf('internal sealed class LibraryStageFixture');
     const end = pin.indexOf('// Synthetic Windows handle experiment only.', start);
-    assert.ok(start > pin.indexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST') && end > start && end < pin.indexOf('#endif'));
+    assert.ok(pin.lastIndexOf('#if VEIL_CEF_PROFILE_ACCESS_TEST', start) > pin.lastIndexOf('#endif', start) && end > start && end < pin.indexOf('#endif', start));
     const stage = pin.slice(start, end);
     assert.match(stage, /CreateFileW\(Path.Combine\(root, name\), 0xC0010000, FileShare.None,\s*IntPtr.Zero, FileMode.CreateNew, 0x00200000[\s\S]*?stage.RequireCurrent\(\);\s*RandomAccess.Write\(source, encoded, 0\);\s*RandomAccess.FlushToDisk\(source\);\s*stage.RequireCurrent\(\)/);
     assert.match(stage, /attempted = true;[\s\S]*?RequireCurrent\(\);[\s\S]*?NtSetInformationFile\(source, out _, buffer, \(uint\)buffer.Length, 10\)[\s\S]*?published = true;\s*RequireCurrent\(\);\s*RandomAccess.FlushToDisk\(source\)/);
@@ -1848,4 +1848,17 @@ test('retained stage fixture writes, flushes, renames and reads the original sou
     assert.match(fixture, /stage.ReadPublished\(generation\)[\s\S]*?Retained stage permitted competing write[\s\S]*?Retained publication permitted delete before anchor write[\s\S]*?storage.Dispose\(\);/);
     assert.match(program, /Retained stage collision modified evidence[\s\S]*?Revoked stage publication modified evidence/);
     assert.doesNotMatch(broker, /LibraryStageFixture/);
+});
+
+
+test('retained append prefix pins old generations through new publication and anchor update', async () => {
+    const pin = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedDirectoryLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(pin, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?ObserveAppendFixture\(int baseGeneration, int phase\)[\s\S]*?baseGeneration != committed.Count[\s\S]*?names.Length != committed.Count[\s\S]*?Name\(baseGeneration \+ 1, staged: phase == 1\)[\s\S]*?expected.SequenceEqual\(observed, StringComparer.Ordinal\)[\s\S]*?RequireFileCurrent\(generation, file\)[\s\S]*?ReadAppendPrefixFixture/);
+    assert.match(fixture, /prefix = CefProtectedDirectoryLease.LibraryRecoverySnapshot.Open[\s\S]*?ObserveAppendFixture\(baseGeneration, phase\)[\s\S]*?Retained prefix permitted competing write[\s\S]*?Retained prefix permitted delete/);
+    assert.match(fixture, /generation <= baseGeneration\) return prefix.ReadAppendPrefixFixture\(generation\);[\s\S]*?phase = 1;\s*_ = ObservePrefix\(\);\s*VerifyPrefixSharing\(\);[\s\S]*?stage.Publish\(\);\s*phase = 2;\s*_ = ObservePrefix\(\);\s*VerifyPrefixSharing\(\);/);
+    assert.match(fixture, /public bool AdvanceAnchor[\s\S]*?_ = ObservePrefix\(\);\s*VerifyPrefixSharing\(\);[\s\S]*?key, published, \(\) => \{ _ = ObservePrefix\(\); return Current; \}/);
+    assert.match(fixture, /nextStorage.RetainPrefix\(observed\);[\s\S]*?Second Windows generation append failed[\s\S]*?nextStorage.Dispose\(\);[\s\S]*?Unexpected append namespace did not require recovery[\s\S]*?changed.AnchorCalls == 0[\s\S]*?Namespace failure advanced anchor or lost append evidence/);
+    assert.doesNotMatch(broker, /ObserveAppendFixture|ReadAppendPrefixFixture|RetainPrefix/);
 });
