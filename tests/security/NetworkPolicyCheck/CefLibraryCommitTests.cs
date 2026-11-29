@@ -20,6 +20,7 @@ internal static class CefLibraryCommitTests
         internal int AnchorCalls;
         internal int StageCalls;
         internal byte[]? LastRead;
+        internal Action? OnStage, OnAnchor;
         public CefLibraryAnchorState ReadAnchor() => Anchor;
         public IEnumerable<string> ReadNames() => Files.Keys.Select(g => CefLibraryGenerationCatalog.Name(g))
             .Concat(Stage is null ? Array.Empty<string>() : new[] { CefLibraryGenerationCatalog.Name(StageGeneration, true) });
@@ -36,6 +37,7 @@ internal static class CefLibraryCommitTests
             if (Stage is not null || Files.ContainsKey(generation)) throw new IOException("collision");
             StageGeneration = generation;
             Stage = encoded.ToArray();
+            OnStage?.Invoke();
             if (Fault == "stage") throw new IOException("stage interruption");
             if (Fault == "revoke-stage") Current = false;
         }
@@ -53,10 +55,102 @@ internal static class CefLibraryCommitTests
             var candidate = key.ProposeAnchor(expected, published);
             if (Fault == "false-receipt") return true;
             Anchor = candidate;
+            OnAnchor?.Invoke();
             if (Fault == "anchor-interrupt") throw new IOException("anchor interruption");
             if (Fault == "revoke-committed") Current = false;
             return true;
         }
+    }
+
+    internal static async Task RunSerializedAsync()
+    {
+        var gate = new CefBrokerOperationGate();
+        var coordinator = new CefLibraryCommitCoordinator(gate);
+        var store = Guid.NewGuid();
+        byte[] root = RandomNumberGenerator.GetBytes(32);
+        byte[] blob = "serialized-fixture-root"u8.ToArray();
+        var genesis = CefLibraryAnchorState.CreateGenesis(store, blob);
+        try
+        {
+            using var key = CefLibraryKeyLease.Open(store, root, () => true);
+            var storage = new Storage(genesis, key);
+            using var canceledWait = new CancellationTokenSource();
+            bool authority = true;
+            int callbacks = 0;
+            CefLibraryCommitResult Commit(Func<bool> current)
+            {
+                callbacks++;
+                return new CefLibraryCommitTransaction().Commit(key, storage.Anchor, blob,
+                    "serialized payload"u8, storage, current);
+            }
+
+            // The same gate is already owned by a simulated broker operation.
+            await gate.WaitAsync();
+            try
+            {
+                var waiting = coordinator.CommitAsync(key, () => authority, Commit, canceledWait.Token);
+                Check(!waiting.IsCompleted && callbacks == 0, "Commit bypassed broker gate.");
+                canceledWait.Cancel();
+                Check(await waiting.WaitAsync(TimeSpan.FromSeconds(5)) == CefLibraryCommitResult.Refused &&
+                    callbacks == 0, "Canceled waiter entered commit.");
+                var revoked = coordinator.CommitAsync(key, () => authority, Commit);
+                authority = false;
+                gate.Release();
+                try
+                {
+                    Check(await revoked.WaitAsync(TimeSpan.FromSeconds(5)) == CefLibraryCommitResult.Refused &&
+                        callbacks == 0, "Queued commit ignored revoked authority.");
+                }
+                finally { await gate.WaitAsync(); }
+            }
+            finally { gate.Release(); }
+
+            authority = true;
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            storage.OnStage = () =>
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(5))) throw new IOException("Fixture stage timed out.");
+            };
+            var first = Task.Run(() => coordinator.CommitAsync(key, () => authority, Commit));
+            Task<CefLibraryCommitResult>? second = null;
+            try
+            {
+                Check(entered.Wait(TimeSpan.FromSeconds(5)), "First serialized commit never entered.");
+                second = coordinator.CommitAsync(key, () => authority, Commit);
+                Check(!second.IsCompleted && callbacks == 1, "Concurrent commit entered active storage.");
+            }
+            finally { release.Set(); }
+            Check(await first.WaitAsync(TimeSpan.FromSeconds(5)) == CefLibraryCommitResult.Committed &&
+                await second!.WaitAsync(TimeSpan.FromSeconds(5)) == CefLibraryCommitResult.Committed &&
+                callbacks == 2 && storage.Anchor.Generation == 2, "Serialized appends failed.");
+            storage.OnStage = null;
+
+            using var afterCommit = new CancellationTokenSource();
+            storage.OnAnchor = afterCommit.Cancel;
+            Check(await coordinator.CommitAsync(key, () => authority, Commit, afterCommit.Token) ==
+                CefLibraryCommitResult.Committed && storage.Anchor.Generation == 3,
+                "Cancellation after exact commit changed receipt.");
+            storage.OnAnchor = null;
+
+            using var duringStage = new CancellationTokenSource();
+            storage.OnStage = duringStage.Cancel;
+            Check(await coordinator.CommitAsync(key, () => authority, Commit, duringStage.Token) ==
+                CefLibraryCommitResult.RecoveryRequired && key.IsRevoked && storage.Stage is not null &&
+                storage.Anchor.Generation == 3, "Cancellation after stage did not preserve evidence.");
+            int before = callbacks;
+            using var fresh = CefLibraryKeyLease.Open(store, root, () => true);
+            Check(await coordinator.CommitAsync(fresh, () => true, _ => { callbacks++; return CefLibraryCommitResult.Committed; }) ==
+                CefLibraryCommitResult.RecoveryRequired && fresh.IsRevoked && callbacks == before,
+                "Quarantined coordinator admitted fresh key.");
+            // The original gate must not remain held after refusal/recovery.
+            using var gateTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await gate.WaitAsync(gateTimeout.Token);
+            gate.Release();
+        }
+        finally { CryptographicOperations.ZeroMemory(root); }
+        Console.WriteLine("PASS: serialized library commit, cancellation and terminal recovery quarantine");
     }
 
     internal static void Run()
