@@ -946,23 +946,23 @@ try
     // A closed existing stage must be refused by FILE_CREATE itself,
     // not merely by the exclusive share mode of another open handle.
     File.WriteAllText(GenerationPath(3, true), "closed-existing-stage");
-    Reject(() => CefProtectedDirectoryLease.LibraryStageFixture.Create(generationRoot, fixtureVolume,
+    Reject(() => CefProtectedDirectoryLease.LibraryStage.Create(generationRoot, fixtureVolume,
         () => fixtureStatus, () => authority, 3, "overwrite-attempt"u8));
     Check(File.ReadAllText(GenerationPath(3, true)) == "closed-existing-stage",
         "Relative create overwrote closed existing stage.");
     File.Delete(GenerationPath(3, true));
     Directory.CreateDirectory(GenerationPath(3, true));
-    Reject(() => CefProtectedDirectoryLease.LibraryStageFixture.Create(generationRoot, fixtureVolume,
+    Reject(() => CefProtectedDirectoryLease.LibraryStage.Create(generationRoot, fixtureVolume,
         () => fixtureStatus, () => authority, 3, "directory-overwrite-attempt"u8));
     Check(Directory.Exists(GenerationPath(3, true)), "Relative create replaced directory.");
     Directory.Delete(GenerationPath(3, true));
-    Reject(() => CefProtectedDirectoryLease.LibraryStageFixture.Create(generationRoot, fixtureVolume,
+    Reject(() => CefProtectedDirectoryLease.LibraryStage.Create(generationRoot, fixtureVolume,
         () => fixtureStatus, () => false, 3, "denied-create"u8));
     Check(!File.Exists(GenerationPath(3, true)), "Denied relative creation left a stage.");
-    using (var retainedStage = CefProtectedDirectoryLease.LibraryStageFixture.Create(generationRoot, fixtureVolume,
+    using (var retainedStage = CefProtectedDirectoryLease.LibraryStage.Create(generationRoot, fixtureVolume,
         () => fixtureStatus, () => authority, 3, "retained-stage"u8))
     {
-        Reject(() => CefProtectedDirectoryLease.LibraryStageFixture.Create(generationRoot, fixtureVolume,
+        Reject(() => CefProtectedDirectoryLease.LibraryStage.Create(generationRoot, fixtureVolume,
             () => fixtureStatus, () => authority, 3, "overwrite-attempt"u8));
         File.WriteAllText(GenerationPath(3), "competing-final");
         Reject(() => retainedStage.Publish());
@@ -973,7 +973,7 @@ try
     File.Delete(GenerationPath(3, true));
     File.Delete(GenerationPath(3));
     bool stageAuthority = true;
-    using (var revokedStage = CefProtectedDirectoryLease.LibraryStageFixture.Create(generationRoot, fixtureVolume,
+    using (var revokedStage = CefProtectedDirectoryLease.LibraryStage.Create(generationRoot, fixtureVolume,
         () => fixtureStatus, () => stageAuthority, 3, "revoked-stage"u8))
     {
         stageAuthority = false;
