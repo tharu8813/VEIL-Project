@@ -1557,7 +1557,15 @@ test('immutable library content authentication binds store, generation, previous
     assert.match(chain, /finally \{ CryptographicOperations.ZeroMemory\(transcript\); \}[\s\S]*?finally \{ CryptographicOperations.ZeroMemory\(payload\); \}/);
     assert.match(fixture, /unanchored suffix requires recovery[\s\S]*?pending stage cannot be replayed[\s\S]*?Payload = "altered"u8.ToArray\(\)[\s\S]*?PreviousTag = zero[\s\S]*?Tag = zero[\s\S]*?var fork = /);
     assert.doesNotMatch(chain, /\b(?:File|Directory|Path|Native|Protocol)\./);
-    assert.doesNotMatch(broker, /CefLibraryGenerationChain|CefLibraryGenerationAnchor/);
+    // Only the private broker commit entry may read the shared size limit.
+    // Keep all chain/anchor operations out of Broker.cs.
+    const sizeGuard = 'payload.Length is <= 0 or > CefLibraryGenerationChain.MaximumPayloadBytes';
+    const commitStart = broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(');
+    const commitEnd = broker.indexOf('private static string? LockCode', commitStart);
+    assert.ok(commitStart >= 0 && commitEnd > commitStart);
+    assert.ok(broker.slice(commitStart, commitEnd).includes(sizeGuard));
+    assert.equal(broker.split(sizeGuard).length, 2);
+    assert.doesNotMatch(broker.replace(sizeGuard, ''), /CefLibraryGenerationChain|CefLibraryGenerationAnchor/);
 });
 
 
