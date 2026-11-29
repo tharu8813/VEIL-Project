@@ -1241,7 +1241,10 @@ try
         {
             provision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true);
             provision.RequireEmptyLibraryForEnrollment();
-            Reject(() => Directory.Delete(recoveryRoot));
+            bool deleteDenied = false;
+            try { Directory.Delete(recoveryRoot); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { deleteDenied = true; }
+            Check(deleteDenied && Directory.Exists(recoveryRoot), "Retained generation directory was deleted.");
             Reject(() => provision.ProvisionLibraryGenerationRoot(fixtureUser.AccessToken, () => true));
         }
         Check(Directory.Exists(recoveryRoot), "Provisioned namespace was lost.");
