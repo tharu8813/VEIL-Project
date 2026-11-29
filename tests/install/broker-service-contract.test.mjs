@@ -98,3 +98,16 @@ test('review-bound enrollment approval is explicit create-only and never starts 
     assert.doesNotMatch(issuer + review, /ComputeSignature|CheckSignature\(\$true\)|Start-Service|Mount-DiskImage|CryptProtectData|Remove-Item|FileMode\]::OpenOrCreate/);
     assert.doesNotMatch(source, /approve-cef-library-enrollment/);
 });
+
+
+test('fresh installer and approval refuse existing recovery journal evidence', async () => {
+    const helper = await readFile('scripts/cef-library-preparation.ps1', 'utf8');
+    const native = await readFile('scripts/CefLibraryPreparation.cs', 'utf8');
+    const issuer = await readFile('scripts/approve-cef-library-enrollment.ps1', 'utf8');
+    assert.match(helper, /AnchorContainerExists\(\) -or\s*\[Veil.Install.LibraryPreparation\]::JournalContainerExists\(\)/);
+    assert.match(helper, /CreateAnchorContainer\(\)[\s\S]*?CreateJournalContainer\(\)[\s\S]*?RequireEmptyJournalContainer\(\)[\s\S]*?FileMode\]::CreateNew/);
+    assert.match(native, /JournalContainer = "VEIL.CefLibraryRecoveryJournals"/);
+    assert.match(native, /CreateJournalContainer\(\)[\s\S]*?RegCreateKeyEx\(software.Handle, JournalContainer,[\s\S]*?disposition != 1[\s\S]*?RegFlushKey\(key.Handle\)/);
+    assert.match(native, /RequireEmptyJournalContainer\(\)[\s\S]*?RegOpenKeyEx\(software.Handle, JournalContainer, OpenLink, Read64,[\s\S]*?ValidateDescriptor[\s\S]*?key.SubKeyCount != 0 \|\| key.ValueCount != 0/);
+    assert.match(issuer, /RequireEmptyAnchorContainer\(\)\s*\[Veil.Install.LibraryPreparation\]::RequireEmptyJournalContainer\(\)/);
+});
