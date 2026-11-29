@@ -2212,3 +2212,17 @@ test('protected journal registry is existing-only and shares anchor writer exclu
     assert.match(fixture, /Missing journal was silently created[\s\S]*?Journal cleared before independent anchor advanced[\s\S]*?Reopened journal lost evidence/);
     assert.doesNotMatch(broker + root + protocol, /RecoveryJournalLease/);
 });
+
+
+test('recovery journal enrollment requires fresh authority, exact genesis and create-only evidence', async () => {
+    const enrollment = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournalEnrollment.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryRecoveryJournalRegistryTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootEnrollment.cs', 'utf8');
+    assert.match(enrollment, /RequireSystem\(\);[\s\S]*?CefSystemBaselineWriterLock.AcquireLibraryAnchor\(\)[\s\S]*?RegistryHive.LocalMachine/);
+    assert.match(enrollment, /FixedTimeEquals\(expectedDigest, SHA256.HashData\(protectedRoot\)\)[\s\S]*?genesis.Matches\(ReadStableCore[\s\S]*?root.ValueCount != 0 \|\| root.SubKeyCount != 0[\s\S]*?CreateEnrollmentLeaf\(root, name, descriptor\)[\s\S]*?!freshAuthority\(\)[\s\S]*?leaf.SetValue\(RecoveryJournalValue,[\s\S]*?RegFlushKey\(leaf.Handle\)[\s\S]*?ReadEnrollmentJournal\(observed, fixtureSid\)/);
+    assert.match(enrollment, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?RegistryHive.CurrentUser[\s\S]*?#endif/);
+    assert.doesNotMatch(enrollment, /DeleteSubKey|DeleteValue|RegDelete/);
+    assert.match(fixture, /Partial enrollment was repaired[\s\S]*?Repeated journal enrollment accepted[\s\S]*?Repeated journal enrollment changed evidence/);
+    assert.doesNotMatch(broker + root, /EnrollRecoveryJournal\(/);
+});
