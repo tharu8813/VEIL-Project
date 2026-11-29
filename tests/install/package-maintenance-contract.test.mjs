@@ -243,3 +243,17 @@ test('VM broker owner evidence is observational, create-only and bound to retain
     assert.match(helper,/function Assert-VeilRecoveryOwnerVmEvidence[\s\S]*?intentSha256 -cne \$IntentSha256[\s\S]*?brokerCreatedFileTime -ne \$BrokerCreated[\s\S]*?ownerCreatedFileTime -ne \$OwnerCreated[\s\S]*?ownerSessionId -ne \$OwnerSession/);
     assert.doesNotMatch(evidence,/FileMode\.(Create\b|Truncate|Append)|NamedPipe|Unlock\(|Lock\(|Detach\(|owner.UserSid|owner.ImagePath/);
 });
+
+
+test('offline owner review checks exact evidence chain and never authorizes recovery', async () => {
+    const guest = await readFile('tests/vm/guest-cef-recovery-owner-vm-trial.ps1','utf8');
+    const review = await readFile('tests/vm/cef-recovery-owner-vm-review.ps1','utf8');
+    const entry = await readFile('tests/vm/review-cef-recovery-owner-vm-trial.ps1','utf8');
+    assert.match(guest,/brokerCreatedFileTime=\$brokerCreated;ownerCreatedFileTime=\$ownerCreated;ownerSessionId=\$ownerSession/);
+    assert.match(guest,/\$name -eq '03-stopped-verified.json'[\s\S]*?ownerObservationSha256[\s\S]*?Write-VeilRecoveryVmRecord/);
+    assert.match(entry,/IndependentlyVerifiedFinalSha256[\s\S]*?Test-VeilOwnerReviewBundle/);
+    assert.match(review,/FileMode\]::Open,[\s\S]*?FileAccess\]::Read,[\s\S]*?Get-VeilOwnerReviewDigest \$bytes/);
+    assert.match(review,/Unexpected owner review inventory[\s\S]*?Independent final digest mismatch[\s\S]*?Trial context mismatch[\s\S]*?ownerObservationSha256 -cne \$observed.sha256[\s\S]*?brokerEvidenceSha256 -cne \$receipt.sha256[\s\S]*?Assert-VeilRecoveryOwnerVmEvidence[\s\S]*?Review evidence changed during collection/);
+    assert.match(review,/consistent=\$true;finalSha256=\$final.sha256;independentAuthorityProof=\$false;[\s\S]*?recoveryTest='NOT RUN';startupEnabled=\$false/);
+    assert.doesNotMatch(review+entry,/Set-Service|Start-Service|Stop-Service|Start-Process|WriteAllBytes|FileMode\]::Create|Set-Content|Remove-Item|--cef-recovery-finalize|--cef-recovery-export/);
+});
