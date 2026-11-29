@@ -804,3 +804,47 @@ try {
 } finally {
     if (Test-Path -LiteralPath $unsignedRoot) { Remove-Item -LiteralPath $unsignedRoot -Recurse -Force }
 }
+
+
+# A signed review's historical digest must bind the actual retained summary.
+$historyRoot = Join-Path ([IO.Path]::GetTempPath()) ('veil-history-binding-'+[guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory($historyRoot)
+    $summaryPath = Join-Path $historyRoot 'summary.txt'
+    $summaryBytes = [Text.Encoding]::UTF8.GetBytes('synthetic historical summary')
+    [IO.File]::WriteAllBytes($summaryPath,$summaryBytes)
+    $summaryPin = Get-VeilOwnerReviewDigest $summaryBytes
+    $boundReview = New-VeilUnsignedLibraryReview ([guid]::NewGuid()) ('a'*64) ('b'*64) $summaryPin
+    $summaryStream = [IO.File]::Open($summaryPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        Assert-VeilLibraryHistoricalEvidence $boundReview $summaryStream $summaryPin
+        Assert-VeilLibraryHistoricalEvidence $boundReview $summaryStream $summaryPin
+        Check ($summaryStream.CanRead) 'history binding repeat reads retained stream'
+        Check (Refused { Assert-VeilLibraryHistoricalEvidence $boundReview $summaryStream ('c'*64) }) 'wrong independent evidence pin refused'
+        Check (Refused { Assert-VeilLibraryHistoricalEvidence $boundReview $summaryStream ('0'*64) }) 'zero evidence pin refused'
+        $badReview = [byte[]]$boundReview.Clone()
+        $badReview[119] = $badReview[119] -bxor 1
+        Check (Refused { Assert-VeilLibraryHistoricalEvidence $badReview $summaryStream $summaryPin }) 'mismatched signed historical digest refused'
+        $badReview = [byte[]]$boundReview.Clone()
+        $badReview[0] = 0
+        Check (Refused { Assert-VeilLibraryHistoricalEvidence $badReview $summaryStream $summaryPin }) 'wrong review domain refused'
+        Check (Refused { Assert-VeilLibraryHistoricalEvidence ([byte[]]::new(119)) $summaryStream $summaryPin }) 'short review refused'
+        Check (Refused {
+            $writer = [IO.File]::Open($summaryPath,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+            $writer.Dispose()
+        }) 'retained evidence denies competing writer'
+    } finally { $summaryStream.Dispose() }
+    foreach ($size in @(0,16777217)) {
+        $writer = [IO.File]::Open($summaryPath,[IO.FileMode]::Open,[IO.FileAccess]::Write)
+        try { $writer.SetLength($size) } finally { $writer.Dispose() }
+        $summaryStream = [IO.File]::OpenRead($summaryPath)
+        try { Check (Refused { Assert-VeilLibraryHistoricalEvidence $boundReview $summaryStream $summaryPin }) "invalid history size refused: $size" }
+        finally { $summaryStream.Dispose() }
+    }
+    [IO.File]::WriteAllText($summaryPath,'changed summary')
+    $summaryStream = [IO.File]::OpenRead($summaryPath)
+    try { Check (Refused { Assert-VeilLibraryHistoricalEvidence $boundReview $summaryStream $summaryPin }) 'changed actual summary refused' }
+    finally { $summaryStream.Dispose() }
+} finally {
+    if (Test-Path -LiteralPath $historyRoot) { Remove-Item -LiteralPath $historyRoot -Recurse -Force }
+}
