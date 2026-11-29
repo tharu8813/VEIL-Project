@@ -79,7 +79,62 @@ internal static class CefRecoveryVmGate
         Native.RequireCanonicalSingleLinkImage(image.SafeFileHandle, dll);
         Native.RequireCanonicalSingleLinkImage(approval.SafeFileHandle, marker);
         AdminOnlyFile.RequireProtectedExecutable(marker);
+        RequireOwnerPublication();
         RequireOffline();
+    }
+
+    // A broker-only identity trial is allowed before owner publication.
+    // Once any owner publication remnant exists, require the completed
+    // binding and exact installed registration/apphost before starting.
+    private static void RequireOwnerPublication()
+    {
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL");
+        string stage = Path.Combine(pf, "VEIL.recovery-vm-owner-staging");
+        string original = Path.Combine(pf, "VEIL.recovery-vm-original-desktop");
+        string journal = Path.Combine(data, "library-recovery-vm-owner-publication");
+        bool staged = Exists(stage), retained = Exists(original), recorded = Exists(journal);
+        if (!staged && !retained && !recorded) return;
+        if (staged || !retained || !recorded)
+            throw new UnauthorizedAccessException("Incomplete VM owner publication.");
+        string binding = Path.Combine(journal, "03-binding.bin");
+        string config = Path.Combine(data, "broker.json");
+        string client = Path.Combine(pf, "VEIL", "Desktop", "Veil.Desktop.exe");
+        foreach (string path in new[] { binding, config, client })
+            AdminOnlyFile.RequireProtectedExecutable(path);
+        using var record = new FileStream(binding, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var registration = new FileStream(config, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var apphost = new FileStream(client, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Native.RequireCanonicalSingleLinkImage(record.SafeFileHandle, binding);
+        Native.RequireCanonicalSingleLinkImage(registration.SafeFileHandle, config);
+        Native.RequireCanonicalSingleLinkImage(apphost.SafeFileHandle, client);
+        if (record.Length != 72 || registration.Length is <= 0 or > 65536 || apphost.Length is <= 0 or > 67108864)
+            throw new UnauthorizedAccessException("Invalid VM owner binding size.");
+        byte[] bytes = new byte[72];
+        record.ReadExactly(bytes);
+        if (record.ReadByte() != -1 || !bytes.AsSpan(0, 8).SequenceEqual("VEILVMO1"u8) ||
+            !CryptographicOperations.FixedTimeEquals(bytes.AsSpan(8, 32), SHA256.HashData(registration)) ||
+            !CryptographicOperations.FixedTimeEquals(bytes.AsSpan(40, 32), SHA256.HashData(apphost)))
+            throw new UnauthorizedAccessException("VM owner binding mismatch.");
+        Native.RequireCanonicalSingleLinkImage(record.SafeFileHandle, binding);
+        Native.RequireCanonicalSingleLinkImage(registration.SafeFileHandle, config);
+        Native.RequireCanonicalSingleLinkImage(apphost.SafeFileHandle, client);
+        if (Exists(stage) || !Exists(original) || !Exists(journal))
+            throw new UnauthorizedAccessException("VM owner publication changed.");
+    }
+
+    private static bool Exists(string path)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+                (attributes & FileAttributes.Directory) == 0)
+                throw new UnauthorizedAccessException("Unexpected VM publication path.");
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
     }
 
     private static void RequireOffline()
