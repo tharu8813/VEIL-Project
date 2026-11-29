@@ -2368,3 +2368,20 @@ test('recovery package custody keeps detached signatures and pinned trust live t
     assert.doesNotMatch(broker + protocol, /CefLibraryRecoveryPackageLease|CefLibraryPackagedRecoveryClaim/);
     assert.match(fixture, /Missing package was created[\s\S]*?Invalid package evidence changed[\s\S]*?FileAccess.Write[\s\S]*?Changed trust accepted package signature/);
 });
+
+
+test('signed recovery finalization mutates only journal after exact one-shot claim and retained evidence', async () => {
+    const finalization = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryFinalization.cs', 'utf8');
+    const portable = await readFile('tests/security/NetworkPolicyCheck/CefLibraryRecoveryFinalizationTests.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryJournalCrashFixture.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(finalization, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?CefLibraryRecoveryDisposition.ArmedAnchored[\s\S]*?package.Require\(pin, registered, reviewed\)/);
+    assert.match(finalization, /new CleanProjection\(evidenceStorage, journal, anchor, before, after\)[\s\S]*?!Same\(Observe\(\), reviewed\)[\s\S]*?CefLibraryPackagedRecoveryClaim\(\).Claim[\s\S]*?claimed = true;[\s\S]*?claims.ReadRecord\(slot\)[\s\S]*?journalAttempted = true;[\s\S]*?journal.ReplaceFlushed\(before, after\)[\s\S]*?Same\(observedClean, projected\)[\s\S]*?Finalized/);
+    assert.match(finalization, /finally \{ key.Revoke\(\); \}/);
+    assert.equal([...finalization.matchAll(/journal\.ReplaceFlushed\(/g)].length, 1);
+    assert.doesNotMatch(finalization, /AdvanceAnchor\(|PublishNew\(|StageNew\(|File\.|Directory\.|DeleteSubKey|SetValue\(/);
+    assert.doesNotMatch(broker + protocol, /CefLibraryRecoveryFinalization/);
+    assert.match(portable, /Finalization receipt mismatch[\s\S]*?Finalization changed immutable evidence[\s\S]*?Fresh finalization replay changed persistent evidence/);
+    assert.match(fixture, /RecoveryReviewerTrustLease.OpenFixture[\s\S]*?CefLibraryRecoveryPackageLease.OpenFixture[\s\S]*?RecoveryClaimLease.OpenFixture[\s\S]*?Signed native crash finalization failed[\s\S]*?Native finalization modified generation bytes[\s\S]*?Fresh child could not append after signed finalization/);
+});
