@@ -20,7 +20,7 @@ internal interface ICefLibraryCommitStorage
     bool AdvanceAnchor(CefLibraryAnchorState expected, ReadOnlySpan<byte> published);
 }
 
-internal enum CefLibraryCommitResult { Refused, Committed, RecoveryRequired }
+internal enum CefLibraryCommitResult { Refused, Committed, RecoveryRequired, CommittedRecoveryRequired }
 
 // One attempt only. Any uncertain or partial write requires independent
 // recovery, even if the next open happens to find a consistent store.
@@ -154,7 +154,7 @@ internal sealed class CefLibraryCommitCoordinator(CefBrokerOperationGate gate, F
         try
         {
             var result = commit(Current);
-            if (result == CefLibraryCommitResult.RecoveryRequired) recoveryRequired = true;
+            if (result is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired) recoveryRequired = true;
             return result;
         }
         catch { recoveryRequired = true; throw; }
@@ -184,7 +184,7 @@ internal sealed class CefLibraryCommitCoordinator(CefBrokerOperationGate gate, F
             try
             {
                 var result = commit(Current);
-                if (result == CefLibraryCommitResult.RecoveryRequired)
+                if (result is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired)
                 {
                     recoveryRequired = true;
                     key.Revoke();
