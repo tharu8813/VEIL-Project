@@ -884,6 +884,32 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { admission?.Retire(); }
     }
 
+    // Dormant single-connection service endpoint. A later reviewed service
+    // lifecycle must own and drain this task; never start it from RunAsync.
+    private async Task ServeRecoveryMaintenanceOnceAsync(CancellationToken stop)
+    {
+        using var pipe = CefRecoveryMaintenanceTransport.CreateInstalled();
+        await pipe.WaitForConnectionAsync(stop).ConfigureAwait(false);
+        byte[] request = await CefRecoveryMaintenanceTransport.ReadRequestAsync(pipe, stop).ConfigureAwait(false);
+        using var connection = CefRecoveryMaintenanceConnection.Open(pipe, request);
+        var operation = connection.Operation;
+        CefRecoveryMaintenanceReply reply;
+        try
+        {
+            var result = await DispatchRecoveryMaintenanceAsync(connection, stop).ConfigureAwait(false);
+            reply = CefRecoveryMaintenanceReply.FromResult(operation, result.Export, result.Finalization);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // The dispatcher may have persisted a claim or journal before
+            // throwing. Never advertise a safe retry after that boundary.
+            reply = CefRecoveryMaintenanceReply.FromResult(operation, null,
+                operation == CefRecoveryMaintenanceOperation.Finalize
+                    ? CefLibraryRecoveryFinalizationResult.CompletionUncertain : null);
+        }
+        await CefRecoveryMaintenanceTransport.WriteReplyAsync(pipe, reply).ConfigureAwait(false);
+    }
+
     private static string? LockCode(LockResult result) => result switch
     {
         LockResult.Locked => null,
