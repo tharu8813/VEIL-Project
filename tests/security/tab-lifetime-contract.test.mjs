@@ -1054,3 +1054,16 @@ test('CEF development windows share a single session and drain only their own vi
     assert.match(cefTabbed, /if \(!IsFixture \|\| !ReferenceEquals\(source, root\)\) return;\s*foreach \(var host in hosts\.ToArray\(\)\)\s*if \(!ReferenceEquals\(host, source\)\) host\.BeginShutdown\(\);/);
     assert.match(cefTabbed, /fixtureChild = session\.OpenWindow\(this\);[\s\S]*?fixtureChild\.window\.Close\(\);[\s\S]*?!session\.Contains\(closedChild\) && CefNative\.VeilCefClosed\(fixtureChildId\) != 0[\s\S]*?Closing a second window drained its native view and preserved the first window/);
 });
+
+
+test('CEF window reparent probe observes exact HWND identity without transferring tab ownership', () => {
+    assert.match(cefView, /internal bool HasObservedWindowParent\(ulong id, nint child, Window expectedWindow\)[\s\S]*?NativeHandle == id && hwnd == child && Handle == child &&[\s\S]*?CefNative\.IsWindow\(child\) && CefNative\.IsWindow\(parent\) &&\s*CefNative\.GetParent\(child\) == parent &&\s*PresentationSource\.FromVisual\(this\) is HwndSource source && source\.Handle == parent;/);
+    assert.match(cefTabbed, /private bool ProbeFixtureWindowReparent\(TabbedDevelopmentHost source, Tab tab\)[\s\S]*?if \(fixture is null \|\| !session\.IsFixture[\s\S]*?source\.fixture is not null[\s\S]*?tab\.PendingNavigationId != 0[\s\S]*?return false;/);
+    const probe = cefTabbed.slice(cefTabbed.indexOf('private bool ProbeFixtureWindowReparent('), cefTabbed.indexOf('private bool AcceptTabEvent('));
+    assert.match(probe, /if \(!tab\.View\.HasObservedWindowParent\(id, child, source\.window\)\) return false;/);
+    assert.match(probe, /element\.Visibility = Visibility\.Hidden;\s*source\.pages\.Children\.Remove\(element\);\s*pages\.Children\.Add\(element\);\s*observed = tab\.View\.HasObservedWindowParent\(id, child, window\)/);
+    assert.match(probe, /finally\s*\{\s*if \(pages\.Children\.Contains\(element\)\) pages\.Children\.Remove\(element\);\s*if \(!source\.pages\.Children\.Contains\(element\)\) source\.pages\.Children\.Add\(element\);\s*element\.Visibility = visibility;/);
+    assert.match(probe, /return observed && tab\.View\.HasObservedWindowParent\(id, child, source\.window\)[\s\S]*?CefNative\.VeilCefLiveViewCount\(\) == live[\s\S]*?!tabs\.Contains\(tab\) && source\.tabs\.Contains\(tab\);/);
+    assert.doesNotMatch(probe, /VeilCefPump\(|await\b|\.Dispose\(|CreateView\(|\.Navigate\(|SetParent\(|tabs\.(?:Add|Remove|Insert)\(/);
+    assert.match(cefTabbed, /phase == 106[\s\S]*?!ProbeFixtureWindowReparent\(fixtureChild, movingTab\)[\s\S]*?phase = 107;[\s\S]*?phase == 107[\s\S]*?!restoredTab\.View\.HasObservedWindowParent\(fixtureChildId, fixtureChildHwnd, fixtureChild\.window\)[\s\S]*?Offscreen HWND reparent round trip preserved native view and loaded page/);
+});
