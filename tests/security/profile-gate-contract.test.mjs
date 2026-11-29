@@ -2335,3 +2335,20 @@ test('signed recovery review binds independently trusted key and consumes eviden
     assert.match(portable, /Claim receipt mismatch[\s\S]*?Claim transaction reused[\s\S]*?Re-signed approval bypassed consumed evidence slot/);
     assert.match(windows, /Missing claim container was created[\s\S]*?Interrupted claim slot lost[\s\S]*?Fresh registry lease reused claim[\s\S]*?Fresh claim attempt altered evidence/);
 });
+
+
+test('recovery reviewer trust uses separate protected read-only registry custody', async () => {
+    const trust = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryReviewerTrust.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryRecoveryReviewerTrustTests.cs', 'utf8');
+    const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(trust, /RequireSystem\(\);[\s\S]*?AcquireLibraryAnchor\(\)[\s\S]*?OpenCore\(RegistryHive.LocalMachine, TrustRoot/);
+    assert.match(trust, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?OpenCore\(RegistryHive.CurrentUser[\s\S]*?#endif/);
+    assert.match(trust, /RequireProtected\(leaf, sid\)[\s\S]*?RegQueryValueExW\(leaf.Handle, PinValue[\s\S]*?type != 3 \|\| size != 32/);
+    assert.match(trust, /FixedTimeEquals\(pin, ReadPin\(leaf, sid\)\)[\s\S]*?FixedTimeEquals\(pin, ReadPin\(freshLeaf, sid\)\)[\s\S]*?FixedTimeEquals\(pin, ReadPin\(leaf, sid\)\)/);
+    assert.doesNotMatch(trust, /SetValue\(|CreateSubKey|RegCreateKey|DeleteSubKey|DeleteValue/);
+    assert.doesNotMatch(broker + protocol, /RecoveryReviewerTrustLease|ReadTrustedDigest/);
+    assert.match(fixture, /Missing trust container was created[\s\S]*?Trust pin was externally mutable[\s\S]*?CefLibrarySignedRecoveryReview.Require[\s\S]*?Sign\(untrusted\)/);
+    assert.match(program, /CefLibraryRecoveryReviewerTrustTests.Run\(\)/);
+});
