@@ -83,6 +83,19 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
     internal bool IsSlotReleased => disposed && NativeHandle == 0 &&
         (retiredHandle == 0 || CefNative.VeilCefClosed(retiredHandle) != 0);
     internal ulong NativeHandle { get; private set; }
+
+    // Read-only observation of the existing WPF wrapper HWND and its parent.
+    internal bool HasObservedWindowParent(ulong id, nint child, Window expectedWindow)
+    {
+        Dispatcher.VerifyAccess();
+        nint parent = new WindowInteropHelper(expectedWindow).Handle;
+        return !disposed && id != 0 && child != 0 && parent != 0 &&
+            NativeHandle == id && hwnd == child && Handle == child &&
+            CefNative.VeilCefClosed(id) == 0 &&
+            CefNative.IsWindow(child) && CefNative.IsWindow(parent) &&
+            CefNative.GetParent(child) == parent &&
+            PresentationSource.FromVisual(this) is HwndSource source && source.Handle == parent;
+    }
     private readonly CefNative.BeforeBrowse onStarting;
     private readonly CefNative.NavigationComplete onCompleted;
     private readonly CefNative.PageStateChanged onPageStateChanged;
@@ -782,4 +795,9 @@ internal static class CefNative
         uint style, int x, int y, int width, int height, nint parent,
         nint menu, nint instance, nint parameter);
     [DllImport("user32.dll")] internal static extern int DestroyWindow(nint hwnd);
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsWindow(nint hwnd);
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern nint GetParent(nint hwnd);
 }
