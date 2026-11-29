@@ -18,6 +18,21 @@ internal static class CefLibraryEnrollmentApproval
             throw new InvalidDataException("Invalid independent library enrollment approval.");
     }
 
+    // The reviewed record is retained alongside the administrator-issued
+    // approval. This is byte binding, not a substitute for freshness authority.
+    internal const int ReviewSize = 120;
+    internal static void RequireReview(ReadOnlySpan<byte> approval, ReadOnlySpan<byte> review,
+        Guid store, ReadOnlySpan<byte> registration)
+    {
+        Require(approval, store, registration);
+        if (review.Length != ReviewSize || !review[..8].SequenceEqual("VEILREV1"u8) ||
+            !review.Slice(8, 48).SequenceEqual(approval.Slice(8, 48)) ||
+            review.Slice(56, 32).IndexOfAnyExcept((byte)0) < 0 ||
+            review.Slice(88, 32).IndexOfAnyExcept((byte)0) < 0 ||
+            !CryptographicOperations.FixedTimeEquals(approval[56..], SHA256.HashData(review)))
+            throw new InvalidDataException("Enrollment review does not match approval.");
+    }
+
     // The claim is a durable tombstone, not an enrollment success receipt.
     // It is never deleted or reset by this subsystem.
     internal static byte[] Claim(ReadOnlySpan<byte> approval)
