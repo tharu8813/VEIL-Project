@@ -383,6 +383,137 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
     }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
+    // Test-only one-shot stage. Create by canonical path under a retained
+    // directory, then write, flush, rename and read back the same handle.
+    // Not an installed writer: relative creation, ancestor custody and
+    // real protection/durability must still be established separately.
+    internal sealed class LibraryStageFixture : IDisposable
+    {
+        private readonly CefProtectedDirectoryLease directory;
+        private readonly SafeFileHandle source;
+        private readonly Func<BackendStatus> readStatus;
+        private readonly Func<bool> current;
+        private readonly int generation;
+        private bool attempted, published, retired, disposed;
+
+        private LibraryStageFixture(CefProtectedDirectoryLease directory, SafeFileHandle source,
+            Func<BackendStatus> readStatus, Func<bool> current, int generation)
+        {
+            this.directory = directory;
+            this.source = source;
+            this.readStatus = readStatus;
+            this.current = current;
+            this.generation = generation;
+        }
+
+        private string ExpectedPath => Path.Combine(directory.path,
+            CefLibraryGenerationCatalog.Name(generation, staged: !published));
+
+        private void RequireCurrent()
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (retired || !current()) throw new UnauthorizedAccessException("Stage authority lost.");
+            directory.RequireCurrent(readStatus);
+            RequireRegularFile(source, ExpectedPath, directory.volume);
+            if (!current()) throw new UnauthorizedAccessException("Stage authority changed.");
+        }
+
+        internal static LibraryStageFixture Create(string root, string volume,
+            Func<BackendStatus> readStatus, Func<bool> current, int generation, ReadOnlySpan<byte> encoded)
+        {
+            if (!Environment.Is64BitProcess || !current() ||
+                encoded.Length is <= 0 or > CefLibraryGenerationEnvelope.MaximumEncodedBytes)
+                throw new UnauthorizedAccessException("Stage creation unavailable.");
+            string name = CefLibraryGenerationCatalog.Name(generation, staged: true);
+            var directory = Open(root, volume, readStatus);
+            SafeFileHandle? source = null;
+            try
+            {
+                directory.RequireCurrent(readStatus);
+                if (!current()) throw new UnauthorizedAccessException("Stage creation authority lost.");
+                // GENERIC_READ | GENERIC_WRITE | DELETE, CREATE_NEW, no
+                // sharing, OPEN_REPARSE_POINT. Never truncate an old stage.
+                source = CreateFileW(Path.Combine(root, name), 0xC0010000, FileShare.None,
+                    IntPtr.Zero, FileMode.CreateNew, 0x00200000, IntPtr.Zero);
+                if (source.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                var stage = new LibraryStageFixture(directory, source, readStatus, current, generation);
+                stage.RequireCurrent();
+                RandomAccess.Write(source, encoded, 0);
+                RandomAccess.FlushToDisk(source);
+                stage.RequireCurrent();
+                return stage;
+            }
+            catch
+            {
+                source?.Dispose();
+                directory.Dispose();
+                throw; // preserve any created stage; never delete or retry
+            }
+        }
+
+        internal void Publish()
+        {
+            if (attempted) throw new InvalidOperationException("Stage publication already attempted.");
+            attempted = true;
+            try
+            {
+                RequireCurrent();
+                byte[] name = Encoding.Unicode.GetBytes(CefLibraryGenerationCatalog.Name(generation));
+                byte[] buffer = new byte[24 + name.Length]; // ReplaceIfExists=false
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(16, 4), name.Length);
+                name.CopyTo(buffer, 20);
+                int status = NtSetInformationFile(source, out _, buffer, (uint)buffer.Length, 10);
+                if (status != 0)
+                    throw new Win32Exception(unchecked((int)RtlNtStatusToDosError(status)), "Stage publication refused.");
+                published = true;
+                RequireCurrent();
+                RandomAccess.FlushToDisk(source);
+                RequireCurrent();
+            }
+            catch { retired = true; throw; }
+        }
+
+        internal byte[] ReadPublished(int expectedGeneration)
+        {
+            byte[]? bytes = null;
+            try
+            {
+                if (!published || expectedGeneration != generation)
+                    throw new InvalidDataException("Unexpected retained publication generation.");
+                RequireCurrent();
+                long size = RandomAccess.GetLength(source);
+                if (size is <= 0 or > CefLibraryGenerationEnvelope.MaximumEncodedBytes)
+                    throw new InvalidDataException("Invalid retained publication size.");
+                bytes = new byte[(int)size];
+                int offset = 0;
+                while (offset < bytes.Length)
+                {
+                    int count = RandomAccess.Read(source, bytes.AsSpan(offset), offset);
+                    if (count == 0) throw new EndOfStreamException("Short retained publication.");
+                    offset += count;
+                }
+                if (RandomAccess.GetLength(source) != size)
+                    throw new InvalidDataException("Retained publication size changed.");
+                RequireCurrent();
+                return bytes;
+            }
+            catch
+            {
+                retired = true;
+                if (bytes is not null) System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = retired = true;
+            try { source.Dispose(); }
+            finally { directory.Dispose(); }
+        }
+    }
+
     // Synthetic Windows handle experiment only. Not compiled in the broker.
     // This is a first-publication primitive, never a replace-existing API.
     // Retain a data-access directory handle and a DELETE-capable source
