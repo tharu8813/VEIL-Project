@@ -1175,3 +1175,19 @@ test('CEF fixture library pages share bounded in-memory collections and reject s
     const library = cefTabbed.slice(cefTabbed.indexOf('private static bool IsLibraryRoute'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
     assert.doesNotMatch(library, /CefNative\.|\.Navigate\(|ShowInternalHtml\(|File\.|Directory\./);
 });
+
+
+test('CEF appearance preferences are session-only and apply to current and future windows', () => {
+    assert.match(cefTabbed, /private sealed record ChromePreferences\(bool CompactTabs = false, bool ShowZoomControls = true\);/);
+    assert.match(cefTabbed, /internal ChromePreferences Preferences \{ get; private set; \} = new\(\);/);
+    assert.match(cefTabbed, /internal bool TrySetChromePreferences\(TabbedDevelopmentHost source, Tab tab, object epoch,\s*ChromePreferences requested\)[\s\S]*?app.Dispatcher.VerifyAccess\(\);[\s\S]*?!source.IsCurrentInternalRender\(tab, "veil:\/\/settings", epoch\)[\s\S]*?!source.CanShowInternalPage\(tab\)\) return false;[\s\S]*?Preferences = requested;[\s\S]*?if \(host.shuttingDown \|\| host.windowClosed\) continue;\s*host.ApplyChromePreferences\(\);[\s\S]*?host.RenderInternalPage\(selected\);/);
+    assert.match(cefTabbed, /window.Closed \+= \(_, _\) => windowClosed = true;\s*ApplyChromePreferences\(\);/);
+    assert.match(cefTabbed, /var header = new Button \{ Content = "New tab" \};\s*ApplyTabWidth\(header\);/);
+    assert.match(cefTabbed, /private void ApplyTabWidth\(Button header\)[\s\S]*?header.MinWidth = 72;\s*header.MaxWidth = 160;[\s\S]*?header.MaxWidth = 240;\s*header.MinWidth = 95;/);
+    assert.match(cefTabbed, /private void ApplyChromePreferences\(\)\s*\{\s*foreach \(var tab in tabs\) ApplyTabWidth\(tab.Header\);[\s\S]*?zoomOut.Visibility = zoomIn.Visibility = zoomLabel.Visibility = zoomReset.Visibility = visibility;/);
+    assert.match(cefTabbed, /button.Click \+= \(_, _\) => session.TrySetChromePreferences\(this, tab, epoch, next\);/);
+    assert.match(cefTabbed, /if \(url == "veil:\/\/settings"\) RenderChromePreferences\(details, tab, epoch\);/);
+    assert.match(cefTabbed, /compactButton.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*staleZoom.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?childTab.Header.MaxWidth != 160[\s\S]*?fixtureChild.zoomReset.Visibility != Visibility.Collapsed[\s\S]*?resetButton.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Session appearance updated both windows and refused stale controls then reset defaults/);
+    const appearance = cefTabbed.slice(cefTabbed.indexOf('private void ApplyTabWidth('), cefTabbed.indexOf('private static bool IsLibraryRoute'));
+    assert.doesNotMatch(appearance, /CefNative\.|\.Navigate\(|File\.|Directory\.|NetworkSettings|ShowInternalHtml/);
+});
