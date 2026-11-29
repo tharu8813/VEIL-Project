@@ -143,6 +143,30 @@ internal sealed class CefLibraryRegistrationLease : IDisposable
         catch { retired = true; throw; }
     }
 
+    // Explicit internal enrollment only. The caller must independently prove
+    // historical freshness and hold the shared broker gate throughout.
+    // The installed registration and empty namespace are NOT such proof.
+    internal CefLibraryEnrollmentResult EnrollExplicitly(Action requireEmptyProfile, Func<bool> freshAuthority)
+    {
+        ArgumentNullException.ThrowIfNull(requireEmptyProfile);
+        ArgumentNullException.ThrowIfNull(freshAuthority);
+        RequireCurrent();
+        bool Fresh()
+        {
+            RequireCurrent();
+            if (!freshAuthority()) return false;
+            requireEmptyProfile();
+            RequireCurrent();
+            return freshAuthority();
+        }
+        try
+        {
+            if (!Fresh()) return CefLibraryEnrollmentResult.Refused;
+            return CefLibraryProtectedRootLease.EnrollInstalled(store, Fresh);
+        }
+        finally { retired = true; }
+    }
+
     public void Dispose()
     {
         if (disposed) return;
