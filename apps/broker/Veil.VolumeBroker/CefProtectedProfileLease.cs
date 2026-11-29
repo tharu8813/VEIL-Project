@@ -559,6 +559,35 @@ internal sealed class CefProtectedProfileLease : IDisposable
             catch { accessVerified = false; owner.retired = true; key.Revoke(); throw; }
         }
 
+        // One verified read-only generation snapshot for the entire
+        // recovery operation. No stage or append access is granted.
+        internal CefLibraryRecoveryFinalizationResult FinalizeEvidence(CefLibraryKeyLease key, Guid store,
+            ReadOnlySpan<byte> protectedRoot,
+            Func<CefLibraryAnchorState> readAnchor, ICefLibraryRecoveryJournalStorage journal,
+            Func<CefLibraryRecoveryEvidence, ICefLibraryRecoveryEvidenceStorage, Func<bool>, CefLibraryRecoveryFinalizationResult> run,
+            Func<bool> current)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            try
+            {
+                RequireCurrent();
+                if (!accessVerified) throw new UnauthorizedAccessException("Recovery evidence user access not verified.");
+                accessVerified = false;
+                bool Current()
+                {
+                    if (!current()) return false;
+                    RequireCurrent();
+                    return current();
+                }
+                var storage = new EvidenceStorage(snapshot, readAnchor, journal.ReadRecord);
+                var reviewed = CefLibraryRecoveryInspector.Inspect(key, store, protectedRoot, storage, Current);
+                if (reviewed?.Disposition != CefLibraryRecoveryDisposition.ArmedAnchored)
+                    return CefLibraryRecoveryFinalizationResult.Refused;
+                return run(reviewed, storage, Current);
+            }
+            finally { accessVerified = false; owner.retired = true; key.Revoke(); }
+        }
+
         private sealed class EvidenceStorage(CefProtectedDirectoryLease.LibraryRecoverySnapshot snapshot,
             Func<CefLibraryAnchorState> readAnchor, Func<byte[]?> readJournal) : ICefLibraryRecoveryEvidenceStorage
         {
