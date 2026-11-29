@@ -19,6 +19,7 @@ internal sealed class CefProtectedProfileLease : IDisposable
     private readonly List<CefProtectedDirectoryLease> directories;
     private readonly CefProtectedDirectoryLease.RegularFilePin? log;
     private CefProtectedDirectoryLease.ExclusiveProfileLock? profileLock;
+    private CefProtectedDirectoryLease? provisionedLibrary;
     private bool retired;
     private bool disposed;
 
@@ -214,6 +215,7 @@ internal sealed class CefProtectedProfileLease : IDisposable
         {
             RequireAuthority(volume, readStatus, authorityCurrent);
             foreach (var directory in directories) directory.RequireCurrent(readStatus);
+            provisionedLibrary?.RequireCurrent(readStatus);
             profileLock?.RequireCurrent(readStatus);
             RequireLog();
             InspectExistingTree();
@@ -226,6 +228,47 @@ internal sealed class CefProtectedProfileLease : IDisposable
             retired = true;
             throw;
         }
+    }
+
+    // Explicit provisioning only. This callback must represent independent
+    // approval custody, not absence of files. The broker does not call this
+    // path until that custody can span provisioning and enrollment.
+    internal void ProvisionLibraryGenerationRoot(SafeAccessTokenHandle access, Func<bool> approved)
+    {
+        ArgumentNullException.ThrowIfNull(approved);
+        CefProtectedDirectoryLease? created = null;
+        try
+        {
+            RequireCurrent();
+            if (profileLock is null || provisionedLibrary is not null || !approved())
+                throw new UnauthorizedAccessException("Explicit library provisioning unavailable.");
+            RequireUserAccess(access);
+            void RequireNoLegacy()
+            {
+                if (Directory.EnumerateFileSystemEntries(layout.EngineRoot).Any(path =>
+                    string.Equals(path, layout.LibraryFile, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(path, layout.LibraryStageFile, StringComparison.OrdinalIgnoreCase)))
+                    throw new UnauthorizedAccessException("Existing legacy library evidence requires recovery.");
+            }
+            RequireNoLegacy();
+            RequireCurrent();
+            if (!approved()) throw new UnauthorizedAccessException("Provisioning approval lost.");
+            // Only the native relative create and user-access probe are
+            // impersonated. Backend and approval checks remain outside.
+            created = WindowsIdentity.RunImpersonated(access,
+                () => directories[^4].CreateLibraryGenerationChild());
+            created.RequireCurrent(readStatus);
+            RequireNoLegacy();
+            RequireCurrent();
+            if (!approved() || Directory.EnumerateFileSystemEntries(layout.LibraryGenerationRoot).Any())
+                throw new UnauthorizedAccessException("New library namespace is not authorized and empty.");
+            provisionedLibrary = created;
+            created = null;
+            RequireEmptyLibraryForEnrollment();
+            if (!approved()) throw new UnauthorizedAccessException("Provisioning approval changed.");
+        }
+        catch { retired = true; throw; }
+        finally { created?.Dispose(); }
     }
 
     // Read-only preflight for a future explicit enrollment. Require the
@@ -606,7 +649,8 @@ internal sealed class CefProtectedProfileLease : IDisposable
         {
             try
             {
-                for (int i = directories.Count - 1; i >= 0; --i) directories[i].Dispose();
+                try { provisionedLibrary?.Dispose(); }
+                finally { for (int i = directories.Count - 1; i >= 0; --i) directories[i].Dispose(); }
             }
             finally { profileLock?.Dispose(); }
         }
