@@ -513,8 +513,6 @@ if (args is ["--anchor-writer-fixture", var writerId, var writerMode] &&
     Console.WriteLine("PASS: explicit anchor enrollment, digest/authority refusal and partial enrollment preservation");
 }
 
-CefLibraryCommitWindowsFixture.Run(fixtureVolume, fixtureStatus);
-
 // Same strict parser compiled in both ordinary and diagnostic configurations.
 const string probeRequest = """{"command":"ProbeCefSuspended","volumeId":"synthetic"}""";
 #if VEIL_CEF_DIAGNOSTIC_IPC
@@ -616,6 +614,7 @@ Check(GetVolumeNameForVolumeMountPointW(driveRoot, volumeBuffer, (uint)volumeBuf
     "Cannot identify fixture volume.");
 string fixtureVolume = volumeBuffer.ToString();
 var fixtureStatus = new BackendStatus(true, fixtureVolume, true, true, true, true);
+CefLibraryCommitWindowsFixture.Run(fixtureVolume, fixtureStatus);
 string fixtureWindows = Path.Combine(driveRoot, "veil-synthetic-system-" + Guid.NewGuid().ToString("N"));
 var profileLayout = new CefProfileLayout(profileFixture);
 bool authority = true;
