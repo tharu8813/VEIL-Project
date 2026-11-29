@@ -22,6 +22,7 @@ $data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'VEIL'
 $programs = [Environment]::GetFolderPath('ProgramFiles')
 $installedImage = Join-Path $programs 'VEIL\Broker\Veil.VolumeBroker.exe'
 $target = Join-Path $data 'library-enrollment.approval'
+$reviewTarget = Join-Path $data 'library-enrollment.review'
 $streams = [Collections.Generic.List[IO.FileStream]]::new()
 function Open-VeilReviewInput([string]$Path) {
     Assert-VeilAdminPath $Path
@@ -49,7 +50,7 @@ function Assert-VeilUnusedPreparation([string]$Root) {
     if ($children.Count -ne 1 -or $children[0].FullName -cne $Root -or
         @(Get-ChildItem -LiteralPath $Root -Force).Count -ne 0 -or
         @(Get-ChildItem -LiteralPath $data -Force | Where-Object {
-            $_.Name -iin @('library-enrollment.approval','library-enrollment.claim')
+            $_.Name -iin @('library-enrollment.approval','library-enrollment.claim','library-enrollment.review')
         }).Count -ne 0) { throw 'Existing or ambiguous enrollment evidence; preserve it.' }
     [Veil.Install.LibraryPreparation]::RequireEmptyAnchorContainer()
     [Veil.Install.LibraryPreparation]::RequireEmptyJournalContainer()
@@ -125,6 +126,18 @@ try {
     Assert-VeilLibraryHistoricalEvidence $reviewBytes $history $IndependentlyVerifiedEvidenceSha256
     $acl = [Security.AccessControl.FileSecurity]::new()
     $acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)')
+    # Publish the reviewed bytes first. A partial publication is never
+    # automatically repaired or retried. Keep the handle until approval ends.
+    $retainedReview = [IO.FileStream]::new($reviewTarget,[IO.FileMode]::CreateNew,
+        [Security.AccessControl.FileSystemRights]::FullControl,[IO.FileShare]::Read,4096,[IO.FileOptions]::None,$acl)
+    $streams.Add($retainedReview)
+    $retainedReview.Write($reviewBytes,0,$reviewBytes.Length)
+    $retainedReview.Flush($true)
+    [Veil.Install.LibraryPreparation]::ValidateDescriptor($retainedReview.GetAccessControl().GetSecurityDescriptorBinaryForm(),$false)
+    if ([Convert]::ToBase64String((Read-VeilLibraryReviewBytes $retainedReview 120)) -cne [Convert]::ToBase64String($reviewBytes)) {
+        throw 'Retained review readback failed. Preserve evidence.'
+    }
+    Assert-VeilApprovalIdle $image
     $stream = [IO.FileStream]::new($target,[IO.FileMode]::CreateNew,
         [Security.AccessControl.FileSystemRights]::FullControl,[IO.FileShare]::Read,4096,[IO.FileOptions]::None,$acl)
     try {
