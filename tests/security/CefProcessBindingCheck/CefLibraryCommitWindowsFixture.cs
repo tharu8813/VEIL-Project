@@ -18,12 +18,12 @@ internal static class CefLibraryCommitWindowsFixture
 
     private sealed class Storage(string directory, Guid fixture, string sid, Guid store,
         byte[] blob, CefLibraryKeyLease key, string fault, string volume, BackendStatus syntheticStatus,
-        CefProtectedProfileLease.LibraryAppendAccessFixture? profileAccess = null) : ICefLibraryCommitStorage, IDisposable
+        CefProtectedProfileLease.LibraryAppendAccess? profileAccess = null) : ICefLibraryCommitStorage, IDisposable
     {
         internal bool Current = true;
         internal int AnchorCalls;
         internal bool CurrentForCommit() => Current && (profileAccess?.RequireCurrent() ?? true);
-        private CefProtectedDirectoryLease.LibraryStageFixture? stage;
+        private CefProtectedDirectoryLease.LibraryStage? stage;
         private int stageGeneration;
         private CefProtectedDirectoryLease.LibraryRecoverySnapshot? prefix;
         private int baseGeneration, phase;
@@ -42,7 +42,7 @@ internal static class CefLibraryCommitWindowsFixture
                 () => syntheticStatus, () => Current, expected);
         }
         private string[] ObservePrefix() => (prefix ?? throw new InvalidOperationException("Missing retained prefix."))
-            .ObserveAppendFixture(baseGeneration, phase);
+            .ObserveAppend(baseGeneration, phase);
         private void VerifyPrefixSharing()
         {
             for (int i = 1; i <= baseGeneration; i++)
@@ -67,7 +67,7 @@ internal static class CefLibraryCommitWindowsFixture
             if (prefix is not null)
             {
                 _ = ObservePrefix();
-                if (generation <= baseGeneration) return prefix.ReadAppendPrefixFixture(generation);
+                if (generation <= baseGeneration) return prefix.ReadAppendPrefix(generation);
                 if (stage is not null && generation == stageGeneration && phase == 2) return stage.ReadPublished(generation);
                 throw new InvalidDataException("Unretained append generation.");
             }
@@ -91,7 +91,7 @@ internal static class CefLibraryCommitWindowsFixture
             _ = ObservePrefix();
             VerifyPrefixSharing();
             stage = profileAccess is null
-                ? CefProtectedDirectoryLease.LibraryStageFixture.Create(directory, volume,
+                ? CefProtectedDirectoryLease.LibraryStage.Create(directory, volume,
                     () => syntheticStatus, () => Current, generation, encoded)
                 : profileAccess.CreateStage(generation, encoded, () => Current);
             stageGeneration = generation;
@@ -173,7 +173,7 @@ internal static class CefLibraryCommitWindowsFixture
                     try
                     {
                         directory.SetAccessControl(acl);
-                        Reject(() => denied.AuthorizeLibraryAppendFixture(userAccess, genesis), "Profile append accepted denied create access.");
+                        Reject(() => denied.AuthorizeLibraryAppend(userAccess, genesis), "Profile append accepted denied create access.");
                     }
                     finally
                     {
@@ -181,7 +181,7 @@ internal static class CefLibraryCommitWindowsFixture
                         liveAcl.RemoveAccessRuleSpecific(deny);
                         directory.SetAccessControl(liveAcl);
                     }
-                    Reject(() => denied.AuthorizeLibraryAppendFixture(userAccess, genesis), "Denied profile append lifetime revived.");
+                    Reject(() => denied.AuthorizeLibraryAppend(userAccess, genesis), "Denied profile append lifetime revived.");
                 }
                 Check(!Directory.EnumerateFileSystemEntries(layout.LibraryGenerationRoot).Any() &&
                     CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid, store, blob).Matches(genesis),
@@ -192,7 +192,7 @@ internal static class CefLibraryCommitWindowsFixture
                     var receipt = coordinator.CommitAsync(key, () => true, current =>
                     {
                         using var profile = CefProtectedProfileLease.OpenExclusive(root, volume, windows, () => status, current);
-                        using var access = profile.AuthorizeLibraryAppendFixture(userAccess, genesis);
+                        using var access = profile.AuthorizeLibraryAppend(userAccess, genesis);
                         using var storage = new Storage(access.Root, fixture, sid, store, blob, key, "", volume, status, access);
                         storage.RetainPrefix(genesis);
                         return new CefLibraryCommitTransaction().Commit(key, genesis, blob, "profile append"u8,
