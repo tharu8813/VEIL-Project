@@ -1,10 +1,11 @@
 #requires -RunAsAdministrator
 # SPDX-License-Identifier: MPL-2.0
-[CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+[CmdletBinding(SupportsShouldProcess,ConfirmImpact='High',DefaultParameterSetName='Approve')]
 param(
-    [Parameter(Mandatory)][string]$ReviewPath,
-    [Parameter(Mandatory)][string]$SignaturePath,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$ReviewerThumbprint
+    [Parameter(Mandatory,ParameterSetName='Approve')][string]$ReviewPath,
+    [Parameter(Mandatory,ParameterSetName='Approve')][string]$SignaturePath,
+    [Parameter(Mandatory,ParameterSetName='Approve')][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$ReviewerThumbprint,
+    [Parameter(Mandatory,ParameterSetName='Inspect')][switch]$InspectReviewInputs
 )
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or -not [Environment]::Is64BitProcess) {
@@ -33,6 +34,10 @@ function Assert-VeilApprovalIdle([string]$Image) {
         $service.State -ne 'Stopped' -or $service.StartMode -ne 'Disabled' -or $service.StartName -ne 'LocalSystem') {
         throw 'Require the registered LocalSystem broker stopped and disabled by an administrator.'
     }
+    if ($service.ServiceType -ne 'Own Process' -or $service.ProcessId -ne 0 -or
+        @(Get-Process -Name 'Veil.Desktop','Veil.VolumeBroker','veil-vault' -ErrorAction SilentlyContinue).Count -ne 0) {
+        throw 'Require idle exact service and no VEIL processes.'
+    }
     if ((Get-DiskImage -ImagePath $Image -ErrorAction Stop).Attached -ne $false) { throw 'Require detached registered image.' }
 }
 function Assert-VeilUnusedPreparation([string]$Root) {
@@ -48,7 +53,15 @@ function Assert-VeilUnusedPreparation([string]$Root) {
     [Veil.Install.LibraryPreparation]::RequireEmptyJournalContainer()
     [Veil.Install.LibraryPreparation]::RequireEmptyClaimContainer()
 }
+$mutex = [Threading.Mutex]::new($false,'Global\VEIL.PackageMaintenance')
+$held = $false
 try {
+    try { $held = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] {
+        $held = $true
+        throw 'Abandoned package maintenance mutex; preserve state.'
+    }
+    if (-not $held) { throw 'Package maintenance already active.' }
+    if ($PSCmdlet.ParameterSetName -eq 'Inspect' -and -not $InspectReviewInputs) { throw 'Explicit inspection required.' }
     Assert-VeilAdminPath $data
     Assert-VeilAdminPath $installedImage
     $registrationPath = Join-Path $data 'library-registration.json'
@@ -84,11 +97,17 @@ try {
     Assert-VeilApprovalIdle $image
     Assert-VeilUnusedPreparation $root
     $imageStream = Open-VeilReviewInput $image
-    $review = Open-VeilReviewInput ((Get-Item -LiteralPath $ReviewPath -Force).FullName)
-    $signature = Open-VeilReviewInput ((Get-Item -LiteralPath $SignaturePath -Force).FullName)
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $imageDigest = $sha.ComputeHash($imageStream) }
     finally { $sha.Dispose() }
+    Assert-VeilApprovalIdle $image
+    Assert-VeilUnusedPreparation $root
+    if ($PSCmdlet.ParameterSetName -eq 'Inspect') {
+        Get-VeilLibraryReviewInputs $registrationBytes $store $imageDigest
+        return
+    }
+    $review = Open-VeilReviewInput ((Get-Item -LiteralPath $ReviewPath -Force).FullName)
+    $signature = Open-VeilReviewInput ((Get-Item -LiteralPath $SignaturePath -Force).FullName)
     $approval = New-VeilLibraryApprovalBytes $registrationBytes $store $imageDigest (Read-VeilLibraryReviewBytes $review 120) (Read-VeilLibraryReviewBytes $signature 65536) $ReviewerThumbprint
     if (-not $PSCmdlet.ShouldProcess($target,'Publish one-shot reviewed enrollment approval (not enrollment)')) { return }
     Assert-VeilApprovalIdle $image
@@ -108,4 +127,11 @@ try {
     finally { $stream.Dispose() }
     Write-Host 'Review-bound approval issued. No key enrollment, service startup, volume attachment or activation performed.'
 }
-finally { for ($i=$streams.Count-1; $i -ge 0; $i--) { $streams[$i].Dispose() } }
+finally {
+    try {
+        for ($i=$streams.Count-1; $i -ge 0; $i--) { $streams[$i].Dispose() }
+    } finally {
+        if ($held) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+}
