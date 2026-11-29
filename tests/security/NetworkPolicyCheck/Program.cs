@@ -1349,6 +1349,8 @@ Console.WriteLine("PASS: exact-volume preflight cleanup, command refusal and det
     Console.WriteLine("PASS: authenticated read-only library recovery observation and authority refusal");
 }
 
+CefLibraryCommitTests.Run();
+
 file sealed class SyntheticRetainedResource : IDisposable
 {
     internal int Disposals { get; private set; }
