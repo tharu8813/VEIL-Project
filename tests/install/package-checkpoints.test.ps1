@@ -771,3 +771,36 @@ Check (Refused { Get-VeilLibraryReviewInputs $inspectRegistration $inspectStore 
 $changedInspect = Get-VeilLibraryReviewInputs ([Text.Encoding]::UTF8.GetBytes('changed registration')) $inspectStore $inspectImage
 Check ($changedInspect.registrationSha256 -cne $inspect.registrationSha256 -and
     $changedInspect.imageSha256 -ceq $inspect.imageSha256) 'inspection detects changed registration bytes'
+
+
+# Reviewer workstation CLI: synthetic historical summary only.
+$unsignedRoot = Join-Path ([IO.Path]::GetTempPath()) ('veil-unsigned-review-'+[guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory($unsignedRoot)
+    $historyPath = Join-Path $unsignedRoot 'historical-summary.txt'
+    [IO.File]::WriteAllText($historyPath,'synthetic evidence, not an actual freshness finding')
+    $historyPin = (Get-FileHash -LiteralPath $historyPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $unsignedScript = Join-Path $PSScriptRoot '..\..\scripts\new-cef-library-enrollment-review.ps1'
+    $unsignedPath = Join-Path $unsignedRoot 'enrollment-review.unsigned'
+    $reviewArgs = @{
+        StoreId=[guid]::NewGuid();RegistrationSha256=('a'*64);ImageSha256=('b'*64)
+        HistoricalEvidencePath=$historyPath;IndependentlyVerifiedEvidenceSha256=$historyPin;OutputDirectory=$unsignedRoot
+    }
+    & $unsignedScript @reviewArgs -WhatIf
+    Check (-not (Test-Path -LiteralPath $unsignedPath)) 'unsigned review WhatIf leaves no file'
+    $reviewArgs.IndependentlyVerifiedEvidenceSha256 = 'c'*64
+    Check (Refused { & $unsignedScript @reviewArgs -Confirm:$false }) 'wrong external evidence pin refused'
+    Check (-not (Test-Path -LiteralPath $unsignedPath)) 'wrong pin leaves no file'
+    $reviewArgs.IndependentlyVerifiedEvidenceSha256 = $historyPin
+    $unsignedResult = & $unsignedScript @reviewArgs -Confirm:$false
+    $unsignedBytes = [IO.File]::ReadAllBytes($unsignedPath)
+    $expectedUnsigned = New-VeilUnsignedLibraryReview $reviewArgs.StoreId $reviewArgs.RegistrationSha256 $reviewArgs.ImageSha256 $historyPin
+    Check ([Convert]::ToBase64String($unsignedBytes) -ceq [Convert]::ToBase64String($expectedUnsigned)) 'unsigned CLI exact wire bytes'
+    Check ($unsignedResult.sha256 -ceq (Get-VeilOwnerReviewDigest $unsignedBytes) -and
+        -not $unsignedResult.signed -and -not $unsignedResult.historicalFreshnessVerified -and
+        -not $unsignedResult.approvalIssued -and -not $unsignedResult.startupEnabled) 'unsigned CLI does not claim approval'
+    Check (Refused { & $unsignedScript @reviewArgs -Confirm:$false }) 'unsigned CLI refuses overwrite'
+    Check ([Convert]::ToBase64String([IO.File]::ReadAllBytes($unsignedPath)) -ceq [Convert]::ToBase64String($unsignedBytes)) 'existing unsigned record preserved'
+} finally {
+    if (Test-Path -LiteralPath $unsignedRoot) { Remove-Item -LiteralPath $unsignedRoot -Recurse -Force }
+}
