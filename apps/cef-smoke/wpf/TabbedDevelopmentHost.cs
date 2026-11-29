@@ -80,6 +80,10 @@ internal sealed class TabbedDevelopmentHost
         internal ulong ClosingId;
         internal bool Closing;
         internal string? InternalPage;
+        internal readonly List<string> InternalTrail = new();
+        internal int InternalIndex = -1; // -1 is the preserved native document.
+        internal string InternalAnchorSource = "";
+        internal ulong InternalAnchorNavigation;
         internal string LastSource = "";
         internal string Status = "";
         internal ulong PendingNavigationId;
@@ -107,6 +111,7 @@ internal sealed class TabbedDevelopmentHost
     private readonly StackPanel internalBody = new() { Margin = new Thickness(28) };
     private readonly ScrollViewer internalPanel = new() { Visibility = Visibility.Collapsed, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private object internalRenderEpoch = new();
+    private const int InternalTrailLimit = 32;
     private static readonly string[] InternalRoutes =
     [
         "veil://settings", "veil://settings/security", "veil://settings/network",
@@ -274,9 +279,9 @@ internal sealed class TabbedDevelopmentHost
         newWindow.Click += (_, _) => OpenWindowFromUser();
         add.Click += (_, _) => AddTab();
         close.Click += (_, _) => { if (active is { } tab) RequestClose(tab); };
-        back.Click += (_, _) => WithActive(view => view.GoBack());
-        forward.Click += (_, _) => WithActive(view => view.GoForward());
-        reload.Click += (_, _) => WithActive(view => view.Reload());
+        back.Click += (_, _) => StepActiveHistory(-1);
+        forward.Click += (_, _) => StepActiveHistory(1);
+        reload.Click += (_, _) => ReloadActivePage();
         stop.Click += (_, _) => StopActiveNavigation();
         go.Click += (_, _) => NavigateAddress();
         bookmarkAdd.Click += (_, _) => AddActiveBookmark();
@@ -435,6 +440,9 @@ internal sealed class TabbedDevelopmentHost
             request.Cancel = true;
             return;
         }
+        // A new native document owns its own CEF history; never replay a
+        // local route that was anchored to the previous document.
+        if (!request.IsRedirected) ClearInternalTrail(tab);
         tab.PendingNavigationId = request.NavigationId;
         tab.LastNavigationId = request.NavigationId;
         tab.PendingNavigationUrl = request.Uri;
@@ -458,6 +466,7 @@ internal sealed class TabbedDevelopmentHost
     {
         if (!AcceptTabEvent(tab)) return;
         tab.PendingNavigationId = 0;
+        if (tab.InternalPage is null) ClearInternalTrail(tab);
         if (ReferenceEquals(active, tab)) InvalidateFindUi();
         SetTabStatus(tab, "CEF child process failed.");
         tab.PendingNavigationUrl = "";
@@ -1195,7 +1204,7 @@ internal sealed class TabbedDevelopmentHost
                     if (active is { Closing: false } tab) RequestClose(tab);
                     return true;
                 case Key.Tab: SelectRelativeTab(1); return true;
-                case Key.R: WithActive(view => view.Reload()); return true;
+                case Key.R: ReloadActivePage(); return true;
             }
         }
         if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.W)
@@ -1211,13 +1220,13 @@ internal sealed class TabbedDevelopmentHost
         }
         if (modifiers == ModifierKeys.Alt && key is Key.Left or Key.Right)
         {
-            if (key == Key.Left && back.IsEnabled) WithActive(view => view.GoBack());
-            if (key == Key.Right && forward.IsEnabled) WithActive(view => view.GoForward());
+            if (key == Key.Left && back.IsEnabled) StepActiveHistory(-1);
+            if (key == Key.Right && forward.IsEnabled) StepActiveHistory(1);
             return true;
         }
         if (modifiers == ModifierKeys.None && key == Key.F5)
         {
-            WithActive(view => view.Reload());
+            ReloadActivePage();
             return true;
         }
         return modifiers == ModifierKeys.None && key == Key.Escape && StopActiveNavigation();
@@ -1266,26 +1275,92 @@ internal sealed class TabbedDevelopmentHost
         tab.View.NativeHandle != 0 && CefNative.VeilCefClosed(tab.View.NativeHandle) == 0 &&
         tab.View.IsPageFullScreen == false;
 
+    private static void ClearInternalTrail(Tab tab)
+    {
+        tab.InternalTrail.Clear();
+        tab.InternalIndex = -1;
+        tab.InternalAnchorSource = "";
+        tab.InternalAnchorNavigation = 0;
+    }
+
+    private static bool HasCurrentInternalAnchor(Tab tab) =>
+        tab.InternalTrail.Count != 0 &&
+        tab.InternalAnchorSource == tab.View.Source &&
+        tab.InternalAnchorNavigation == tab.LastNavigationId;
+
     private bool TryShowInternalPage(Tab tab, string url)
     {
-        if (InternalTitle(url) is not { } title || !CanShowInternalPage(tab)) return false;
+        if (InternalTitle(url) is null || !CanShowInternalPage(tab)) return false;
+        if (tab.InternalPage == url) return true; // No duplicate entry.
+        if (tab.InternalPage is null && !HasCurrentInternalAnchor(tab))
+        {
+            ClearInternalTrail(tab);
+            tab.InternalAnchorSource = tab.View.Source;
+            tab.InternalAnchorNavigation = tab.LastNavigationId;
+        }
+        int next = tab.InternalIndex + 1;
+        if (next < tab.InternalTrail.Count)
+            tab.InternalTrail.RemoveRange(next, tab.InternalTrail.Count - next);
+        tab.InternalTrail.Add(url);
+        if (tab.InternalTrail.Count > InternalTrailLimit) tab.InternalTrail.RemoveAt(0);
+        tab.InternalIndex = tab.InternalTrail.Count - 1;
+        ApplyInternalPage(tab, url);
+        return true;
+    }
+
+    private void ApplyInternalPage(Tab tab, string? url)
+    {
         shortcutEpoch = new();
         tab.View.InvalidateFixtureLoginContext();
         ShowFindBar(false);
         tab.InternalPage = url;
-        tab.Header.Content = title;
+        tab.Header.Content = url is not null ? InternalTitle(url) :
+            tab.View.DocumentTitle is { Length: > 0 } title ? title : "New tab";
         Select(tab);
-        return true;
+    }
+
+    private bool CanStepInternal(Tab tab, int direction)
+    {
+        if (direction is not (-1 or 1) || !CanShowInternalPage(tab)) return false;
+        if (tab.InternalPage is null)
+            return direction == 1 && tab.InternalIndex == -1 && HasCurrentInternalAnchor(tab);
+        int next = tab.InternalIndex + direction;
+        return tab.InternalIndex >= 0 && next >= -1 && next < tab.InternalTrail.Count;
+    }
+
+    private void StepActiveHistory(int direction)
+    {
+        if (direction is not (-1 or 1) || active is not { } tab || !AcceptTabEvent(tab)) return;
+        if (CanStepInternal(tab, direction))
+        {
+            tab.InternalIndex += direction;
+            ApplyInternalPage(tab, tab.InternalIndex < 0 ? null : tab.InternalTrail[tab.InternalIndex]);
+            return;
+        }
+        // Do not send native history actions while host chrome is displayed.
+        if (tab.InternalPage is not null) return;
+        if (direction == -1 && tab.View.CanGoBack) WithActive(view => view.GoBack());
+        if (direction == 1 && tab.View.CanGoForward) WithActive(view => view.GoForward());
+    }
+
+    private void ReloadActivePage()
+    {
+        if (active is not { } tab || !AcceptTabEvent(tab)) return;
+        if (tab.InternalPage is { } url)
+        {
+            if (CanShowInternalPage(tab)) ApplyInternalPage(tab, url);
+            return;
+        }
+        WithActive(view => view.Reload());
     }
 
     private void ReturnFromInternalPage(Tab tab)
     {
         if (!AcceptTabEvent(tab) || !ReferenceEquals(active, tab) || tab.InternalPage is null) return;
-        shortcutEpoch = new();
-        tab.View.InvalidateFixtureLoginContext();
-        tab.InternalPage = null;
-        tab.Header.Content = tab.View.DocumentTitle is { Length: > 0 } title ? title : "New tab";
-        Select(tab);
+        // Explicit return closes this local route trail. Back to the anchor
+        // instead retains its forward entries until native navigation starts.
+        ClearInternalTrail(tab);
+        ApplyInternalPage(tab, null);
     }
 
     // Static descriptions of implemented development boundaries, not
@@ -1422,6 +1497,7 @@ internal sealed class TabbedDevelopmentHost
         {
             tab.InternalPage = null;
             tab.View.Navigate(requested);
+            ClearInternalTrail(tab);
             tab.Header.Content = "New tab";
             Select(tab);
         }
@@ -1478,13 +1554,16 @@ internal sealed class TabbedDevelopmentHost
             }
         }
         go.IsEnabled = address.IsEnabled = live && !shuttingDown;
-        reload.IsEnabled = nativeLive && !shuttingDown;
+        reload.IsEnabled = !shuttingDown && (nativeLive ||
+            (active is { InternalPage: not null } local && CanShowInternalPage(local)));
         settingsOpen.IsEnabled = active is { } settingsTab && CanShowInternalPage(settingsTab);
         stop.IsEnabled = active is { } selected && CanStopNavigation(selected);
         findOpen.IsEnabled = fixture is not null && nativeLive && !shuttingDown;
         findSearch.IsEnabled = findOpen.IsEnabled && !findInFlight && active!.PendingNavigationId == 0;
-        back.IsEnabled = nativeLive && !shuttingDown && active!.View.CanGoBack;
-        forward.IsEnabled = nativeLive && !shuttingDown && active!.View.CanGoForward;
+        back.IsEnabled = !shuttingDown && active is { } historyTab &&
+            (CanStepInternal(historyTab, -1) || (nativeLive && historyTab.View.CanGoBack));
+        forward.IsEnabled = !shuttingDown && active is { } forwardTab &&
+            (CanStepInternal(forwardTab, 1) || (nativeLive && forwardTab.View.CanGoForward));
         close.IsEnabled = active is { Closing: false } && !shuttingDown;
         double zoom = nativeLive && !shuttingDown ? active!.View.ZoomFactor : double.NaN;
         bool zoomKnown = double.IsFinite(zoom) && zoom > 0;
@@ -1627,7 +1706,7 @@ internal sealed class TabbedDevelopmentHost
             NavigateAddress();
             if (second.InternalPage != "veil://settings" || internalPanel.Visibility != Visibility.Visible ||
                 second.View.Element.Visibility != Visibility.Hidden || address.Text != "veil://settings" ||
-                reload.IsEnabled || back.IsEnabled || forward.IsEnabled || CanBookmark(second) ||
+                !reload.IsEnabled || !back.IsEnabled || forward.IsEnabled || CanBookmark(second) ||
                 second.View.NativeHandle != secondId || second.View.Source != Url("/tabs-second"))
             { Fail(); return; }
             address.Text = "veil://settings?unexpected=1";
@@ -1672,8 +1751,34 @@ internal sealed class TabbedDevelopmentHost
                 InternalRows("veil://settings/unknown").Length != 0)
             { Fail(); return; }
             Log("Settings categories used exact read-only routes and refused stale controls");
+            ulong historyNavigation = second.LastNavigationId;
+            int historyCount = second.InternalTrail.Count;
+            if (historyCount != InternalRoutes.Length || !back.IsEnabled || forward.IsEnabled ||
+                !HandleNavigationShortcut(Key.Left, ModifierKeys.Alt) ||
+                second.InternalPage != "veil://settings/permissions" || !forward.IsEnabled)
+            { Fail(); return; }
+            if (!HandleNavigationShortcut(Key.Right, ModifierKeys.Alt) ||
+                second.InternalPage != "veil://about" || forward.IsEnabled ||
+                !HandleNavigationShortcut(Key.F5, ModifierKeys.None) ||
+                second.InternalTrail.Count != historyCount || second.LastNavigationId != historyNavigation)
+            { Fail(); return; }
+            // Reach the preserved web document without replaying CEF history.
+            for (int i = 0; i < historyCount; i++) StepActiveHistory(-1);
+            if (second.InternalPage is not null || second.InternalIndex != -1 ||
+                !forward.IsEnabled || second.View.Source != Url("/tabs-second") ||
+                first.InternalTrail.Count != 0 || second.LastNavigationId != historyNavigation)
+            { Fail(); return; }
+            StepActiveHistory(1);
+            if (second.InternalPage != "veil://settings" || !forward.IsEnabled ||
+                !TryShowInternalPage(second, "veil://about") || second.InternalTrail.Count != 2 ||
+                forward.IsEnabled || !TryShowInternalPage(second, "veil://about") ||
+                second.InternalTrail.Count != 2 || second.View.NativeHandle != secondId ||
+                second.LastNavigationId != historyNavigation || CefNative.VeilCefLiveViewCount() != 2)
+            { Fail(); return; }
+            Log("Internal history stepped through local routes and preserved native anchor without replay");
             ReturnFromInternalPage(second);
-            if (second.InternalPage is not null || internalPanel.Visibility != Visibility.Collapsed ||
+            if (second.InternalPage is not null || second.InternalTrail.Count != 0 ||
+                second.InternalIndex != -1 || internalPanel.Visibility != Visibility.Collapsed ||
                 second.View.Element.Visibility != Visibility.Visible || address.Text != Url("/tabs-second") ||
                 first.View.NativeHandle != firstId || second.View.NativeHandle != secondId ||
                 CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
