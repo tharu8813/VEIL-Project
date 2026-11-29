@@ -79,8 +79,24 @@ internal static class CefLibraryEnrollmentApprovalTests
         Check(timedOut, "Reviewed attach hash ignored elapsed budget.");
     }
 
+    private static void CheckMountedDeviceBinding()
+    {
+        const string expected = @"\\.\PhysicalDrive12";
+        Check(Native.ParsePhysicalDiskNumber(expected) == 12, "Native disk path was not parsed.");
+        Check(Native.ParsePhysicalDiskNumber(@"\\.\PhysicalDrive0") == 0, "Disk zero is valid.");
+        Native.RequirePhysicalDiskMatch(expected, @"\\.\PHYSICALDRIVE12", 12);
+        foreach (string? malformed in new string?[] { null, "", @"C:\PhysicalDrive12",
+            @"\\.\PhysicalDrive", @"\\.\PhysicalDrive-1", @"\\.\PhysicalDrive012",
+            @"\\.\PhysicalDrive12 ", @"\\.\PhysicalDrive4294967296", @"\\.\PhysicalDrive12\other" })
+            Reject(() => Native.RequirePhysicalDiskMatch(expected, malformed, 12));
+        Reject(() => Native.RequirePhysicalDiskMatch(expected, @"\\.\PhysicalDrive13", 12));
+        Reject(() => Native.RequirePhysicalDiskMatch(expected, expected, 13));
+        Reject(() => Native.RequirePhysicalDiskMatch(expected, expected, null));
+    }
+
     internal static void Run()
     {
+        CheckMountedDeviceBinding();
         CheckReviewedAttachHash();
         CheckRegisteredImageIdentity();
         using var identity = WindowsIdentity.GetCurrent();
