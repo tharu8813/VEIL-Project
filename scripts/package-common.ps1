@@ -98,7 +98,10 @@ function Assert-VeilNoRecoveryVmPublication {
     foreach ($path in @((Join-Path $programFiles 'VEIL.recovery-vm-staging'),
         (Join-Path $programFiles 'VEIL.recovery-vm-original-broker'),
         (Join-Path $data 'library-recovery-vm-publication'),
-        (Join-Path $data 'cef-recovery-vm-validation.sha256'))) {
+        (Join-Path $data 'cef-recovery-vm-validation.sha256'),
+        (Join-Path $programFiles 'VEIL.recovery-vm-owner-staging'),
+        (Join-Path $programFiles 'VEIL.recovery-vm-original-desktop'),
+        (Join-Path $data 'library-recovery-vm-owner-publication'))) {
         if (Test-Path -LiteralPath $path) { throw 'VM recovery publication exists; preserve state and restore disposable snapshot.' }
     }
 }
