@@ -103,3 +103,29 @@ test('VM preservation observer is offline, read-only and never grants activation
     assert.doesNotMatch(registry,/RegCreateKey|RegSetValue|RegDelete|SetValue\(|DeleteSubKey/);
     assert.match(lifetime,/InstalledEnabled => false/);
 });
+
+
+test('VM-only recovery candidate is isolated from ordinary package and activation paths', async () => {
+    const project = await readFile('apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj','utf8');
+    const gate = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryVmGate.cs','utf8');
+    const lifetime = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceLifetime.cs','utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs','utf8');
+    const program = await readFile('apps/broker/Veil.VolumeBroker/Program.cs','utf8');
+    const legacy = await readFile('scripts/broker-service.ps1','utf8');
+    const preflight = await readFile('scripts/cef-preflight-package.ps1','utf8');
+    const workflow = await readFile('.github/workflows/veil-checks.yml','utf8');
+    assert.match(project, /Condition="'\$\(Configuration\)' == 'CefRecoveryVm'">[\s\S]*?VEIL_CEF_RECOVERY_VM[\s\S]*?VEIL CEF Recovery VM Validation Only/);
+    assert.match(lifetime, /#if VEIL_CEF_RECOVERY_VM\s*internal static bool InstalledEnabled => CefRecoveryVmGate.Current\(\);\s*#else\s*internal static bool InstalledEnabled => false;/);
+    assert.match(gate, /#if VEIL_CEF_RECOVERY_VM[\s\S]*?Volatile.Read\(ref retired\)[\s\S]*?Interlocked.Exchange\(ref retired, 1\)/);
+    assert.match(gate, /SystemProductName[\s\S]*?"VirtualBox"[\s\S]*?RequireOffline\(\);[\s\S]*?Environment.ProcessPath[\s\S]*?Assembly.Location/);
+    assert.match(gate, /AdminOnlyFile.RequireProtectedExecutable\(marker\)[\s\S]*?FileShare.Read[\s\S]*?Native.RequireCanonicalSingleLinkImage\(approval.SafeFileHandle, marker\)[\s\S]*?approval.Length != 32[\s\S]*?FixedTimeEquals\(expected, SHA256.HashData\(image\)\)[\s\S]*?RequireOffline\(\);/);
+    assert.match(gate, /NetworkInterface.GetAllNetworkInterfaces\(\)[\s\S]*?NetworkInterfaceType.Loopback[\s\S]*?OperationalStatus.Down or OperationalStatus.NotPresent/);
+    assert.match(broker, /bool Authorized\(\) => admission.Current\(operation, generation, owner\) &&\s*CefRecoveryMaintenanceLifetime.InstalledEnabled/);
+    assert.match(program, /#if VEIL_CEF_RECOVERY_VM[\s\S]*?args is not \["--service"\][\s\S]*?CefRecoveryVmGate.RequireEnvironment\(\)[\s\S]*?return 2;[\s\S]*?#endif[\s\S]*?if \(args is \["--cef-recovery-export"/);
+    assert.match(common, /function Assert-VeilNotRecoveryVmBroker[\s\S]*?VEIL CEF Recovery VM Validation Only[\s\S]*?throw/);
+    assert.match(common, /function Write-VeilPackageManifest[\s\S]*?Assert-VeilNotRecoveryVmBroker \$Root/);
+    assert.match(common, /function Read-VeilPackage[\s\S]*?Assert-VeilNotRecoveryVmBroker \$Root/);
+    assert.match(legacy, /Assert-VeilNotRecoveryVmBroker \$binRoot[\s\S]*?Assert-Signed \$brokerImage/);
+    assert.match(preflight, /VEIL CEF Recovery VM Validation Only[\s\S]*?throw 'Recovery VM-only broker refused/);
+    assert.match(workflow, /-c CefRecoveryVm --no-restore[\s\S]*?Expected VM refusal exit 2[\s\S]*?Ordinary package accepted VM candidate/);
+});
