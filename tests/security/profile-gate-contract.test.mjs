@@ -2259,3 +2259,20 @@ test('installed append always uses durable journal and preserves committed recov
     assert.match(fixture, /Journal bound commit failed[\s\S]*?Journal successor mismatch[\s\S]*?Journal interruption did not require recovery[\s\S]*?Interrupted bound journal evidence lost[\s\S]*?Fresh bound commit bypassed journal quarantine[\s\S]*?Quarantined bound commit modified generation namespace/);
     assert.match(portable, /Committed recovery receipt downgraded[\s\S]*?Committed recovery allowed retry under same owner/);
 });
+
+
+test('journal crash fixture uses real child termination and a fresh mutex and process', async () => {
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryJournalCrashFixture.cs', 'utf8');
+    const storage = await readFile('tests/security/CefProcessBindingCheck/CefLibraryCommitWindowsFixture.cs', 'utf8');
+    const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    assert.match(program, /args is \["--journal-crash-fixture"[\s\S]*?CefLibraryJournalCrashFixture.Child[\s\S]*?CefLibraryJournalCrashFixture.Run\(fixtureVolume\)/);
+    assert.match(fixture, /inner.ReplaceFlushed\(expected, replacement\)[\s\S]*?checkpoint\(CefLibraryRecoveryJournalRecord.Parse\(replacement\).Armed \? "arm" : "clean"\)/);
+    assert.match(storage, /checkpoint\?\.Invoke\("stage"\)[\s\S]*?stage.Publish\(\)[\s\S]*?checkpoint\?\.Invoke\("publish"\)[\s\S]*?if \(advanced\) checkpoint\?\.Invoke\("anchor"\)/);
+    assert.match(fixture, /Console.Out.Flush\(\);[\s\S]*?Thread.Sleep\(Timeout.Infinite\)/);
+    assert.match(fixture, /new\[\] \{ "arm", "stage", "publish", "anchor", "clean" \}[\s\S]*?writer.TryEnter\(\)[\s\S]*?child.Kill\(\)[\s\S]*?writer.TryEnter\(5000\)[\s\S]*?Forced termination did not surface mutex abandonment/);
+    assert.match(fixture, /using \(var freshWriter = CefLibraryAnchorWriterFixture.Create\(fixture\)\)[\s\S]*?Start\(fixture, store, volume, clean \? "append" : "refuse"\)[\s\S]*?Fresh process changed quarantined persistent evidence[\s\S]*?Clean restart chain failed independent authentication/);
+    assert.match(fixture, /result == CefLibraryJournalCommitResult.RecoveryRequired && probe.Writes == 0[\s\S]*?storage.AnchorCalls == 0 && key.IsRevoked/);
+    assert.doesNotMatch(fixture, /RegistryHive.LocalMachine|OpenInstalled\(|AcquireLibraryAnchor\(/);
+    assert.doesNotMatch(broker, /journal-crash-fixture|CefLibraryJournalCrashFixture/);
+});
