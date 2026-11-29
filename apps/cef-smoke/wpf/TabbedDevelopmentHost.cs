@@ -78,7 +78,8 @@ internal sealed class TabbedDevelopmentHost
     private readonly Button close = new() { Content = "Close tab" };
     private readonly Button back = new() { Content = "Back" };
     private readonly Button forward = new() { Content = "Forward" };
-    private readonly Button reload = new() { Content = "Reload" };
+    private readonly Button reload = new() { Content = "Reload", ToolTip = "Reload (F5 / Ctrl+R)" };
+    private readonly Button stop = new() { Content = "Stop", ToolTip = "Stop loading (Esc)" };
     private readonly Button go = new() { Content = "Go" };
     private readonly Button zoomOut = new() { Content = "-" };
     private readonly Button zoomIn = new() { Content = "+" };
@@ -130,7 +131,7 @@ internal sealed class TabbedDevelopmentHost
         strip.Children.Add(close);
         DockPanel.SetDock(toolbar, Dock.Top);
         layout.Children.Add(toolbar);
-        foreach (var button in new[] { back, forward, reload })
+        foreach (var button in new[] { back, forward, reload, stop })
         {
             DockPanel.SetDock(button, Dock.Left);
             toolbar.Children.Add(button);
@@ -184,6 +185,7 @@ internal sealed class TabbedDevelopmentHost
         back.Click += (_, _) => WithActive(view => view.GoBack());
         forward.Click += (_, _) => WithActive(view => view.GoForward());
         reload.Click += (_, _) => WithActive(view => view.Reload());
+        stop.Click += (_, _) => StopActiveNavigation();
         go.Click += (_, _) => NavigateAddress();
         bookmarkAdd.Click += (_, _) => AddActiveBookmark();
         bookmarkOpen.Click += (_, _) => OpenSelectedBookmark();
@@ -242,6 +244,10 @@ internal sealed class TabbedDevelopmentHost
             else if (e.Key == Key.Escape && findBar.Visibility == Visibility.Visible)
             {
                 ShowFindBar(false);
+                e.Handled = true;
+            }
+            else if (!shuttingDown && HandleNavigationShortcut(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers))
+            {
                 e.Handled = true;
             }
         };
@@ -650,6 +656,71 @@ internal sealed class TabbedDevelopmentHost
         RefreshHistoryControls();
     }
 
+    // WPF-routed keyboard commands only. Native HWND focus routing remains
+    // a separate integration task; visible toolbar controls work without it.
+    private bool HandleNavigationShortcut(Key key, ModifierKeys modifiers)
+    {
+        if (shuttingDown) return false;
+        if (modifiers == ModifierKeys.Control)
+        {
+            switch (key)
+            {
+                case Key.L:
+                    if (browserFullscreen) SetBrowserFullscreen(false);
+                    if (address.IsEnabled) { address.Focus(); address.SelectAll(); }
+                    return true;
+                case Key.T: AddTab(); return true;
+                case Key.W:
+                    if (active is { Closing: false } tab) RequestClose(tab);
+                    return true;
+                case Key.Tab: SelectRelativeTab(1); return true;
+                case Key.R: WithActive(view => view.Reload()); return true;
+            }
+        }
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.Tab)
+        {
+            SelectRelativeTab(-1);
+            return true;
+        }
+        if (modifiers == ModifierKeys.Alt && key is Key.Left or Key.Right)
+        {
+            if (key == Key.Left && back.IsEnabled) WithActive(view => view.GoBack());
+            if (key == Key.Right && forward.IsEnabled) WithActive(view => view.GoForward());
+            return true;
+        }
+        if (modifiers == ModifierKeys.None && key == Key.F5)
+        {
+            WithActive(view => view.Reload());
+            return true;
+        }
+        return modifiers == ModifierKeys.None && key == Key.Escape && StopActiveNavigation();
+    }
+
+    private bool SelectRelativeTab(int direction)
+    {
+        if (shuttingDown || direction is not (1 or -1)) return false;
+        var available = tabs.Where(candidate => !candidate.Closing).ToList();
+        if (available.Count == 0) return false;
+        int index = active is null ? -1 : available.IndexOf(active);
+        int next = index < 0 ? (direction == 1 ? 0 : available.Count - 1) :
+            (index + direction + available.Count) % available.Count;
+        Select(available[next]);
+        return true;
+    }
+
+    private bool StopActiveNavigation()
+    {
+        if (active is not { } tab || !CanStopNavigation(tab)) return false;
+        // A stop request is not a completion. Preserve the pending ID until
+        // the matching native callback resolves it.
+        WithActive(view => view.Stop());
+        return true;
+    }
+
+    private bool CanStopNavigation(Tab tab) =>
+        AcceptTabEvent(tab) && ReferenceEquals(active, tab) && tab.PendingNavigationId != 0 &&
+        tab.View.NativeHandle != 0 && CefNative.VeilCefClosed(tab.View.NativeHandle) == 0;
+
     private void NavigateAddress() => WithActive(view => view.Navigate(address.Text));
 
     private void RequestClose(Tab tab)
@@ -685,6 +756,7 @@ internal sealed class TabbedDevelopmentHost
         var live = active is { Closing: false } tab && tab.View.NativeHandle != 0 &&
                    CefNative.VeilCefClosed(tab.View.NativeHandle) == 0;
         go.IsEnabled = reload.IsEnabled = address.IsEnabled = live && !shuttingDown;
+        stop.IsEnabled = active is { } selected && CanStopNavigation(selected);
         findOpen.IsEnabled = fixture is not null && live && !shuttingDown;
         findSearch.IsEnabled = findOpen.IsEnabled && !findInFlight && active!.PendingNavigationId == 0;
         back.IsEnabled = live && !shuttingDown && active!.View.CanGoBack;
@@ -828,6 +900,15 @@ internal sealed class TabbedDevelopmentHost
                 popupNotice.Visibility != Visibility.Collapsed ||
                 CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
             Log("Tab selection preserved both native identities and active address");
+            if (stop.IsEnabled || StopActiveNavigation() ||
+                !HandleNavigationShortcut(Key.Tab, ModifierKeys.Control) || active != first ||
+                !HandleNavigationShortcut(Key.Tab, ModifierKeys.Control | ModifierKeys.Shift) || active != second ||
+                !HandleNavigationShortcut(Key.Tab, ModifierKeys.Control | ModifierKeys.Shift) || active != first ||
+                !HandleNavigationShortcut(Key.Tab, ModifierKeys.Control) || active != second ||
+                HandleNavigationShortcut(Key.Tab, ModifierKeys.Alt) ||
+                first.View.NativeHandle != firstId || second.View.NativeHandle != secondId ||
+                address.Text != Url("/tabs-second")) { Fail(); return; }
+            Log("Navigation shortcuts cycled live tabs without replacing native views; idle stop refused");
             Log("Blocked popup count visible only for the owning tab; no extra native view");
             // Exercise the same status publication path used by real callbacks.
             // This is a synthetic background status update, not a renderer crash.
