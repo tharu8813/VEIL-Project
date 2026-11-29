@@ -222,6 +222,7 @@ function Observe-Owner([int]$BrokerId) {
         $receipt = [Text.UTF8Encoding]::new($false,$true).GetString($receiptBytes) | ConvertFrom-Json
         Assert-VeilRecoveryOwnerVmEvidence $receipt $intentDigest $BrokerId $brokerCreated $owner.Id $ownerCreated $ownerSession
         return [pscustomobject]@{ownerPid=$owner.Id;exitCode=$owner.ExitCode;attachedObserved=$true;detachedObserved=$true
+            brokerCreatedFileTime=$brokerCreated;ownerCreatedFileTime=$ownerCreated;ownerSessionId=$ownerSession
             brokerEvidenceSha256=(Get-VeilOwnerVmDigest $receiptBytes)}
     } finally {
         if ($null -ne $owner) { $owner.Dispose() }
@@ -277,6 +278,11 @@ try {
         $record.Add('manifestSha256',$IndependentlyVerifiedManifestSha256)
         $record.Add('ownerManifestSha256',$OwnerManifestSha256)
         $record.Add('machine',$ExpectedMachine.ToString('D'))
+        if ($name -eq '03-stopped-verified.json') {
+            $observedPath = Join-Path $trial '02-owner-observed.json'
+            Assert-VeilAdminPath $observedPath
+            $record.Add('ownerObservationSha256',(Get-FileHash -LiteralPath $observedPath -Algorithm SHA256).Hash.ToLowerInvariant())
+        }
         Write-VeilRecoveryVmRecord (Join-Path $trial $name) ([Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Depth 5 -Compress)))
     }
     Write-Host 'Owner lifecycle and broker evidence correlated; disabled/stopped state verified. Independent review and recovery tests NOT RUN.'
