@@ -32,7 +32,7 @@ internal sealed class CefMigrationApprovalLease : IDisposable
         this.owner = owner; this.generation = generation; this.requireIdentity = requireIdentity; this.fixtureSid = fixtureSid;
     }
 
-    private static void RequireService()
+    internal static void RequireService()
     {
         using var impersonated = WindowsIdentity.GetCurrent(true);
         using var identity = WindowsIdentity.GetCurrent();
@@ -115,7 +115,7 @@ internal sealed class CefMigrationApprovalLease : IDisposable
         }
     }
 
-    private static byte[] ReadExact(FileStream file, string path, int length, SecurityIdentifier? sid)
+    internal static byte[] ReadExact(FileStream file, string path, int length, SecurityIdentifier? sid)
     {
         void Verify()
         {
