@@ -159,6 +159,12 @@ internal sealed class TabbedDevelopmentHost
     private readonly Window window = new() { Width = 1000, Height = 700, Title = "VEIL CEF development tabs" };
     private readonly DockPanel layout = new();
     private readonly StackPanel strip = new() { Orientation = Orientation.Horizontal };
+    private readonly ScrollViewer tabViewport = new()
+    {
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        CanContentScroll = false, Focusable = false
+    };
     private readonly Grid pages = new();
     // Host chrome, not HTML or a web-to-host bridge.
     private readonly StackPanel internalBody = new() { Margin = new Thickness(28) };
@@ -197,7 +203,8 @@ internal sealed class TabbedDevelopmentHost
     private readonly Button visitRemove = new() { Content = "Remove visit" };
     private readonly Button visitClear = new() { Content = "Clear history" };
     private readonly StackPanel historyBar = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(6) };
-    private readonly DockPanel toolbar = new() { Margin = new Thickness(6) };
+    private readonly WrapPanel toolbar = new() { Margin = new Thickness(6, 6, 6, 0) };
+    private readonly DockPanel addressRow = new() { Margin = new Thickness(6, 2, 6, 6) };
     private readonly Button fullscreenToggle = new() { Content = "Full screen (F11)" };
     private readonly Button pageFullscreenExit = new() { Content = "Exit page full screen", Visibility = Visibility.Collapsed };
     private readonly TextBlock fullscreenNotice = new() { Margin = new Thickness(6) };
@@ -277,31 +284,26 @@ internal sealed class TabbedDevelopmentHost
         result = fixture is null ? 0 : 40;
         libraryLifetime = new CefLibraryLifetime(() => this.fixture is not null && !shuttingDown && engine.IsReady);
 
-        DockPanel.SetDock(strip, Dock.Top);
-        layout.Children.Add(strip);
+        tabViewport.Content = strip;
+        DockPanel.SetDock(tabViewport, Dock.Top);
+        layout.Children.Add(tabViewport);
         strip.Children.Add(add);
         strip.Children.Add(close);
         DockPanel.SetDock(toolbar, Dock.Top);
         layout.Children.Add(toolbar);
         foreach (var button in new[] { back, forward, reload, stop })
-        {
-            DockPanel.SetDock(button, Dock.Left);
             toolbar.Children.Add(button);
-        }
-        DockPanel.SetDock(go, Dock.Right);
-        toolbar.Children.Add(go);
-        foreach (var element in new FrameworkElement[] { zoomReset, zoomIn, zoomLabel, zoomOut })
-        {
-            DockPanel.SetDock(element, Dock.Right);
+        foreach (var element in new FrameworkElement[] { zoomOut, zoomLabel, zoomIn, zoomReset })
             toolbar.Children.Add(element);
-        }
-        DockPanel.SetDock(newWindow, Dock.Right);
         toolbar.Children.Add(newWindow);
         newWindow.Visibility = session.IsFixture ? Visibility.Collapsed : Visibility.Visible;
-        DockPanel.SetDock(findOpen, Dock.Right);
         toolbar.Children.Add(findOpen);
         findOpen.Visibility = fixture is null ? Visibility.Collapsed : Visibility.Visible;
-        toolbar.Children.Add(address);
+        DockPanel.SetDock(addressRow, Dock.Top);
+        DockPanel.SetDock(go, Dock.Right);
+        addressRow.Children.Add(go);
+        addressRow.Children.Add(address);
+        layout.Children.Add(addressRow);
         DockPanel.SetDock(bookmarkBar, Dock.Top);
         bookmarkBar.Visibility = fixture is null ? Visibility.Collapsed : Visibility.Visible;
         foreach (var element in new FrameworkElement[] { bookmarkAdd, bookmarkList, bookmarkOpen, bookmarkRemove })
@@ -340,10 +342,8 @@ internal sealed class TabbedDevelopmentHost
         layout.Children.Add(pages);
         window.Content = layout;
         ConfigureChromeAccessibility();
-        DockPanel.SetDock(settingsOpen, Dock.Right);
-        toolbar.Children.Insert(0, settingsOpen);
-        DockPanel.SetDock(downloadsOpen, Dock.Right);
-        toolbar.Children.Insert(0, downloadsOpen);
+        toolbar.Children.Add(settingsOpen);
+        toolbar.Children.Add(downloadsOpen);
         downloadsOpen.Click += (_, _) =>
         {
             if (active is { } tab) TryShowInternalPage(tab, "veil://downloads");
@@ -493,7 +493,10 @@ internal sealed class TabbedDevelopmentHost
         Describe(bookmarkList, "Fixture bookmarks");
         Describe(visitList, "Fixture browsing history");
         Describe(strip, "Browser tabs");
+        Describe(tabViewport, "Scrollable browser tabs");
         Describe(toolbar, "Browser navigation controls");
+        Describe(addressRow, "Address controls");
+        KeyboardNavigation.SetTabNavigation(strip, KeyboardNavigationMode.Continue);
         Describe(internalPanel, "Browser internal page");
     }
 
@@ -541,6 +544,15 @@ internal sealed class TabbedDevelopmentHost
         var view = tab.View;
         view.BrowserShortcutRequested = command => CurrentTabOwner(tab)?.QueueNativeShortcut(tab, command) == true;
         tab.Header.Click += (_, _) => CurrentTabOwner(tab)?.Select(tab);
+        tab.Header.PreviewKeyDown += (_, e) =>
+        {
+            if (Keyboard.Modifiers != ModifierKeys.None || !tab.Header.IsKeyboardFocused ||
+                e.Key is not (Key.Left or Key.Right or Key.Home or Key.End) ||
+                CurrentTabOwner(tab) is not { } owner || !owner.window.IsActive) return;
+            e.Handled = true;
+            if (owner.KeyboardTabTarget(tab, e.Key) is not { } target || !target.Header.Focus()) return;
+            if (CurrentTabOwner(target) == owner) owner.Select(target);
+        };
         view.NavigationStarting += (_, request) =>
         {
             if (CurrentTabOwner(tab) is { } owner) owner.OnTabNavigationStarting(tab, request);
@@ -906,6 +918,11 @@ internal sealed class TabbedDevelopmentHost
     {
         if (!strip.IsVisible || point.Y < 0 || point.Y >= strip.ActualHeight ||
             point.X < 0 || point.X >= strip.ActualWidth) return null;
+        // Captured mouse coordinates may refer to clipped content outside
+        // the scroll viewport. Never treat that as a visible drop target.
+        if (point.X < tabViewport.HorizontalOffset ||
+            point.X >= tabViewport.HorizontalOffset + tabViewport.ViewportWidth ||
+            point.Y >= tabViewport.ViewportHeight) return null;
         foreach (var candidate in tabs)
         {
             if (!AcceptTabEvent(candidate) || !candidate.Header.IsVisible) continue;
@@ -914,6 +931,20 @@ internal sealed class TabbedDevelopmentHost
                 point.Y >= topLeft.Y && point.Y < topLeft.Y + candidate.Header.ActualHeight)
                 return candidate;
         }
+        return null;
+    }
+
+    // Only tab-header key handlers use this target; address and native
+    // page editing keys are not intercepted. Skip closing/foreign tabs.
+    private Tab? KeyboardTabTarget(Tab tab, Key key)
+    {
+        if (!AcceptTabEvent(tab) || key is not (Key.Left or Key.Right or Key.Home or Key.End)) return null;
+        int index = tabs.IndexOf(tab);
+        int start = key switch { Key.Home => 0, Key.End => tabs.Count - 1,
+            Key.Left => index - 1, _ => index + 1 };
+        int step = key is Key.Left or Key.End ? -1 : 1;
+        for (int i = start; i >= 0 && i < tabs.Count; i += step)
+            if (AcceptTabEvent(tabs[i])) return tabs[i];
         return null;
     }
 
@@ -979,6 +1010,7 @@ internal sealed class TabbedDevelopmentHost
             item.Header.FontWeight = ReferenceEquals(item, active) ? FontWeights.Bold : FontWeights.Normal;
             UpdateTabAccessibility(item, ReferenceEquals(item, active));
         }
+        if (!browserFullscreen) tab.Header.BringIntoView();
         address.Text = tab.InternalPage ?? tab.View.Source;
         tab.LastSource = tab.View.Source;
         status.Text = tab.InternalPage is null ? tab.Status : "Local development page.";
@@ -1078,7 +1110,8 @@ internal sealed class TabbedDevelopmentHost
             window.WindowState = savedWindowState;
         }
         browserFullscreen = enabled;
-        strip.Visibility = toolbar.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
+        tabViewport.Visibility = addressRow.Visibility = strip.Visibility = toolbar.Visibility =
+            enabled ? Visibility.Collapsed : Visibility.Visible;
         bookmarkBar.Visibility = enabled || fixture is null ? Visibility.Collapsed : Visibility.Visible;
         historyBar.Visibility = bookmarkBar.Visibility;
         fullscreenToggle.Content = enabled ? "Exit full screen (F11)" : "Full screen (F11)";
@@ -2463,6 +2496,16 @@ internal sealed class TabbedDevelopmentHost
                 AutomationProperties.GetItemStatus(second.Header) != "Selected tab")
             { Fail(); return; }
             Log("Host controls exposed distinct accessible names and selected tab metadata");
+            if (!ReferenceEquals(tabViewport.Content, strip) ||
+                tabViewport.HorizontalScrollBarVisibility != ScrollBarVisibility.Auto ||
+                tabViewport.CanContentScroll || !addressRow.Children.Contains(address) ||
+                !addressRow.Children.Contains(go) || toolbar.Children.Contains(address) ||
+                KeyboardTabTarget(second, Key.Left) != first || KeyboardTabTarget(first, Key.Right) != second ||
+                KeyboardTabTarget(second, Key.Home) != first || KeyboardTabTarget(first, Key.End) != second ||
+                KeyboardTabTarget(first, Key.Left) is not null || KeyboardTabTarget(second, Key.Right) is not null ||
+                KeyboardTabTarget(second, Key.A) is not null || active != second)
+            { Fail(); return; }
+            Log("Scrollable tab layout and header keyboard targets preserved the selected native view");
             // Formatting helpers consume observations, not command authorization.
             if (UpdatePopupPresentation(0) || popupNotice.Text != "" ||
                 popupNotice.Visibility != Visibility.Collapsed ||
@@ -2751,12 +2794,14 @@ internal sealed class TabbedDevelopmentHost
             SetBrowserFullscreen(true);
             if (!browserFullscreen || window.WindowStyle != WindowStyle.None ||
                 window.WindowState != WindowState.Maximized || strip.Visibility != Visibility.Collapsed ||
+                tabViewport.Visibility != Visibility.Collapsed || addressRow.Visibility != Visibility.Collapsed ||
                 toolbar.Visibility != Visibility.Collapsed || fullscreenToggle.Visibility != Visibility.Visible ||
                 second.View.IsPageFullScreen != false) { Fail(); return; }
             SetBrowserFullscreen(false);
             if (browserFullscreen || window.WindowStyle != style || window.WindowState != state ||
                 window.ResizeMode != resize || toolbar.Visibility != Visibility.Visible ||
-                strip.Visibility != Visibility.Visible || active != second) { Fail(); return; }
+                strip.Visibility != Visibility.Visible || tabViewport.Visibility != Visibility.Visible ||
+                addressRow.Visibility != Visibility.Visible || active != second) { Fail(); return; }
             Log("Browser full screen restored host state without changing page full screen");
             Select(first);
             AddActiveBookmark();
