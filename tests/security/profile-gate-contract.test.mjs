@@ -2781,3 +2781,24 @@ test('detached migration approval issuer independently reviews exact source and 
     assert.doesNotMatch(broker + protocol + desktop, /CefMigrationApprovalIssuer/);
     assert.doesNotMatch(issuer, /FileStream|FileInfo|CreateNew|NamedPipe|CommitOwnedUnderGate/);
 });
+
+test('dormant protected migration approval publisher never replaces or activates an approval', async () => {
+    const publisher = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApprovalPublisher.cs', 'utf8');
+    const lease = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApprovalLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const desktop = await readFile('apps/desktop/Veil.Desktop.csproj', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefMigrationApprovalWindowsTests.cs', 'utf8');
+    assert.match(publisher, /PublishInstalled\([\s\S]*?SpecialFolder.CommonApplicationData[\s\S]*?CefMigrationApprovalLease.RequireService, null/);
+    assert.match(publisher, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?DirectoryPins.Open\(directory, sid\)[\s\S]*?issuer.Issue\(request, candidate, review, cancellation\)/);
+    assert.match(publisher, /approval.Matches\(request, owner, generation, DateTimeOffset.UtcNow\)/);
+    assert.match(publisher, /FileMode.CreateNew, FileSystemRights.FullControl,\s*FileShare.None[\s\S]*?file.Write\(record\);\s*file.Flush\(flushToDisk: true\);[\s\S]*?CefMigrationApprovalLease.ReadExact\(file, stage/);
+    assert.match(publisher, /Require\(\);\s*\/\/ Only privileged[\s\S]*?publicationAttempted = true;\s*File.Move\(stage, destination, overwrite: false\);[\s\S]*?ReadExact\(published, destination[\s\S]*?Require\(\);/);
+    assert.match(publisher, /publicationAttempted \? CefMigrationApprovalPublicationResult.PublicationUncertain/);
+    assert.match(publisher, /FileShare.ReadWrite, IntPtr.Zero,\s*FileMode.Open, 0x02200000[\s\S]*?GetFinalPathNameByHandleW[\s\S]*?FileAttributes.ReparsePoint/);
+    assert.match(publisher, /GetAccessRules\(true, true, typeof\(SecurityIdentifier\)\)[\s\S]*?!allowed.Contains\(rule.IdentityReference.Value\)/);
+    assert.match(lease, /internal static byte\[\] ReadExact\(/);
+    assert.doesNotMatch(publisher, /File.Delete|Directory.Delete|File.Replace|FileMode.OpenOrCreate|FileMode.Truncate/);
+    assert.doesNotMatch(broker + protocol + desktop, /CefMigrationApprovalPublisher|PublishFixture\(/);
+    assert.match(fixture, /RunPublisher\(sid, owner\)[\s\S]*?Published record did not match reviewed request[\s\S]*?Existing approval overwritten[\s\S]*?Publisher replay admitted/);
+});
