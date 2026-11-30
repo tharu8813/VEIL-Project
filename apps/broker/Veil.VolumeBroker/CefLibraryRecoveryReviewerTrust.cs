@@ -53,6 +53,19 @@ internal static partial class CefLibraryAnchorRegistryReader
             catch { writer.Dispose(); throw; }
         }
 
+        // Separate migration trust namespace; recovery keys do not implicitly
+        // authorize migration. No provisioning or fallback to recovery.
+        internal static RecoveryReviewerTrustLease OpenMigrationInstalled(Func<bool> current)
+        {
+            if (!OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != Architecture.X64 ||
+                RuntimeInformation.ProcessArchitecture != Architecture.X64)
+                throw new PlatformNotSupportedException("Expected native Windows x64.");
+            RequireSystem();
+            var writer = CefSystemBaselineWriterLock.AcquireLibraryAnchor();
+            try { return OpenCore(RegistryHive.LocalMachine, "VEIL.CefLibraryMigrationTrust", null, RequireSystem, current, writer); }
+            catch { writer.Dispose(); throw; }
+        }
+
 #if VEIL_CEF_PROFILE_ACCESS_TEST
         internal static RecoveryReviewerTrustLease OpenFixture(Guid fixture, string sid, Func<bool> current)
         {
