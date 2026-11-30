@@ -18,6 +18,9 @@
     <Product>VEIL CEF Recovery VM Validation Only</Product>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Veil.MigrationReviewer" />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="../../shared/AdminOnlyFile.cs" Link="Shared/AdminOnlyFile.cs" />
     <Compile Include="../../shared/CefMigrationWire.cs" Link="Shared/CefMigrationWire.cs" />
     <Compile Include="../../shared/CefMigrationUrlPolicy.cs" Link="Shared/CefMigrationUrlPolicy.cs" />
