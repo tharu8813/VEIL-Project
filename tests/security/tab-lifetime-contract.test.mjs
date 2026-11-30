@@ -1402,18 +1402,44 @@ test('CEF synthetic appearance transaction requires a restored baseline and comm
 });
 
 
+const sharedMigration = await readFile('apps/desktop/Engine/CefLibraryMigrationProjection.cs', 'utf8');
+const sharedPageEntry = await readFile('apps/desktop/PageEntry.cs', 'utf8');
+const migrationSmokeProject = await readFile('apps/cef-smoke/wpf/Veil.Cef.WpfSmoke.csproj', 'utf8');
+const migrationCoreProject = await readFile('tests/security/NetworkPolicyCheck/NetworkPolicyCheck.csproj', 'utf8');
+
 test('CEF synthetic library migration plans detached flat metadata without publication', () => {
-    assert.match(cefTabbed, /private sealed record LegacyFixtureEntry\(string Title, string Url, DateTimeOffset Visited, Guid\? FolderId = null\);/);
-    assert.match(cefTabbed, /plan = null;\s*if \(fixture is null \|\| !session.IsFixture \|\| shuttingDown \|\| windowClosed \|\| !engine.IsReady \|\|\s*sourceBookmarks.Count > FixtureBookmarkLimit \|\| sourceHistory.Count > FixtureHistoryLimit\) return false;/);
-    assert.match(cefTabbed, /entry is not null && entry.FolderId is null &&[\s\S]*?entry.Title.Length <= 120 &&[\s\S]*?entry.Url == entry.Url.Trim\(\) && IsFixtureBookmarkUrl\(entry.Url\);/);
-    assert.match(cefTabbed, /var urls = new HashSet<string>\(StringComparer.Ordinal\);\s*foreach \(var entry in sourceBookmarks\)\s*\{\s*if \(!Valid\(entry\) \|\| !urls.Add\(entry.Url\)\) return false;\s*proposedBookmarks.Add\(new FixtureBookmark\(entry.Title, entry.Url\)\);/);
-    assert.match(cefTabbed, /foreach \(var entry in sourceHistory\)\s*\{\s*if \(!Valid\(entry\)\) return false;[\s\S]*?proposedVisits.Add\(new MigratedFixtureVisit\(entry.Title, entry.Url, entry.Visited\)\);/);
-    assert.match(cefTabbed, /plan = new FixtureLibraryMigrationPlan\(proposedBookmarks.AsReadOnly\(\), proposedVisits.AsReadOnly\(\)\);\s*return true;/);
+    assert.match(sharedPageEntry, /internal sealed record PageEntry\(string Title, string Url, DateTimeOffset Visited, Guid\? FolderId = null\)/);
+    assert.doesNotMatch(cefTabbed, /\bLegacyFixtureEntry\b/);
+    for (const project of [migrationSmokeProject, migrationCoreProject]) {
+        assert.match(project, /<Compile Include="[^"]*\/desktop\/PageEntry\.cs"/);
+        assert.match(project, /<Compile Include="[^"]*\/desktop\/BookmarkPolicy\.cs"/);
+        assert.match(project, /<Compile Include="[^"]*\/desktop\/Engine\/CefLibraryMigrationProjection\.cs"/);
+    }
+    const migration = cefTabbed.slice(cefTabbed.indexOf('private bool TryPlanFixtureLibraryMigration('), cefTabbed.indexOf('private bool CanBookmark('));
+    assert.match(migration, /IReadOnlyList<PageEntry> sourceBookmarks,\s*IReadOnlyList<PageEntry> sourceHistory/);
+    assert.match(migration, /plan = null;\s*if \(fixture is null \|\| !session.IsFixture \|\| shuttingDown \|\| windowClosed \|\| !engine.IsReady \|\|\s*!CefLibraryMigrationProjection.TryPlan\(sourceBookmarks, sourceHistory, Array.Empty<BookmarkFolder>\(\),\s*IsFixtureBookmarkUrl, out var projected\) \|\| projected is null\) return false;/);
+    assert.match(migration, /projected.Bookmarks.Select\(entry => new FixtureBookmark\(entry.Title, entry.Url\)\).ToList\(\);/);
+    assert.match(migration, /projected.History.Select\(entry => new MigratedFixtureVisit\(entry.Title, entry.Url, entry.Visited\)\).ToList\(\);/);
+    assert.match(migration, /plan = new FixtureLibraryMigrationPlan\(proposedBookmarks.AsReadOnly\(\), proposedVisits.AsReadOnly\(\)\);\s*return true;/);
     assert.match(cefTabbed, /if \(!ProbeFixtureLibraryMigration\(Url\("\/tabs-first"\), Url\("\/tabs-second"\)\)[\s\S]*?Synthetic library migration planned flat bookmarks and repeated visits without applying or opening data/);
     assert.match(cefTabbed, /return bookmarks.SequenceEqual\(originalBookmarks\) && visits.SequenceEqual\(originalVisits\);/);
-    const migration = cefTabbed.slice(cefTabbed.indexOf('private bool TryPlanFixtureLibraryMigration('), cefTabbed.indexOf('private bool CanBookmark('));
     assert.doesNotMatch(migration, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|\.Navigate\(|\.Save\(|bookmarks\.(?:Add|Clear|Remove)|visits\.(?:Add|Clear|Remove)|new FixtureVisit\(/);
     assert.equal((migration.match(/plan = new FixtureLibraryMigrationPlan\(/g) ?? []).length, 1);
+});
+
+test('shared migration projection validates detached metadata and preserves folder and visit identity', () => {
+    assert.match(sharedMigration, /MaximumBookmarks = 64;/);
+    assert.match(sharedMigration, /MaximumHistory = 128;/);
+    assert.match(sharedMigration, /MaximumFolders = 64;/);
+    assert.match(sharedMigration, /plan = null;\s*if \(bookmarks.Count > MaximumBookmarks \|\| history.Count > MaximumHistory \|\|\s*folders.Count > MaximumFolders\) return false;/);
+    assert.match(sharedMigration, /var b = bookmarks.ToList\(\);\s*var h = history.ToList\(\);\s*var f = folders.ToList\(\);/);
+    assert.match(sharedMigration, /b.Count > MaximumBookmarks \|\| h.Count > MaximumHistory \|\| f.Count > MaximumFolders/);
+    assert.match(sharedMigration, /entry is not null &&\s*!string.IsNullOrWhiteSpace\(entry.Title\) && entry.Title.Length <= 120 &&\s*!entry.Title.Any\(char.IsControl\) && !string.IsNullOrWhiteSpace\(entry.Url\) &&\s*entry.Url.Length <= 2048 && entry.Url == entry.Url.Trim\(\) &&\s*!entry.Url.Any\(char.IsControl\) && allowedUrl\(entry.Url\);/);
+    assert.match(sharedMigration, /!b.All\(Valid\) \|\| !h.All\(e => Valid\(e\) && e.FolderId is null\) \|\|\s*!BookmarkPolicy.Valid\(f, b\)/);
+    assert.match(sharedMigration, /b.Select\(e => e.Url\).Distinct\(StringComparer.Ordinal\).Count\(\) != b.Count/);
+    assert.match(sharedMigration, /plan = new CefLibraryProjection\(b.AsReadOnly\(\), h.AsReadOnly\(\), f.AsReadOnly\(\)\);\s*return true;/);
+    assert.equal((sharedMigration.match(/plan = new CefLibraryProjection\(/g) ?? []).length, 1);
+    assert.doesNotMatch(sharedMigration, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|\.Navigate\(|\.Save\(|new FixtureVisit\(|history\.(?:Add|Clear|Remove)|bookmarks\.(?:Add|Clear|Remove)|folders\.(?:Add|Clear|Remove)/);
 });
 
 
