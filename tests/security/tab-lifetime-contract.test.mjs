@@ -1128,7 +1128,7 @@ test('CEF host internal pages are exact local chrome routes, never CEF URLs', ()
     assert.match(cefTabbed, /if \(tab.InternalPage is not \{ \} previous\)[\s\S]*?WithActive\(view => view.Navigate\(requested\)\);[\s\S]*?tab.InternalPage = null;\s*tab.View.Navigate\(requested\);[\s\S]*?catch \(Exception error\)[\s\S]*?tab.InternalPage = previous;\s*Select\(tab\);/);
     assert.match(cefTabbed, /bool nativeLive = live && active!.InternalPage is null;[\s\S]*?bool canShowInternal = active is \{ \} settingsTab && CanShowInternalPage\(settingsTab\);\s*reload.IsEnabled = !shuttingDown && \(nativeLive \|\| canShowInternal\);/);
     assert.match(cefTabbed, /if \(active is \{ Closing: false, InternalPage: null \} current\)\s*\{\s*var source = current.View.Source;/);
-    assert.match(cefTabbed, /if \(tab\.View\.DocumentTitle is \{ Length: > 0 \} title && !Equals\(tab\.Header\.Content, title\)\)\s*tab\.Header\.Content = title;/);
+    assert.match(cefTabbed, /if \(tab\.View\.DocumentTitle is \{ Length: > 0 \} title && !Equals\(tab\.Header\.Content, title\)\)\s*\{\s*tab\.Header\.Content = title;\s*UpdateTabAccessibility\(tab, ReferenceEquals\(active, tab\)\);/);
     assert.match(cefTabbed, /item.PendingNavigationId == 0 && item.InternalPage is null &&/);
     assert.match(cefTabbed, /Host internal pages isolated per tab and returned without replacing native view/);
 });
@@ -1331,4 +1331,22 @@ test('CEF tick snapshots reuse storage without retaining closed hosts or views',
     assert.doesNotMatch(tabTick, /tabs.ToArray\(\)|GC.Collect\(|Thread.Sleep/);
     const sessionTick = cefTabbed.slice(cefTabbed.indexOf('private void Tick()'), cefTabbed.indexOf('private sealed class Tab('));
     assert.doesNotMatch(sessionTick, /hosts.ToArray\(\)|GC.Collect\(|Thread.Sleep/);
+});
+
+
+test('CEF development chrome exposes distinct accessible names and current tab metadata', () => {
+    assert.match(cefTabbed, /using System.Windows.Automation;/);
+    assert.match(cefTabbed, /window.Content = layout;\s*ConfigureChromeAccessibility\(\);/);
+    assert.match(cefTabbed, /Describe\(address, "Address bar", "Ctrl\+L"\);\s*Describe\(add, "New tab", "Ctrl\+T"\);/);
+    assert.match(cefTabbed, /Describe\(zoomOut, "Zoom out"\);\s*Describe\(zoomIn, "Zoom in"\);\s*Describe\(zoomReset, "Reset zoom to 100 percent"\);/);
+    assert.match(cefTabbed, /private static void UpdateTabAccessibility\(Tab tab, bool selected\)[\s\S]*?AutomationProperties.SetName\(tab.Header, title\);[\s\S]*?tab.Closing \? "Closing" : selected \? "Selected tab" : "Background tab";[\s\S]*?AutomationProperties.SetItemStatus\(tab.Header, state\);/);
+    assert.match(cefTabbed, /item.Header.FontWeight = ReferenceEquals\(item, active\) \? FontWeights.Bold : FontWeights.Normal;\s*UpdateTabAccessibility\(item, ReferenceEquals\(item, active\)\);/);
+    assert.match(cefTabbed, /tab.Header.IsEnabled = false;\s*UpdateTabAccessibility\(tab, ReferenceEquals\(active, tab\)\);\s*CefNative.VeilCefCancelOwnedAttachment/);
+    assert.match(cefTabbed, /tab.Header.Content = title;\s*UpdateTabAccessibility\(tab, ReferenceEquals\(active, tab\)\);/);
+    assert.match(cefTabbed, /AutomationProperties.SetHeadingLevel\(heading, AutomationHeadingLevel.Level1\);/);
+    assert.match(cefTabbed, /AutomationProperties.SetItemStatus\(link, route == url \? "Current page" : "Other page"\);/);
+    assert.match(cefTabbed, /Host controls exposed distinct accessible names and selected tab metadata/);
+    assert.match(cefTabbed, /Internal page exposed accessible title and heading metadata/);
+    const accessibility = cefTabbed.slice(cefTabbed.indexOf('private void ConfigureChromeAccessibility()'), cefTabbed.indexOf('private Tab? AddTab()'));
+    assert.doesNotMatch(accessibility, /CefNative\.|\.View\.|\.Navigate\(|\.Reload\(|\.Click\s*\+=|File\.|Directory\./);
 });
