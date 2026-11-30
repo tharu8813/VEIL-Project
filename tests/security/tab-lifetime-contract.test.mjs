@@ -1202,7 +1202,7 @@ test('CEF downloads page displays live denial callback counts without enabling t
     assert.match(cefTabbed, /if \(url == "veil:\/\/downloads"\) RenderDownloadDenials\(details, tab, epoch\);/);
     assert.match(cefTabbed, /downloadsOpen.Click \+= \(_, _\) =>\s*\{\s*if \(active is \{ \} tab\) TryShowInternalPage\(tab, "veil:\/\/downloads"\);/);
     assert.match(cefTabbed, /refreshDownloads.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*var refreshedEpoch = internalRenderEpoch;\s*refreshDownloads.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Download diagnostics read current-window denial counters and refused stale refresh/);
-    const downloads = cefTabbed.slice(cefTabbed.indexOf('private sealed record DownloadDenials'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    const downloads = cefTabbed.slice(cefTabbed.indexOf('private sealed record DownloadDenials'), cefTabbed.indexOf('// Permission prompt callbacks and media access callbacks'));
     assert.doesNotMatch(downloads, /File\.|Directory\.|\.Navigate\(|\.Source|DocumentTitle|VeilCef(?:Start|Cancel|Click|Write)|ShowInternalHtml/);
 });
 
@@ -1228,4 +1228,17 @@ test('CEF network diagnostics distinguish native completion domains and retain o
     assert.match(cefTabbed, /!failed.Detail.StartsWith\("HTTP 404:", StringComparison.Ordinal\)[\s\S]*?OnTabNavigationCompleted\(first, new EngineNavigationCompletedEventArgs\(first.LastNavigationId,[\s\S]*?!ReferenceEquals\(first.NetworkDiagnostic, failed\)[\s\S]*?Network diagnostics distinguished HTTP failure, cancellation and foreign codes without stale publication/);
     const networkDiagnostic = cefTabbed.slice(cefTabbed.indexOf('// Native OnLoadEnd reports HTTP status'), cefTabbed.indexOf('// Read denial callbacks, not unique downloads.'));
     assert.doesNotMatch(networkDiagnostic, /CefNative\.|\.Navigate\(|\.Reload\(|\.Source|DocumentTitle|File\.|Directory\.|NetworkSettings|\.Name\b/);
+});
+
+
+test('CEF permission diagnostics only observe denial callbacks for current owned live tabs', () => {
+    assert.match(cefTabbed, /private sealed record PermissionDenials\(int TabNumber, bool Selected, uint Prompts, uint Media\);/);
+    assert.match(cefTabbed, /private PermissionDenials\[\] ReadPermissionDenials\(\)\s*\{\s*if \(shuttingDown \|\| windowClosed \|\| !engine.IsReady\) return \[\];[\s\S]*?if \(!AcceptTabEvent\(tab\)\) continue;\s*ulong id = tab.View.NativeHandle;\s*if \(id == 0 \|\| CefNative.VeilCefClosed\(id\) != 0\) continue;\s*uint prompts = CefNative.VeilCefPermissionsDenied\(id\);\s*uint media = CefNative.VeilCefMediaPermissionsDenied\(id\);/);
+    assert.match(cefTabbed, /rows.Add\(new PermissionDenials\(i \+ 1, ReferenceEquals\(active, tab\), prompts, media\)\);/);
+    assert.match(cefTabbed, /if \(IsCurrentInternalRender\(tab, "veil:\/\/settings\/permissions", epoch\) && CanShowInternalPage\(tab\)\)\s*RenderInternalPage\(tab\);/);
+    assert.match(cefTabbed, /if \(url == "veil:\/\/settings\/permissions"\) RenderPermissionDenials\(details, tab, epoch\);/);
+    assert.match(cefTabbed, /refreshPermissions.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*var permissionEpoch = internalRenderEpoch;\s*refreshPermissions.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Permission diagnostics read both live tabs and rejected stale refresh controls/);
+    assert.match(cefTabbed, /var rootPermissions = ReadPermissionDenials\(\);\s*var childPermissions = fixtureChild.ReadPermissionDenials\(\);[\s\S]*?Permission diagnostics excluded closed tabs and other windows/);
+    const permissions = cefTabbed.slice(cefTabbed.indexOf('private sealed record PermissionDenials'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    assert.doesNotMatch(permissions, /File\.|Directory\.|\.Navigate\(|\.Source|DocumentTitle|VeilCef(?:Start|Cancel|Click|Write|Set|Grant)|ShowInternalHtml/);
 });
