@@ -185,7 +185,23 @@ internal sealed class CefRegisteredProfileLease : IDisposable
     // inspection to the retained append snapshot only while it owns the
     // generation namespace; both registrations remain pinned throughout.
     internal CefLibraryCommitResult CommitLibrary(CefProcessTokenObserver.LaunchTokenLease token,
-        ReadOnlyMemory<byte> payload, Func<bool> transactionCurrent)
+        ReadOnlyMemory<byte> payload, Func<bool> transactionCurrent) =>
+        CommitLibraryCore(token, payload, transactionCurrent, null, null);
+
+    // Dormant migration-specific path. The broker must retain the same
+    // authenticated owner, token and operation gate throughout this call.
+    internal CefLibraryCommitResult CommitMigration(CefProcessTokenObserver.LaunchTokenLease token,
+        CefMigrationWireRequest request, ReadOnlyMemory<byte> payload,
+        Func<string, bool> allowedUrl, Func<bool> transactionCurrent)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(allowedUrl);
+        return CommitLibraryCore(token, payload, transactionCurrent, request, allowedUrl);
+    }
+
+    private CefLibraryCommitResult CommitLibraryCore(CefProcessTokenObserver.LaunchTokenLease token,
+        ReadOnlyMemory<byte> payload, Func<bool> transactionCurrent,
+        CefMigrationWireRequest? migration, Func<string, bool>? allowedUrl)
     {
         ArgumentNullException.ThrowIfNull(token);
         ArgumentNullException.ThrowIfNull(transactionCurrent);
@@ -221,7 +237,9 @@ internal sealed class CefRegisteredProfileLease : IDisposable
             {
                 append = owned;
                 tokenCurrent = checkToken;
-                receipt = root.CommitInstalled(owned, payload.Span, Current);
+                receipt = migration is null
+                    ? root.CommitInstalled(owned, payload.Span, Current)
+                    : root.CommitMigrationInstalled(owned, migration, payload.Span, allowedUrl!, Current);
                 return receipt;
             });
         }
