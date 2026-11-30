@@ -296,7 +296,9 @@ try {
     $signaturePath = Join-Path $packageEvidence 'preflight-package.p7s'
     $originalSignature = [IO.File]::ReadAllBytes($signaturePath)
     function Write-SyntheticSignedManifest($Document) {
-        $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($Document | ConvertTo-Json -Depth 8))
+        Write-SyntheticSignedBytes ([Text.UTF8Encoding]::new($false).GetBytes(($Document | ConvertTo-Json -Depth 8)))
+    }
+    function Write-SyntheticSignedBytes([byte[]]$bytes) {
         $cms = [Security.Cryptography.Pkcs.SignedCms]::new([Security.Cryptography.Pkcs.ContentInfo]::new($bytes),$true)
         $signer = [Security.Cryptography.Pkcs.CmsSigner]::new($cert)
         $signer.DigestAlgorithm = [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.2.1')
@@ -324,6 +326,32 @@ try {
             $invalidStage = Join-Path $work 'invalid-contract-stage'
             Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $invalidStage $cert.Thumbprint $commit }
             if (Test-Path -LiteralPath $invalidStage) { throw 'Invalid signed contract created staging.' }
+        }
+        # Use raw signed bytes: JSON object serialization would erase duplicates.
+        $raw = [Text.Encoding]::UTF8.GetString($original)
+        $rawCases = @(
+            $raw.Insert($raw.IndexOf('{') + 1,'"startupEnabled":true,'),
+            $raw.Insert($raw.IndexOf('{') + 1,'"StartupEnabled":true,'),
+            $raw.Insert($raw.IndexOf('{') + 1,'"\u0073tartupEnabled":true,'),
+            $raw.Insert($raw.IndexOf('{') + 1,'"installable":false,'),
+            $raw.Insert($raw.IndexOf('{',$raw.IndexOf('"files"')) + 1,'"bytes":1,'),
+            $raw.Replace('"startupEnabled"','"startup\u0045nabled"'),
+            ([regex]::Replace($raw,'("format"\s*:\s*)1','${1}1.0')),
+            ([regex]::Replace($raw,'("format"\s*:\s*)1','101')),
+            ([regex]::Replace($raw,'("format"\s*:\s*)1','11e0')),
+            ('/* comment */'+$raw),
+            $raw.Insert($raw.LastIndexOf('}'),','),
+            ($raw+'{}'),
+            ([string][char]0xfeff+$raw),
+            ('['+$raw+']')
+        )
+        foreach ($badJson in $rawCases) {
+            if ($badJson -ceq $raw) { throw 'Raw JSON mutation did not change input.' }
+            Write-SyntheticSignedBytes ([Text.UTF8Encoding]::new($false).GetBytes($badJson))
+            Reject { Verify }
+            $invalidStage = Join-Path $work 'invalid-raw-json-stage'
+            Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $invalidStage $cert.Thumbprint $commit }
+            if (Test-Path -LiteralPath $invalidStage) { throw 'Invalid raw signed JSON created staging.' }
         }
     } finally {
         [IO.File]::WriteAllBytes($json,$original)
