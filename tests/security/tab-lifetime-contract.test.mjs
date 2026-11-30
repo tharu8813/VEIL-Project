@@ -1461,7 +1461,7 @@ test('CEF synthetic library migration appends both collections as one detached r
 
 test('shared CEF migration store publishes all three detached collections together', async () => {
     const store = await readFile('apps/desktop/Engine/CefLibraryMigrationStore.cs', 'utf8');
-    assert.match(store, /internal sealed record CefLibraryMigrationSnapshot\(ulong Revision, CefLibraryProjection Data\)/);
+    assert.match(sharedMigration, /internal sealed record CefLibraryMigrationSnapshot\(ulong Revision, CefLibraryProjection Data\)/);
     assert.match(store, /Environment.CurrentManagedThreadId != ownerThread \|\| editing \|\|[\s\S]*?!Current\(expected\) \|\| expected.Revision == ulong.MaxValue/);
     assert.match(store, /lock \(publication\)\s*\{\s*retired = true;\s*ClearPreview\(\);/);
     assert.match(store, /!authorized\(\) \|\| !Current\(expected\)/);
