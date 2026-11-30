@@ -169,8 +169,38 @@ internal sealed class CefLibraryKeyLease : IDisposable
     // readOwnedEnvelope transfers ownership of each fresh byte buffer.
     internal CefLibraryRecoveryObservation InspectRecovery(CefLibraryAnchorState anchor,
         ReadOnlySpan<byte> protectedRoot, IEnumerable<string> names,
+        CefLibraryOwnedEnvelopeReader readOwnedEnvelope) =>
+        InspectRecoveryCore(anchor, protectedRoot, names, readOwnedEnvelope, false, out _);
+
+    // Returns only the exact anchored last payload after a complete clean chain
+    // observation. Null represents explicit authenticated genesis, never a failed read.
+    // Caller owns the returned buffer; caller must retain storage/anchor custody.
+    internal byte[]? ReadAnchoredPayload(CefLibraryAnchorState anchor,
+        ReadOnlySpan<byte> protectedRoot, IEnumerable<string> names,
         CefLibraryOwnedEnvelopeReader readOwnedEnvelope)
     {
+        byte[]? payload = null;
+        bool accepted = false;
+        try
+        {
+            var observation = InspectRecoveryCore(anchor, protectedRoot, names,
+                readOwnedEnvelope, true, out payload);
+            if (observation.RecoveryRequired || (anchor.Generation != 0 && payload is null))
+                throw new InvalidDataException("Library baseline requires recovery.");
+            accepted = true;
+            return payload;
+        }
+        finally
+        {
+            if (!accepted && payload is not null) CryptographicOperations.ZeroMemory(payload);
+        }
+    }
+
+    private CefLibraryRecoveryObservation InspectRecoveryCore(CefLibraryAnchorState anchor,
+        ReadOnlySpan<byte> protectedRoot, IEnumerable<string> names,
+        CefLibraryOwnedEnvelopeReader readOwnedEnvelope, bool capture, out byte[]? payload)
+    {
+        payload = null;
         ArgumentNullException.ThrowIfNull(anchor);
         ArgumentNullException.ThrowIfNull(readOwnedEnvelope);
         lock (sync)
@@ -204,6 +234,9 @@ internal sealed class CefLibraryKeyLease : IDisposable
                         if (generation == trusted.Generation &&
                             !CryptographicOperations.FixedTimeEquals(trusted.Tag, record.Tag))
                             throw new InvalidDataException("Library recovery anchor mismatch.");
+                        if (capture && generation == trusted.Generation &&
+                            catalog.Committed == trusted.Generation && catalog.Pending is null)
+                            payload = record.Payload.ToArray();
                         previous = record.Tag;
                     }
                     finally
