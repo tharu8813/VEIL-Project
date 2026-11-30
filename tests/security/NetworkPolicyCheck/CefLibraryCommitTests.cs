@@ -302,9 +302,110 @@ internal static class CefLibraryCommitTests
         Console.WriteLine("PASS: detached migration payload and authenticated generation commit fixture");
     }
 
+    private static void RunMigrationPublication()
+    {
+        var time = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.FromHours(9));
+        var folder = Guid.NewGuid();
+        var entry = new Veil.Desktop.PageEntry("bookmark", "http://localhost:12345/bookmark", time, folder);
+        var original = new Veil.Desktop.CefLibraryProjection([entry], [entry with { FolderId = null }],
+            [new(folder, "Folder")]);
+        bool Allowed(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+            uri.Scheme == "http" && uri.Host == "localhost" && uri.Port == 12345 && uri.UserInfo.Length == 0;
+        foreach (string fault in new[] { "", "cancel", "changed", "foreign", "denied", "retired",
+            "stage", "anchor-refuse", "late-source", "lost-receipt", "wrong-receipt",
+            "committed-recovery", "retire-committed", "clean-refusal", "forged-preview" })
+        {
+            var storeId = Guid.NewGuid();
+            byte[] root = RandomNumberGenerator.GetBytes(32);
+            byte[] blob = "migration-publication-fixture-root"u8.ToArray();
+            try
+            {
+                var genesis = CefLibraryAnchorState.CreateGenesis(storeId, blob);
+                using var key = CefLibraryKeyLease.Open(storeId, root, () => true);
+                var storage = new Storage(genesis, key) { Fault = fault is "stage" or "anchor-refuse" ? fault : "" };
+                var baseline = new Veil.Desktop.CefLibraryMigrationSnapshot(0, new([], [], []));
+                var binding = new Veil.Desktop.CefMigrationDestinationBinding(0, baseline);
+                Veil.Desktop.CefMigrationDestinationBinding? observed = binding;
+                var source = original;
+                bool authority = true;
+                int calls = 0;
+                var boundary = new Veil.Desktop.CefLibraryMigrationPublication(binding, Allowed,
+                    () => storage.Anchor.Matches(genesis) ? observed : null, () => authority);
+                Check(boundary.Preview(original, out var preview) == Veil.Desktop.CefMigrationPreviewStatus.Ready &&
+                    preview is not null, "publication preview refused");
+                if (fault == "cancel") Check(boundary.Cancel(preview!), "cancel refused");
+                if (fault == "changed") source = original with { Bookmarks = [entry with { Title = "changed" }] };
+                if (fault == "foreign") observed = binding with { };
+                if (fault == "denied") authority = false;
+                if (fault == "retired") boundary.Retire();
+                if (fault == "late-source") storage.OnStage = () =>
+                    source = original with { History = [entry with { FolderId = null, Visited = time.ToUniversalTime() }] };
+                if (fault == "retire-committed") storage.OnAnchor = boundary.Retire;
+                Veil.Desktop.CefMigrationPublicationReceipt Publish(
+                    Veil.Desktop.CefMigrationDestinationBinding expected, ReadOnlySpan<byte> bytes, Func<bool> current)
+                {
+                    calls++;
+                    Check(ReferenceEquals(expected, binding), "wrong destination passed to writer");
+                    Check(boundary.Confirm(preview!, () => source, Publish) ==
+                        Veil.Desktop.CefMigrationPublicationResult.Refused, "reentrant publication");
+                    if (fault == "clean-refusal")
+                        return new(expected, 0, Veil.Desktop.CefMigrationPublicationResult.Refused);
+                    var result = new CefLibraryCommitTransaction().Commit(key, genesis, blob, bytes, storage, current);
+                    if (fault == "lost-receipt") throw new IOException("lost after publication");
+                    var mapped = result switch
+                    {
+                        CefLibraryCommitResult.Committed => Veil.Desktop.CefMigrationPublicationResult.Committed,
+                        CefLibraryCommitResult.Refused => Veil.Desktop.CefMigrationPublicationResult.Refused,
+                        _ => Veil.Desktop.CefMigrationPublicationResult.RecoveryRequired
+                    };
+                    if (fault == "wrong-receipt") return new(expected with { }, storage.Anchor.Generation, mapped);
+                    if (fault == "committed-recovery" && mapped == Veil.Desktop.CefMigrationPublicationResult.Committed)
+                        mapped = Veil.Desktop.CefMigrationPublicationResult.CommittedRecoveryRequired;
+                    return new(expected, storage.Anchor.Generation, mapped);
+                }
+                if (fault == "forged-preview")
+                    Check(boundary.Confirm(preview! with { }, () => source, Publish) ==
+                        Veil.Desktop.CefMigrationPublicationResult.Refused && calls == 0,
+                        "forged preview reached writer");
+                var result = boundary.Confirm(preview!, () => source, Publish);
+                var expected = fault switch
+                {
+                    "" or "retire-committed" or "forged-preview" => Veil.Desktop.CefMigrationPublicationResult.Committed,
+                    "committed-recovery" => Veil.Desktop.CefMigrationPublicationResult.CommittedRecoveryRequired,
+                    "stage" or "anchor-refuse" or "late-source" or "lost-receipt" or "wrong-receipt" =>
+                        Veil.Desktop.CefMigrationPublicationResult.RecoveryRequired,
+                    _ => Veil.Desktop.CefMigrationPublicationResult.Refused
+                };
+                bool noWriter = fault is "cancel" or "changed" or "foreign" or "denied" or "retired";
+                bool anchored = fault is "" or "retire-committed" or "forged-preview" or "committed-recovery" or
+                    "lost-receipt" or "wrong-receipt";
+                Check(result == expected && calls == (noWriter ? 0 : 1) &&
+                    storage.Anchor.Generation == (anchored ? 1 : 0), "publication result: " + fault);
+                Check(boundary.Confirm(preview!, () => source, Publish) ==
+                    Veil.Desktop.CefMigrationPublicationResult.Refused && calls == (noWriter ? 0 : 1),
+                    "publication replay: " + fault);
+                if (anchored)
+                {
+                    var record = key.Decode(1, genesis.CopyAnchor().Tag, storage.Files[1]);
+                    try
+                    {
+                        Check(Veil.Desktop.CefLibraryMigrationPayload.TryDecode(record.Payload, Allowed, out var restored) &&
+                            restored is not null && restored.Revision == 1 &&
+                            Veil.Desktop.CefLibraryMigrationStore.SameProjection(original, restored.Data),
+                            "published candidate differs");
+                    }
+                    finally { CryptographicOperations.ZeroMemory(record.Payload); }
+                }
+            }
+            finally { CryptographicOperations.ZeroMemory(root); }
+        }
+        Console.WriteLine("PASS: migration publication binds preview, destination and durable receipt");
+    }
+
     internal static void Run()
     {
         RunMigrationPayload();
+        RunMigrationPublication();
         foreach (string fault in new[] { "", "deny", "stage", "revoke-stage", "publish",
             "tamper", "anchor-refuse", "false-receipt", "anchor-interrupt", "revoke-committed", "stale", "pending" })
         {
