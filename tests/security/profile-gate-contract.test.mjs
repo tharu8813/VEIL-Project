@@ -2943,3 +2943,26 @@ test('independent migration review wire is bounded, correlated and dormant', asy
     assert.doesNotMatch(wire, /NamedPipeServerStream|NamedPipeClientStream|PublishInstalled|ClaimInstalled|File\.|Registry\./);
     assert.doesNotMatch(broker + protocol, /CefMigrationReviewWire|CefMigrationReviewExchange/);
 });
+
+test('independent review endpoint authenticates exact reviewer before disclosure and full reply before acceptance', async () => {
+    const transport = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceTransport.cs', 'utf8');
+    const connector = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceClient.cs', 'utf8');
+    const peer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewPeerLease.cs', 'utf8');
+    const client = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewClient.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(transport, /ReviewPipeName = "VEIL.VolumeBroker.LibraryMigrationReview.v1"/);
+    assert.match(transport, /CreateReviewInstalled\(\)[\s\S]*?!identity.IsSystem[\s\S]*?return Create\(ReviewPipeName, Descriptor\)/);
+    assert.match(connector, /ConnectReviewInstalled\(\) =>\s*Connect\(CefRecoveryMaintenanceTransport.ReviewPipeName\)/);
+    assert.match(peer, /OpenInstalledAsync[\s\S]*?!identity.IsSystem[\s\S]*?reviewer.ImagePath, InstalledReviewerPath[\s\S]*?OpenCoreAsync\([\s\S]*?true, cancellation\)/);
+    assert.match(peer, /count != 24 \|\| !pipe.IsMessageComplete[\s\S]*?VEILMRH1[\s\S]*?Native.Identify\(pipe\)[\s\S]*?actual != reviewer \|\| !Native.SameLiveProcess\(peer, expectedProcess\)/);
+    assert.match(peer, /ObserveRecoveryAdministrator\(pipe, peer, reviewer\)[\s\S]*?CefRecoveryAdministratorPolicy.Require\(admin, owner\)[\s\S]*?AdminOnlyFile.RequireProtectedExecutable\(InstalledReviewerPath\)[\s\S]*?FileShare.Read/);
+    assert.match(peer, /#if VEIL_CEF_PROFILE_ACCESS_TEST[\s\S]*?RequireMigrationPipeToken\(pipe, peer, reviewer, token\);\s*#else\s*throw new UnauthorizedAccessException/);
+    assert.match(peer, /private void RequireCurrent\(\)[\s\S]*?Native.MatchesPipeClient[\s\S]*?Native.SameLiveProcess[\s\S]*?RequireSame\(token, CefProcessTokenObserver.ObserveRuntimeToken\(peer, reviewer\)\)[\s\S]*?RequireCanonicalSingleLinkImage/);
+    assert.match(peer, /count > 0 && lease.pipe.IsMessageComplete\) lease.RequireMessage\(\)/);
+    assert.match(peer, /WriteAsync\(ReadOnlyMemory<byte> buffer, CancellationToken cancellation\)\s*\{\s*lease.RequireMessage\(\);\s*return lease.pipe.WriteAsync/);
+    assert.match(peer, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?owner != expectedOwner \|\| generation != expectedGeneration[\s\S]*?RequireMessage\(\);[\s\S]*?CefMigrationReviewExchange\(\).SendAsync[\s\S]*?finally \{ Interlocked.Exchange\(ref retired, 1\); \}/);
+    assert.match(client, /ConnectReviewInstalled\(\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?server.RequireCurrent\(\)[\s\S]*?ReceiveBoundAsync/);
+    assert.match(client, /!current\(\)\) return false;[\s\S]*?channel.WriteAsync\(CefMigrationReviewPeerLease.Hello\(\), timeout.Token\)[\s\S]*?if \(!current\(\)\) return false;[\s\S]*?CefMigrationReviewExchange\(\).ReceiveAsync/);
+    assert.doesNotMatch(broker + protocol, /CreateReviewInstalled|CefMigrationReviewPeerLease|CefMigrationReviewClient/);
+});
