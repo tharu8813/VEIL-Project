@@ -1380,7 +1380,23 @@ test('CEF prospective appearance payload is bounded versioned data without persi
     assert.match(cefTabbed, /catch \(JsonException\)\s*\{\s*return false;/);
     assert.match(cefTabbed, /if \(!ProbeFixtureChromePreferencesCodec\(\) \|\| session.Preferences != previousPreferences\)[\s\S]*?Appearance payload roundtripped all four combinations and rejected malformed or foreign settings without publishing/);
     assert.match(cefTabbed, /for \(int length = 0; length < bytes.Length; length\+\+\)\s*if \(ChromePreferencesCodec.TryDecode\(bytes.AsMemory\(0, length\), out var truncated\) \|\|\s*truncated is not null\) return false;/);
-    const codec = cefTabbed.slice(cefTabbed.indexOf('private static class ChromePreferencesCodec'), cefTabbed.indexOf('private sealed class DevelopmentSession'));
+    const codec = cefTabbed.slice(cefTabbed.indexOf('private static class ChromePreferencesCodec'), cefTabbed.indexOf('// Synthetic memory-only store.'));
     assert.doesNotMatch(codec, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|startupEnabled|NetworkSettings|SecuritySettings|\.Navigate\(|\.Save\(/);
     assert.equal((codec.match(/preferences = new ChromePreferences\(/g) ?? []).length, 1);
+});
+
+
+test('CEF synthetic appearance transaction requires a restored baseline and commit before publication', () => {
+    assert.match(cefTabbed, /private sealed class FixtureChromePreferencesStore[\s\S]*?payload = initial.ToArray\(\);[\s\S]*?Read\(\) => \(revision, \(byte\[\]\)payload.Clone\(\)\);/);
+    assert.match(cefTabbed, /internal bool IsCurrent\(ulong expected\) => !retired && revision == expected;/);
+    assert.match(cefTabbed, /if \(writing \|\| !IsCurrent\(expected\) \|\| revision == ulong.MaxValue \|\|[\s\S]*?writing = true;[\s\S]*?byte\[\] next = candidate.ToArray\(\);[\s\S]*?!ChromePreferencesCodec.TryDecode\(next, out _\) \|\| !authorized\(\) \|\|\s*!IsCurrent\(expected\) \|\| RejectWrite\) return false;\s*payload = next;\s*revision\+\+;/);
+    assert.match(cefTabbed, /finally \{ writing = false; \}/);
+    assert.match(cefTabbed, /internal bool TryRestore\(Func<bool> authorized\)[\s\S]*?var snapshot = store.Read\(\);\s*if \(!ChromePreferencesCodec.TryDecode\(snapshot.Payload, out var decoded\) \|\|\s*!authorized\(\) \|\| !store.IsCurrent\(snapshot.Revision\)\) return false;\s*Current = decoded;\s*observedRevision = snapshot.Revision;/);
+    assert.match(cefTabbed, /internal bool TrySave\(ChromePreferences requested, Func<bool> authorized\)\s*\{\s*if \(busy \|\| observedRevision is not \{ \} expected \|\| !store.IsCurrent\(expected\)\) return false;/);
+    assert.match(cefTabbed, /if \(!authorized\(\)\) return false;\s*if \(!store.TryReplace\(expected, ChromePreferencesCodec.Encode\(requested\), authorized\)\) return false;[\s\S]*?Current = requested;\s*observedRevision = expected \+ 1;/);
+    assert.match(cefTabbed, /other.TrySave\(defaults, static \(\) => true\) \|\| other.Current != defaults[\s\S]*?store.Retire\(\);[\s\S]*?fresh.TryRestore\(static \(\) => true\)/);
+    assert.match(cefTabbed, /if \(!ProbeFixtureChromePreferencesTransaction\(\) \|\| session.Preferences != previousPreferences\)[\s\S]*?Synthetic appearance transaction preserved failed writes and rejected stale revisions and revoked authority/);
+    const transaction = cefTabbed.slice(cefTabbed.indexOf('// Synthetic memory-only store.'), cefTabbed.indexOf('private sealed class DevelopmentSession'));
+    assert.doesNotMatch(transaction, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|startupEnabled|NetworkSettings|SecuritySettings|\.Navigate\(|\.Save\(/);
+    assert.equal((transaction.match(/payload = next;/g) ?? []).length, 1);
 });
