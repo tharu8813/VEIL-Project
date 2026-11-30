@@ -1041,8 +1041,8 @@ test('CEF tab drag uses captured header mouse gestures and rejects non-tab drops
 
 test('CEF development windows share a single session and drain only their own views', () => {
     assert.match(cefTabbed, /private sealed class DevelopmentSession[\s\S]*?ShutdownMode\.OnExplicitShutdown[\s\S]*?readonly CefDevelopmentEngine Engine = new\(\);/);
-    assert.match(cefTabbed, /CanAddView => hosts\.Sum\(host => host\.tabs\.Count \+ host\.retired\.Count\) < CefNative\.VeilCefViewLimit\(\) &&\s*CefNative\.VeilCefLiveViewCount\(\) < CefNative\.VeilCefViewLimit\(\);/);
-    assert.match(cefTabbed, /CanOpenWindow => hosts\.Count < WindowLimit && CanAddView;/);
+    assert.match(cefTabbed, /internal bool CanAddView\s*\{\s*get\s*\{\s*var limit = CefNative\.VeilCefViewLimit\(\);\s*return hosts\.Sum\(host => host\.tabs\.Count \+ host\.retired\.Count\) < limit &&\s*CefNative\.VeilCefLiveViewCount\(\) < limit;/);
+    assert.match(cefTabbed, /HasWindowSlot => hosts\.Count < WindowLimit;\s*internal bool CanOpenWindow => HasWindowSlot && CanAddView;/);
     assert.match(cefTabbed, /Engine\.InitializeAsync\(CefDevelopmentEngine\.FixtureProfile, NetworkSettings\.Standard\)[\s\S]*?root = new TabbedDevelopmentHost\(this, fixture\);\s*hosts\.Add\(root\);/);
     assert.match(cefTabbed, /if \(!hosts\.Contains\(source\) \|\| source\.shuttingDown \|\| !CanOpenWindow\) return null;\s*var next = new TabbedDevelopmentHost\(this, null\);\s*hosts\.Add\(next\);[^\n]*\n\s*next\.window\.Show\(\);/);
     assert.match(cefTabbed, /private CefDevelopmentEngine engine => session\.Engine;/);
@@ -1113,7 +1113,7 @@ test('CEF development window shortcuts use the shared session and normal close p
     assert.match(cefTabbed, /case CefDevelopmentShortcut.NewWindow: HandleNavigationShortcut\(Key.N, ModifierKeys.Control\); break;\s*case CefDevelopmentShortcut.CloseWindow: HandleNavigationShortcut\(Key.W, ModifierKeys.Control \| ModifierKeys.Shift\); break;/);
     assert.match(cefTabbed, /case Key.N:\s*if \(!CanUseWindowShortcut\) return false;\s*OpenWindowFromUser\(\);\s*return true;/);
     assert.match(cefTabbed, /if \(modifiers == \(ModifierKeys.Control \| ModifierKeys.Shift\) && key == Key.W\)\s*\{\s*if \(!CanUseWindowShortcut\) return false;\s*CloseWindowFromUser\(\);\s*return true;/);
-    assert.match(cefTabbed, /newWindow.IsEnabled = CanUseWindowShortcut && session.CanOpenWindow;/);
+    assert.match(cefTabbed, /bool canAddView = !shuttingDown && session\.CanAddView;\s*add\.IsEnabled = canAddView;\s*newWindow\.IsEnabled = CanUseWindowShortcut && session\.HasWindowSlot && canAddView;/);
     assert.match(cefTabbed, /fixtureChild.HandleNavigationShortcut\(Key.N, ModifierKeys.Control\)[\s\S]*?fixtureChild.HandleNavigationShortcut\(Key.W, ModifierKeys.Control \| ModifierKeys.Shift\)[\s\S]*?Interactive window shortcuts refused in both fixture windows/);
 });
 
@@ -1128,7 +1128,7 @@ test('CEF host internal pages are exact local chrome routes, never CEF URLs', ()
     assert.match(cefTabbed, /if \(tab.InternalPage is not \{ \} previous\)[\s\S]*?WithActive\(view => view.Navigate\(requested\)\);[\s\S]*?tab.InternalPage = null;\s*tab.View.Navigate\(requested\);[\s\S]*?catch \(Exception error\)[\s\S]*?tab.InternalPage = previous;\s*Select\(tab\);/);
     assert.match(cefTabbed, /bool nativeLive = live && active!.InternalPage is null;[\s\S]*?reload.IsEnabled = !shuttingDown && \(nativeLive \|\|\s*\(active is \{ InternalPage: not null \} local && CanShowInternalPage\(local\)\)\);/);
     assert.match(cefTabbed, /if \(active is \{ Closing: false, InternalPage: null \} current\)\s*\{\s*var source = current.View.Source;/);
-    assert.match(cefTabbed, /if \(!tab.Closing && tab.InternalPage is null && tab.View.DocumentTitle is \{ Length: > 0 \} title\)/);
+    assert.match(cefTabbed, /if \(tab\.View\.DocumentTitle is \{ Length: > 0 \} title && !Equals\(tab\.Header\.Content, title\)\)\s*tab\.Header\.Content = title;/);
     assert.match(cefTabbed, /item.PendingNavigationId == 0 && item.InternalPage is null &&/);
     assert.match(cefTabbed, /Host internal pages isolated per tab and returned without replacing native view/);
 });
@@ -1282,4 +1282,19 @@ test('CEF fixture origin storage mutation is bound to observed current origin an
     assert.match(cefTabbed, /cancel.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*stale.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Origin storage page required confirmation and rejected canceled and duplicate actions/);
     const originMutation = cefTabbed.slice(cefTabbed.indexOf('// Exact preserved-origin storage clear.'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
     assert.doesNotMatch(originMutation, /DeleteCookieDomainAsync|ClearProfileDataAsync|CefNative\.|File\.|Directory\.|\.Navigate\(|ShowInternalHtml/);
+});
+
+
+test('CEF idle title refresh is event-dirtied with a bounded fallback and unchanged pump lifetime', () => {
+    assert.match(cefTabbed, /internal bool TitleRefreshPending = true;\s*internal long NextTitleRefresh;/);
+    assert.match(cefTabbed, /view.TitleChanged \+= \(_, _\) =>\s*\{\s*if \(CurrentTabOwner\(tab\) is not null\) tab.TitleRefreshPending = true;/);
+    assert.match(cefTabbed, /TitleRefreshInterval = Math.Max\(1L, System.Diagnostics.Stopwatch.Frequency \/ 4\);/);
+    assert.match(cefTabbed, /private bool RefreshTabTitle\(Tab tab, long now\)\s*\{\s*if \(!AcceptTabEvent\(tab\) \|\| tab.InternalPage is not null \|\| tab.View.NativeHandle == 0 \|\|\s*\(!tab.TitleRefreshPending && now < tab.NextTitleRefresh\)\) return false;\s*tab.TitleRefreshPending = false;\s*tab.NextTitleRefresh = now \+ TitleRefreshInterval;/);
+    assert.match(cefTabbed, /tab.InternalPage = url;\s*tab.TitleRefreshPending = true;\s*tab.Header.Content/);
+    assert.match(cefTabbed, /tab.Header.Content = "New tab";\s*tab.TitleRefreshPending = true;\s*Select\(tab\);/);
+    assert.match(cefTabbed, /private void Tick\(\)\s*\{\s*long now = System.Diagnostics.Stopwatch.GetTimestamp\(\);\s*foreach \(var tab in tabs.ToArray\(\)\)[\s\S]*?CefNative.VeilCefReadyToClose\(tab.ClosingId\)[\s\S]*?RefreshTabTitle\(tab, now\);\s*\}\s*retired.RemoveAll[\s\S]*?RefreshToolbar\(\);\s*if \(fixture is not null && !shuttingDown\) RunFixture\(\);/);
+    assert.match(cefTabbed, /RefreshTabTitle\(first, titleNow \+ TitleRefreshInterval - 1\)[\s\S]*?Idle title refresh skipped unchanged intervals and retained dirty and fallback reads/);
+    assert.match(cefTabbed, /second.TitleRefreshPending = true;\s*if \(RefreshTabTitle\(second, titleNow\) \|\| !second.TitleRefreshPending[\s\S]*?Internal route title protected from native title refresh/);
+    const titleRefresh = cefTabbed.slice(cefTabbed.indexOf('private bool RefreshTabTitle('), cefTabbed.lastIndexOf('private void Tick()'));
+    assert.doesNotMatch(titleRefresh, /VeilCefPump|Dispose\(|\.Navigate\(|\.Reload\(|File\.|Directory\.|Thread\.Sleep|Task\.Delay/);
 });
