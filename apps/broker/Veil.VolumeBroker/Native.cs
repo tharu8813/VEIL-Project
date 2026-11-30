@@ -1,3 +1,4 @@
+using System.IO;
 using System.ComponentModel;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -10,6 +11,7 @@ namespace Veil.VolumeBroker;
 
 internal static class Native
 {
+#if !VEIL_CEF_MIGRATION_CLIENT
     private const uint PipeAccessDuplex = 0x3, FirstPipeInstance = 0x00080000, Overlapped = 0x40000000;
     private const uint PipeRejectRemoteClients = 0x8;
     private const uint QueryLimitedInformation = 0x1000, Synchronize = 0x00100000;
@@ -65,6 +67,7 @@ internal static class Native
         catch (Exception error) when (error is not OutOfMemoryException) { return false; }
     }
 
+#endif
     internal static bool SameLiveProcess(SafeProcessHandle first, SafeProcessHandle second)
     {
         try
@@ -79,6 +82,7 @@ internal static class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CompareObjectHandles(SafeProcessHandle first, SafeProcessHandle second);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     // Compare an exited, retained child to the handle still owned by its
     // authenticated parent. Do not reopen a PID or accept a numeric PID.
     internal static bool MatchesExitedNomination(ClientIdentity owner, SafeProcessHandle ownerHandle,
@@ -100,6 +104,7 @@ internal static class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetExitCodeProcess(SafeProcessHandle process, out uint code);
 
+#endif
     internal static ClientIdentity ObserveProcess(SafeProcessHandle process)
     {
         uint pid = GetProcessId(process);
@@ -120,6 +125,7 @@ internal static class Native
         }
     }
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     // Disconnected future launch-binding primitive. The source handle value
     // must come from an authenticated owner's explicit launch nomination,
     // never from the child or an environment variable. No authority is granted.
@@ -260,11 +266,13 @@ internal static class Native
         return new SafeProcessHandle(IntPtr.Zero, ownsHandle: true);
     }
 
+#endif
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetProcessTimes(SafeProcessHandle process, out long created,
         out long exited, out long kernel, out long user);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     // The crash watcher may dispose the handle concurrently after process exit.
     // A closed, signaled, invalid or failed wait never attests a live owner.
     // Only used after the nominated child has passed the production pin.
@@ -338,6 +346,7 @@ internal static class Native
         SafeProcessHandle destination, out IntPtr target, uint access,
         [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
 
+#endif
     internal static bool IsRunning(SafeProcessHandle handle)
     {
         if (handle.IsClosed || handle.IsInvalid) return false;
@@ -348,6 +357,7 @@ internal static class Native
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
 #if VEIL_CEF_RECOVERY_VM
     internal static string AttachRegisteredImage(string path, string userSid)
 #else
@@ -406,6 +416,7 @@ internal static class Native
             IsRunning(process);
     }
 
+#endif
     internal static void RequireCanonicalSingleLinkImage(SafeFileHandle file, string path)
     {
         var resolved = new StringBuilder(32768);
@@ -497,6 +508,7 @@ internal static class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ImageFileInformation info);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     internal static bool MatchesSha256(string path, string expected)
     {
         try
@@ -581,6 +593,7 @@ internal static class Native
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeClientSessionId(SafePipeHandle pipe, out uint session);
 
+#endif
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool ProcessIdToSessionId(uint pid, out uint session);
 
@@ -593,6 +606,8 @@ internal static class Native
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]
     private static extern int WinVerifyTrust(IntPtr window, ref Guid action, ref WinTrustData data);
+#endif
 }
