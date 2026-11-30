@@ -5,6 +5,8 @@ using Veil.Shared;
 
 namespace Veil.Desktop;
 
+internal sealed record CefMigrationDestinationBinding(int Generation, CefLibraryMigrationSnapshot Snapshot);
+
 // Detached result of a broker-authenticated read. This constructor checks
 // structure, not authenticity; it may only consume an independently verified
 // anchor and exact authenticated payload, never arbitrary local files.
