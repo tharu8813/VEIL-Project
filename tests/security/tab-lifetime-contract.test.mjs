@@ -1239,6 +1239,20 @@ test('CEF permission diagnostics only observe denial callbacks for current owned
     assert.match(cefTabbed, /if \(url == "veil:\/\/settings\/permissions"\) RenderPermissionDenials\(details, tab, epoch\);/);
     assert.match(cefTabbed, /refreshPermissions.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*var permissionEpoch = internalRenderEpoch;\s*refreshPermissions.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Permission diagnostics read both live tabs and rejected stale refresh controls/);
     assert.match(cefTabbed, /var rootPermissions = ReadPermissionDenials\(\);\s*var childPermissions = fixtureChild.ReadPermissionDenials\(\);[\s\S]*?Permission diagnostics excluded closed tabs and other windows/);
-    const permissions = cefTabbed.slice(cefTabbed.indexOf('private sealed record PermissionDenials'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    const permissions = cefTabbed.slice(cefTabbed.indexOf('private sealed record PermissionDenials'), cefTabbed.indexOf('// Read-only synthetic metadata;'));
     assert.doesNotMatch(permissions, /File\.|Directory\.|\.Navigate\(|\.Source|DocumentTitle|VeilCef(?:Start|Cancel|Click|Write|Set|Grant)|ShowInternalHtml/);
+});
+
+
+test('CEF site data internal page reads only fixture metadata and rejects stale async publication', () => {
+    assert.match(cefTabbed, /private bool CanReadFixtureSiteData\(Tab tab\) =>\s*fixture is not null && engine.IsReady && CanShowInternalPage\(tab\) &&\s*tab.View.SiteDataSupport == SiteDataCapabilities.CefTabFixture &&\s*IsFixtureBookmarkUrl\(tab.View.Source\);/);
+    assert.match(cefTabbed, /private bool CanPublishSiteData\(Tab tab, object epoch, ulong id, ulong navigation, string source\) =>\s*IsCurrentInternalRender\(tab, "veil:\/\/settings\/site-data", epoch\) &&\s*CanReadFixtureSiteData\(tab\) && tab.View.NativeHandle == id &&\s*tab.LastNavigationId == navigation && tab.View.Source == source;/);
+    assert.match(cefTabbed, /if \(siteDataReadInFlight \|\| !IsCurrentInternalRender\(tab, "veil:\/\/settings\/site-data", epoch\) \|\|\s*!CanReadFixtureSiteData\(tab\)\) return;/);
+    assert.match(cefTabbed, /var domains = await reader.GetCookieDomainsAsync\(\);\s*if \(!Current\(\)\) return;[\s\S]*?domains.Any\(domain => domain is not \("127.0.0.1" or "localhost"\)\)[\s\S]*?double\? usage = await reader.GetOriginStorageUsageAsync\(origin\);\s*if \(!Current\(\)\) return;[\s\S]*?output.Tag = snapshot;/);
+    assert.match(cefTabbed, /finally\s*\{\s*siteDataReadInFlight = false;\s*if \(Current\(\)\) scan.IsEnabled = true;/);
+    assert.match(cefTabbed, /if \(url == "veil:\/\/settings\/site-data"\) RenderFixtureSiteData\(details, tab, epoch\);/);
+    assert.match(cefTabbed, /!siteDataReadInFlight &&\s*tabs.All/);
+    assert.match(cefTabbed, /Site data page read synthetic cookie domains and current origin usage[\s\S]*?fixtureStaleSiteDataTag = output.Tag;\s*Select\(first!\);[\s\S]*?ReferenceEquals\(fixtureStaleSiteDataResult.Tag, fixtureStaleSiteDataTag\)[\s\S]*?Site data observation refused stale publication after tab switch/);
+    const siteData = cefTabbed.slice(cefTabbed.indexOf('// Read-only synthetic metadata;'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    assert.doesNotMatch(siteData, /IEngineSiteDataWriter|DeleteCookieDomainAsync|ClearOriginStorageAsync|ClearProfileDataAsync|CefNative\.|File\.|Directory\.|\.Navigate\(|ShowInternalHtml/);
 });
