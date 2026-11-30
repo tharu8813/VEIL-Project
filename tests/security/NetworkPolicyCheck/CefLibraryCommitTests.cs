@@ -62,6 +62,91 @@ internal static class CefLibraryCommitTests
         }
     }
 
+    // Same synthetic journaled store as the commit fixtures; the baseline
+    // adapter sees only the read-only evidence interface.
+    private sealed class BaselineStorage(Storage storage, Journal journal) : ICefLibraryRecoveryEvidenceStorage
+    {
+        internal Action? OnRead;
+        internal string[]? Names;
+        internal CefLibraryAnchorState? AlternateAnchor;
+        internal int NameReads;
+        public CefLibraryAnchorState ReadAnchor() => AlternateAnchor ?? storage.Anchor;
+        public byte[]? ReadJournal() => journal.ReadRecord();
+        public IEnumerable<string> ReadNames() => ++NameReads > 1 && Names is not null ? Names : storage.ReadNames();
+        public byte[]? ReadOwnedEntry(string name)
+        {
+            var bytes = storage.ReadOwnedGeneration(1);
+            OnRead?.Invoke();
+            return bytes;
+        }
+    }
+
+    internal static void RunMigrationBaseline()
+    {
+        foreach (string fault in new[] { "genesis", "clean", "missing-journal", "malformed-journal",
+            "armed", "foreign-anchor", "tampered", "missing-file", "pending", "suffix",
+            "changed-namespace", "changed-anchor", "changed-journal", "revoked", "foreign-payload" })
+        {
+            Guid store = Guid.NewGuid();
+            byte[] root = RandomNumberGenerator.GetBytes(32);
+            byte[] blob = "baseline-fixture"u8.ToArray();
+            var genesis = CefLibraryAnchorState.CreateGenesis(store, blob);
+            var entry = new Veil.Desktop.PageEntry("Fixture", "https://example.invalid/1", DateTimeOffset.UnixEpoch);
+            byte[] payload = fault == "foreign-payload" ? "foreign format"u8.ToArray() :
+                Veil.Desktop.CefLibraryMigrationPayload.Encode(new(7, new([entry], [], [])),
+                    Veil.Shared.CefMigrationUrlPolicy.Allowed);
+            try
+            {
+                using var key = CefLibraryKeyLease.Open(store, root, () => true);
+                var storage = new Storage(genesis, key);
+                var journal = new Journal(CefLibraryRecoveryJournalRecord.CleanGenesis(genesis).CopyRecord());
+                if (fault != "genesis")
+                    Check(new CefLibraryJournalCommit().Run(key, genesis, blob, payload, storage, journal, () => true) ==
+                        CefLibraryJournalCommitResult.Committed, "Baseline seed failed.");
+                var expected = storage.Anchor;
+                var adapter = new BaselineStorage(storage, journal);
+                bool live = true;
+                var clean = CefLibraryRecoveryJournalRecord.Parse(journal.Bytes!);
+                if (fault == "missing-journal") journal.Bytes = null;
+                if (fault == "malformed-journal") journal.Bytes = [1];
+                if (fault == "armed") journal.Bytes = clean.Arm().CopyRecord();
+                if (fault == "foreign-anchor") adapter.AlternateAnchor = genesis;
+                if (fault == "tampered") storage.Files[1][0] ^= 1;
+                if (fault == "missing-file") storage.Files.Clear();
+                if (fault == "pending") { storage.Stage = [1]; storage.StageGeneration = 2; }
+                if (fault == "suffix") storage.Files[2] = storage.Files[1].ToArray();
+                if (fault == "changed-namespace") adapter.Names = [CefLibraryGenerationCatalog.Name(2)];
+                adapter.OnRead = () =>
+                {
+                    if (fault == "revoked") live = false;
+                    if (fault == "changed-anchor") adapter.AlternateAnchor = genesis;
+                    if (fault == "changed-journal") journal.Bytes = clean.Arm().CopyRecord();
+                };
+                int writes = journal.Writes, stages = storage.StageCalls, advances = storage.AnchorCalls;
+                Veil.Desktop.CefMigrationBaseline? result = null;
+                try { result = CefMigrationBaselineReader.Read(key, expected, blob, adapter, () => live); }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                    CryptographicException or InvalidOperationException or ArgumentException) { }
+                bool success = fault is "genesis" or "clean";
+                Check((result is not null) == success && key.IsRevoked != success, "Baseline result: " + fault);
+                if (result is not null)
+                {
+                    Check(result.StoreId == store && result.CopyAnchor().SequenceEqual(expected.CopyRecord()) &&
+                        result.Binding.Generation == expected.Generation &&
+                        result.Binding.Snapshot.Revision == (fault == "genesis" ? 0UL : 7UL) &&
+                        result.Binding.Snapshot.Data.Bookmarks.SequenceEqual(fault == "genesis" ?
+                            Array.Empty<Veil.Desktop.PageEntry>() : new[] { entry }), "Authenticated baseline mismatch.");
+                    var copy = result.CopyAnchor(); copy[0] ^= 1;
+                    Check(result.CopyAnchor().SequenceEqual(expected.CopyRecord()), "Baseline anchor was mutable.");
+                }
+                Check(journal.Writes == writes && storage.StageCalls == stages && storage.AnchorCalls == advances,
+                    "Baseline read mutated storage.");
+            }
+            finally { CryptographicOperations.ZeroMemory(root); CryptographicOperations.ZeroMemory(payload); }
+        }
+        Console.WriteLine("PASS: read-only anchored migration baseline, clean journal and owner checks");
+    }
+
     internal static async Task RunSerializedAsync()
     {
         var gate = new CefBrokerOperationGate();
