@@ -65,10 +65,13 @@ internal sealed class CefMigrationPeerLease : IDisposable
         catch (Exception error) when (error is not OutOfMemoryException) { return false; }
     }
 
-    internal Task<bool> ReceiveAsync(Func<bool> ownerCurrent,
+    internal Task<bool> ReceiveAsync(object expectedGeneration, ClientIdentity expectedOwner,
+        SafeProcessHandle ownerProcess, Func<bool> ownerCurrent,
         Func<CefMigrationWireRequest, ReadOnlyMemory<byte>, Func<bool>, CancellationToken, Task<byte[]>> dispatch,
         CancellationToken cancellation) =>
-        exchange.ReceiveAsync(CefMigrationPipeChannel.Open(pipe), ownerCurrent, dispatch, cancellation);
+        exchange.ReceiveAsync(CefMigrationPipeChannel.Open(pipe),
+            () => ownerCurrent() && Current(expectedGeneration, expectedOwner, ownerProcess) && ownerCurrent(),
+            dispatch, cancellation);
 
     public void Dispose()
     {
