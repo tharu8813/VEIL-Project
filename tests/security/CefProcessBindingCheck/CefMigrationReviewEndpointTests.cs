@@ -19,7 +19,11 @@ internal static class CefMigrationReviewEndpointTests
     internal static async Task RunAsync()
     {
         using var process = Process.GetCurrentProcess();
-        var owner = Native.ObserveProcess(process.SafeHandle);
+        var reviewer = Native.ObserveProcess(process.SafeHandle);
+        // CI can run in session zero. The actual pipe peer is retained
+        // independently; the detached approval uses a synthetic owner.
+        var owner = new ClientIdentity(101, 1, "S-1-5-21-1-2-3-1001",
+            @"C:\fixture\Veil.Desktop.exe", 123456);
         var generation = Guid.NewGuid();
         using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         byte[] pin = SHA256.HashData(signer.ExportSubjectPublicKeyInfo());
@@ -51,7 +55,7 @@ internal static class CefMigrationReviewEndpointTests
                 bool live = true;
                 byte[] trusted = pin.ToArray();
                 var open = CefMigrationReviewPeerLease.OpenFixtureAsync(server, process.SafeHandle,
-                    mode == "wrong-process-identity" ? owner with { CreatedFileTime = owner.CreatedFileTime + 1 } : owner,
+                    mode == "wrong-process-identity" ? reviewer with { CreatedFileTime = reviewer.CreatedFileTime + 1 } : reviewer,
                     owner, generation, () => live, deadline.Token);
                 if (mode is "wrong-process-identity" or "bad-hello" or "extra-hello")
                 {
