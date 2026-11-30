@@ -699,6 +699,27 @@ internal static class CefLibraryCommitTests
                         Check(retry.Status is Veil.Shared.CefMigrationWireStatus.RecoveryRequired or
                             Veil.Shared.CefMigrationWireStatus.Refused, "recovery permitted write");
                         Check(journal.Writes == writes && storage.StageCalls == (staged ? 2 : 1), "quarantine attempted a write");
+                        // Simulate process restart with only persisted records and a fresh key.
+                        // A clean-after interruption is intentionally excluded: its durable
+                        // clean successor may be admissible after independent inspection.
+                        if (fault is "armed-journal" or "arm-after" or "stage" or "publish" or
+                            "anchor-interrupt" or "clean-before" or "revoke-committed")
+                        {
+                            using var fresh = CefLibraryKeyLease.Open(storeId, root, () => true);
+                            var reopened = new Storage(storage.Anchor, fresh)
+                            {
+                                Stage = storage.Stage?.ToArray(), StageGeneration = storage.StageGeneration
+                            };
+                            foreach (var file in storage.Files) reopened.Files.Add(file.Key, file.Value.ToArray());
+                            var reopenedJournal = new Journal(journal.Bytes);
+                            var freshOwner = new CefMigrationOwnedCommit(new CefLibraryCommitCoordinator(gate), Allowed);
+                            var reopenedReply = Veil.Shared.CefMigrationWireReply.Parse(request,
+                                freshOwner.ExecuteUnderGate(request, bytes, fresh, reopened.Anchor, blob,
+                                    reopened, reopenedJournal, () => true));
+                            Check(reopenedReply.Status == Veil.Shared.CefMigrationWireStatus.RecoveryRequired &&
+                                reopened.StageCalls == 0 && reopenedJournal.Writes == 0 && fresh.IsRevoked,
+                                "reopened armed migration attempted repair");
+                        }
                     }
                     if (wanted == Veil.Shared.CefMigrationWireStatus.Committed)
                     {
