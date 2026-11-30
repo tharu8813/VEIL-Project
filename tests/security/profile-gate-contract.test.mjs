@@ -2925,3 +2925,21 @@ test('detached migration review export and signer remain separate from installed
     assert.doesNotMatch(material + signer, /File\.|Registry\.|PublishInstalled|ExportECPrivateKey|ExportPkcs8PrivateKey|ECDsa.Create\(/);
     assert.doesNotMatch(broker + protocol, /ExportMigrationReview|CefMigrationReviewSigner|CefMigrationReviewExport/);
 });
+
+test('independent migration review wire is bounded, correlated and dormant', async () => {
+    const wire = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewWire.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(wire, /HeaderSize = 60;[\s\S]*?VEILMRQ1[\s\S]*?nonce.TryWriteBytes[\s\S]*?SHA256.HashData\(frame.AsSpan\(HeaderSize\)/);
+    assert.match(wire, /ReadLength\(header\) != body.Length[\s\S]*?FixedTimeEquals\(header.Slice\(28, 32\), SHA256.HashData\(body\)\)/);
+    assert.match(wire, /VEILMRP1[\s\S]*?SHA256.HashData\(header, reply.AsSpan\(8, 32\)\)/);
+    assert.match(wire, /FixedTimeEquals\(reply.Slice\(8, 32\), SHA256.HashData\(header\)\)[\s\S]*?FixedTimeEquals\(reply.Slice\(40, 96\), material.Approval.CopyRecord\(\)\)[\s\S]*?signed.Require\(material.Request, owner, generation\)/);
+    assert.match(wire, /RetainPin\(Func<byte\[\]> observePin\)[\s\S]*?pin.Length != 32[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)/);
+    assert.equal([...wire.matchAll(/Interlocked.Exchange\(ref attempted, 1\)/g)].length, 2);
+    assert.match(wire, /channel.IsMessageComplete != \(final && offset == target.Length\)/);
+    assert.match(wire, /SendAsync\([\s\S]*?RetainPin\(observePin\)[\s\S]*?CefMigrationReviewExport.Read\(frame.AsSpan[\s\S]*?_ = pinned\(\);[\s\S]*?channel.WriteAsync\(frame, token\)[\s\S]*?ZeroMemory\(frame\)[\s\S]*?DecodeReply\(header, reply, material, owner, generation, pinned\)/);
+    assert.match(wire, /ReceiveAsync\([\s\S]*?ReadAsync\(channel, header, false[\s\S]*?new byte\[CefMigrationReviewWire.ReadLength\(header\)\][\s\S]*?ReadAsync\(channel, body, true[\s\S]*?RequireBody\(header, body\)[\s\S]*?CefMigrationReviewExport.Read\(body[\s\S]*?await review\(body, ReviewCurrent, token\)[\s\S]*?RequireBody\(header, body\)[\s\S]*?DecodeReply\(header, reply, material, owner, generation, pinned\)[\s\S]*?channel.WriteAsync\(reply, token\)/);
+    assert.match(wire, /finally \{ if \(body is not null\) CryptographicOperations.ZeroMemory\(body\); \}/);
+    assert.doesNotMatch(wire, /NamedPipeServerStream|NamedPipeClientStream|PublishInstalled|ClaimInstalled|File\.|Registry\./);
+    assert.doesNotMatch(broker + protocol, /CefMigrationReviewWire|CefMigrationReviewExchange/);
+});
