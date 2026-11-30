@@ -211,6 +211,8 @@ internal sealed class TabbedDevelopmentHost
     private Task<IReadOnlyList<string>>? emptyDomains, firstDomains, secondDomains;
     private Task? siteDataReadTask;
     private bool siteDataReadInFlight;
+    private bool siteDataMutationInFlight;
+    private Task<int?>? siteDataMutationTask;
     private TextBlock? fixtureStaleSiteDataResult;
     private object? fixtureStaleSiteDataTag;
     private Task<int?>? cookieDeletion;
@@ -534,7 +536,7 @@ internal sealed class TabbedDevelopmentHost
     private bool IsTransferIdle() =>
         !shuttingDown && !windowClosed && window.IsLoaded && !browserFullscreen &&
         !pageExitPending && !findInFlight && !nativeShortcutQueued && retired.Count == 0 &&
-        !siteDataReadInFlight &&
+        !siteDataReadInFlight && !siteDataMutationInFlight &&
         tabs.All(item => !item.Closing && !item.Header.IsMouseCaptured &&
             item.Header.ContextMenu?.IsOpen != true && item.PendingNavigationId == 0 && item.InternalPage is null &&
             item.View.IsPageFullScreen == false);
@@ -1705,9 +1707,9 @@ internal sealed class TabbedDevelopmentHost
         CanReadFixtureSiteData(tab) && tab.View.NativeHandle == id &&
         tab.LastNavigationId == navigation && tab.View.Source == source;
 
-    private async Task ReadFixtureSiteDataAsync(Tab tab, object epoch, Button scan, TextBlock output)
+    private async Task ReadFixtureSiteDataAsync(Tab tab, object epoch, Button scan, TextBlock output, StackPanel actions)
     {
-        if (siteDataReadInFlight || !IsCurrentInternalRender(tab, "veil://settings/site-data", epoch) ||
+        if (siteDataReadInFlight || siteDataMutationInFlight || !IsCurrentInternalRender(tab, "veil://settings/site-data", epoch) ||
             !CanReadFixtureSiteData(tab)) return;
         ulong id = tab.View.NativeHandle, navigation = tab.LastNavigationId;
         string source = tab.View.Source;
@@ -1715,6 +1717,7 @@ internal sealed class TabbedDevelopmentHost
         bool Current() => CanPublishSiteData(tab, epoch, id, navigation, source);
         siteDataReadInFlight = true;
         scan.IsEnabled = false;
+        actions.Children.Clear();
         output.Tag = null;
         output.Text = "Reading synthetic site data...";
         try
@@ -1736,6 +1739,7 @@ internal sealed class TabbedDevelopmentHost
             string domainText = snapshot.Domains.Length == 0 ? "None observed" : string.Join(", ", snapshot.Domains);
             string usageText = snapshot.UsageBytes is { } bytes ? $"{bytes:N0} bytes" : "Unavailable";
             output.Text = $"Shared fixture cookie domains: {domainText}\nCurrent fixture origin storage usage: {usageText}";
+            RenderCookieDomainActions(actions, tab, epoch, id, navigation, source, snapshot, scan, output);
         }
         catch (Exception error) when (error is InvalidOperationException or TimeoutException or ArgumentException)
         {
@@ -1761,20 +1765,106 @@ internal sealed class TabbedDevelopmentHost
         }
         details.Children.Add(new TextBlock
         {
-            Text = "Cookie domains are shared within the synthetic profile. Usage is for the preserved current origin. No values or deletion controls.",
+            Text = "Cookie domains are shared within the synthetic profile. Usage is for the preserved current origin. Only exact observed fixture domains can be deleted; no cookie values are shown.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
         });
         var output = new TextBlock { Text = "Not yet observed.", Name = "FixtureSiteDataResult",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 12) };
         var scan = new Button { Content = "Read fixture site data", Tag = "read-fixture-site-data",
             HorizontalAlignment = HorizontalAlignment.Left };
+        var actions = new StackPanel();
         scan.Click += (_, _) =>
         {
-            if (siteDataReadInFlight || !IsCurrentInternalRender(tab, "veil://settings/site-data", epoch)) return;
-            siteDataReadTask = ReadFixtureSiteDataAsync(tab, epoch, scan, output);
+            if (siteDataReadInFlight || siteDataMutationInFlight ||
+                !IsCurrentInternalRender(tab, "veil://settings/site-data", epoch)) return;
+            siteDataReadTask = ReadFixtureSiteDataAsync(tab, epoch, scan, output, actions);
         };
         details.Children.Add(scan);
         details.Children.Add(output);
+        details.Children.Add(actions);
+    }
+
+    // Exact domain deletion only. Bind confirmation to the displayed
+    // snapshot and revoke it on cancel, a new selection or rerender.
+    private void RenderCookieDomainActions(StackPanel actions, Tab tab, object epoch, ulong id,
+        ulong navigation, string source, SiteDataSnapshot snapshot, Button scan, TextBlock output)
+    {
+        actions.Children.Clear();
+        var confirmation = new StackPanel();
+        object? confirmationToken = null;
+        bool CurrentSnapshot() => !siteDataReadInFlight && !siteDataMutationInFlight &&
+            ReferenceEquals(output.Tag, snapshot) && CanPublishSiteData(tab, epoch, id, navigation, source);
+        foreach (string domain in snapshot.Domains)
+        {
+            var choose = new Button { Content = $"Delete cookies for {domain}", Tag = $"delete-domain:{domain}",
+                HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 6) };
+            choose.Click += (_, _) =>
+            {
+                if (!CurrentSnapshot() || domain is not ("127.0.0.1" or "localhost")) return;
+                var token = confirmationToken = new object();
+                confirmation.Children.Clear();
+                confirmation.Children.Add(new TextBlock
+                {
+                    Text = $"Delete all synthetic cookies for {domain} in the shared fixture profile? Other tabs may be affected.",
+                    TextWrapping = TextWrapping.Wrap
+                });
+                var confirm = new Button { Content = $"Confirm deletion: {domain}", Tag = "confirm-domain-delete",
+                    HorizontalAlignment = HorizontalAlignment.Left };
+                var cancel = new Button { Content = "Cancel", Tag = "cancel-domain-delete",
+                    HorizontalAlignment = HorizontalAlignment.Left };
+                cancel.Click += (_, _) =>
+                {
+                    if (!CurrentSnapshot() || !ReferenceEquals(confirmationToken, token)) return;
+                    confirmationToken = null;
+                    confirmation.Children.Clear();
+                };
+                confirm.Click += (_, _) =>
+                {
+                    if (!CurrentSnapshot() || !ReferenceEquals(confirmationToken, token)) return;
+                    confirmationToken = null;
+                    siteDataMutationTask = DeleteFixtureCookieDomainAsync(tab, epoch, id, navigation, source,
+                        domain, snapshot, scan, output, actions);
+                };
+                confirmation.Children.Add(confirm);
+                confirmation.Children.Add(cancel);
+            };
+            actions.Children.Add(choose);
+        }
+        actions.Children.Add(confirmation);
+    }
+
+    private async Task<int?> DeleteFixtureCookieDomainAsync(Tab tab, object epoch, ulong id, ulong navigation,
+        string source, string domain, SiteDataSnapshot snapshot, Button scan, TextBlock output, StackPanel actions)
+    {
+        bool Current() => CanPublishSiteData(tab, epoch, id, navigation, source);
+        if (siteDataReadInFlight || siteDataMutationInFlight || !Current() ||
+            !ReferenceEquals(output.Tag, snapshot) || domain is not ("127.0.0.1" or "localhost") ||
+            !snapshot.Domains.Contains(domain, StringComparer.Ordinal)) return null;
+        siteDataMutationInFlight = true;
+        scan.IsEnabled = false;
+        // Invalidate snapshot before dispatch; no action can reuse it.
+        output.Tag = null;
+        actions.Children.Clear();
+        output.Text = "Requesting exact fixture cookie deletion...";
+        try
+        {
+            int? count = await ((IEngineSiteDataWriter)tab.View).DeleteCookieDomainAsync(domain, Current);
+            if (Current())
+                output.Text = count is { } requests
+                    ? $"Issued {requests} deletion requests for {domain}. Read again to verify observed state."
+                    : "Deletion authorization expired. Read again; completion is not established.";
+            return count;
+        }
+        catch (Exception error) when (error is InvalidOperationException or TimeoutException or ArgumentException)
+        {
+            if (Current()) output.Text = "Deletion result unavailable; some requests may have been issued. Read again.";
+            return null;
+        }
+        finally
+        {
+            siteDataMutationInFlight = false;
+            if (Current()) scan.IsEnabled = true;
+        }
     }
 
     // Static descriptions of implemented development boundaries, not
@@ -2537,13 +2627,55 @@ internal sealed class TabbedDevelopmentHost
                 firstDomains.Result.Count(domain => domain == "127.0.0.1") != 1 ||
                 firstDomains.Result.Count(domain => domain == "localhost") != 1) { Fail(); return; }
             Log("Revoked cookie deletion left both domains untouched");
-            cookieDeletion = ((IEngineSiteDataWriter)second!.View).DeleteCookieDomainAsync("127.0.0.1",
-                () => active == second && !second.Closing && !shuttingDown);
+            if (!TryShowInternalPage(second!, "veil://settings/site-data")) { Fail(); return; }
+            var details = internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                .OfType<StackPanel>().LastOrDefault();
+            var scan = details?.Children.OfType<Button>().SingleOrDefault(button =>
+                Equals(button.Tag, "read-fixture-site-data"));
+            if (scan is null) { Fail(); return; }
+            scan.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            phase = 112;
+        }
+        else if (phase == 112 && siteDataReadTask is { IsCompleted: true })
+        {
+            var details = internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                .OfType<StackPanel>().LastOrDefault();
+            var output = details?.Children.OfType<TextBlock>().SingleOrDefault(block =>
+                block.Name == "FixtureSiteDataResult");
+            var actions = details?.Children.OfType<StackPanel>().SingleOrDefault();
+            var choose = actions?.Children.OfType<Button>().SingleOrDefault(button =>
+                Equals(button.Tag, "delete-domain:127.0.0.1"));
+            if (!siteDataReadTask.IsCompletedSuccessfully || siteDataReadInFlight || actions is null ||
+                output?.Tag is not SiteDataSnapshot || choose is null)
+            { Fail(); return; }
+            Button? ConfirmationButton(string tag) => actions.Children.OfType<StackPanel>().SingleOrDefault()?
+                .Children.OfType<Button>().SingleOrDefault(button => Equals(button.Tag, tag));
+            choose.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var staleConfirm = ConfirmationButton("confirm-domain-delete");
+            var cancel = ConfirmationButton("cancel-domain-delete");
+            if (staleConfirm is null || cancel is null) { Fail(); return; }
+            cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            staleConfirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (siteDataMutationTask is not null || siteDataMutationInFlight ||
+                output.Tag is not SiteDataSnapshot) { Fail(); return; }
+            choose.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var confirm = ConfirmationButton("confirm-domain-delete");
+            if (confirm is null) { Fail(); return; }
+            confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            cookieDeletion = siteDataMutationTask;
+            if (cookieDeletion is null) { Fail(); return; }
+            confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!ReferenceEquals(cookieDeletion, siteDataMutationTask) || output.Tag is not null)
+            { Fail(); return; }
+            Log("Cookie domain page required confirmation and rejected canceled and duplicate actions");
             phase = 14;
         }
         else if (phase == 14 && cookieDeletion is { IsCompleted: true })
         {
-            if (!cookieDeletion.IsCompletedSuccessfully || cookieDeletion.Result != 1) { Fail(); return; }
+            if (!cookieDeletion.IsCompletedSuccessfully || cookieDeletion.Result != 1 ||
+                siteDataMutationInFlight || second!.InternalPage != "veil://settings/site-data")
+            { Fail(); return; }
+            ReturnFromInternalPage(second);
             firstDomains = ((IEngineSiteDataReader)first!.View).GetCookieDomainsAsync();
             phase = 15;
         }
