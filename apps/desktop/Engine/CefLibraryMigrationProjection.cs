@@ -6,6 +6,9 @@ namespace Veil.Desktop;
 internal sealed record CefLibraryProjection(IReadOnlyList<PageEntry> Bookmarks,
     IReadOnlyList<PageEntry> History, IReadOnlyList<BookmarkFolder> Folders);
 
+// Detached data revision, not a durable generation or authority.
+internal sealed record CefLibraryMigrationSnapshot(ulong Revision, CefLibraryProjection Data);
+
 internal static class CefLibraryMigrationProjection
 {
     internal const int MaximumBookmarks = 64;
