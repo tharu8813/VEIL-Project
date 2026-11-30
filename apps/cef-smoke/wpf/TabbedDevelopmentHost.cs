@@ -107,10 +107,13 @@ internal sealed class TabbedDevelopmentHost
         internal ulong InternalAnchorNavigation;
         internal string LastSource = "";
         internal string Status = "";
+        internal NavigationDiagnostic? NetworkDiagnostic;
         internal ulong PendingNavigationId;
         internal ulong LastNavigationId;
         internal string PendingNavigationUrl = "";
     }
+
+    private sealed record NavigationDiagnostic(string Outcome, string Detail, bool ShowNotice);
 
     private sealed record FindRequest(Tab Tab, ulong ViewId, ulong NavigationId, string Source, string Query);
     private FindRequest? currentFind;
@@ -176,6 +179,8 @@ internal sealed class TabbedDevelopmentHost
     private readonly TextBox address = new() { VerticalContentAlignment = VerticalAlignment.Center };
     private readonly TextBlock status = new() { Margin = new Thickness(6) };
     private readonly TextBlock popupNotice = new() { Margin = new Thickness(6), TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock networkNotice = new() { Margin = new Thickness(6), TextWrapping = TextWrapping.Wrap,
+        Visibility = Visibility.Collapsed };
     private readonly Button newWindow = new() { Content = "New window", ToolTip = "New window (Ctrl+N)" };
     private readonly Button add = new() { Content = "+" };
     private readonly Button close = new() { Content = "Close tab" };
@@ -279,6 +284,8 @@ internal sealed class TabbedDevelopmentHost
         layout.Children.Add(status);
         DockPanel.SetDock(popupNotice, Dock.Bottom);
         layout.Children.Add(popupNotice);
+        DockPanel.SetDock(networkNotice, Dock.Bottom);
+        layout.Children.Add(networkNotice);
         // Always-visible host controls: a native page must never hide the
         // only escape route, even when WPF keyboard focus is unavailable.
         var fullscreenControls = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6) };
@@ -477,6 +484,7 @@ internal sealed class TabbedDevelopmentHost
         tab.PendingNavigationId = request.NavigationId;
         tab.LastNavigationId = request.NavigationId;
         tab.PendingNavigationUrl = request.Uri;
+        tab.NetworkDiagnostic = new NavigationDiagnostic("Loading", "Waiting for the current local HTTP navigation.", false);
         if (ReferenceEquals(active, tab)) InvalidateFindUi();
         SetTabStatus(tab, "Loading...");
     }
@@ -486,6 +494,7 @@ internal sealed class TabbedDevelopmentHost
         if (!AcceptTabEvent(tab) || completed.NavigationId == 0 ||
             tab.PendingNavigationId != completed.NavigationId) return;
         tab.PendingNavigationId = 0;
+        tab.NetworkDiagnostic = DescribeNavigation(completed);
         SetTabStatus(tab, completed.IsCanceled ? "Navigation canceled." :
             completed.IsSuccess ? "Page loaded." : "Page navigation failed.");
         string expectedUrl = tab.PendingNavigationUrl;
@@ -500,6 +509,9 @@ internal sealed class TabbedDevelopmentHost
         if (tab.InternalPage is null) ClearInternalTrail(tab);
         if (ReferenceEquals(active, tab)) InvalidateFindUi();
         SetTabStatus(tab, "CEF child process failed.");
+        // Process exit codes are not CEF network error codes.
+        tab.NetworkDiagnostic = new NavigationDiagnostic("Process failure",
+            "A browser child process failed. This is not a network diagnosis.", true);
         tab.PendingNavigationUrl = "";
         if (freshProfileProbe && expectLoginRendererFailure && phase == 81 && tab == first &&
             tab.View.NativeHandle == firstId && failure.Scope == EngineFailureScope.PageOrChildProcess &&
@@ -1529,6 +1541,52 @@ internal sealed class TabbedDevelopmentHost
         }
     }
 
+    // Native OnLoadEnd reports HTTP status; OnLoadError reports CEF net
+    // error codes. Do not interpret process codes or another engine's codes.
+    private static NavigationDiagnostic DescribeNavigation(EngineNavigationCompletedEventArgs completed)
+    {
+        if (completed.IsCanceled)
+            return new("Canceled", "Navigation canceled; no automatic retry.", false);
+        if (completed.NativeResult.Domain != EngineErrorDomain.Cef)
+            return new("Unknown", "Navigation result from an unsupported engine domain.", !completed.IsSuccess);
+        int code = completed.NativeErrorCode;
+        if (completed.IsSuccess)
+            return new("Loaded", code is >= 200 and < 400 ? $"HTTP {code}" : "Navigation completed.", false);
+        string detail = code switch
+        {
+            >= 400 and <= 599 => $"HTTP {code}: server returned an error response.",
+            -7 or -118 => "CEF connection or request timed out.",
+            -101 => "CEF connection reset.",
+            -102 => "CEF connection refused.",
+            -105 => "CEF host name could not be resolved.",
+            -106 => "CEF reported no network connection.",
+            -109 => "CEF address unreachable.",
+            _ => "CEF navigation failed; exact cause not established."
+        };
+        return new("Failed", $"{detail} (native code {code}). Check the local test server or enter another allowed URL.", true);
+    }
+
+    private void RenderNetworkDiagnostic(StackPanel details, Tab tab, object epoch)
+    {
+        details.Children.Add(new TextBlock { Text = "Current tab: latest native navigation result",
+            FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var diagnostic = tab.NetworkDiagnostic;
+        details.Children.Add(new TextBlock
+        {
+            Tag = diagnostic,
+            Text = diagnostic is null ? "No navigation result observed." : $"{diagnostic.Outcome}: {diagnostic.Detail}",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 12)
+        });
+        var refresh = new Button { Content = "Refresh result", Tag = "refresh-network-result",
+            HorizontalAlignment = HorizontalAlignment.Left };
+        refresh.Click += (_, _) =>
+        {
+            if (IsCurrentInternalRender(tab, "veil://settings/network", epoch) && CanShowInternalPage(tab))
+                RenderInternalPage(tab);
+        };
+        details.Children.Add(refresh);
+    }
+
     // Read denial callbacks, not unique downloads. Do not retain request
     // URL, file name, payload, destination, or retry token.
     private sealed record DownloadDenials(int TabNumber, bool Selected, uint Total, uint Blob);
@@ -1688,6 +1746,7 @@ internal sealed class TabbedDevelopmentHost
         if (url == "veil://settings") RenderChromePreferences(details, tab, epoch);
         if (IsLibraryRoute(url)) RenderFixtureLibrary(details, tab, url, epoch);
         if (url == "veil://downloads") RenderDownloadDenials(details, tab, epoch);
+        if (url == "veil://settings/network") RenderNetworkDiagnostic(details, tab, epoch);
         Grid.SetColumn(details, 1);
         columns.Children.Add(navigation);
         columns.Children.Add(details);
@@ -1814,6 +1873,9 @@ internal sealed class TabbedDevelopmentHost
         uint blocked = nativeLive && !shuttingDown ? CefNative.VeilCefPopupsBlocked(active!.View.NativeHandle) : 0;
         popupNotice.Text = blocked == 0 ? "" : $"Popups blocked in this tab: {blocked}";
         popupNotice.Visibility = blocked == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var diagnostic = nativeLive && !shuttingDown ? active!.NetworkDiagnostic : null;
+        networkNotice.Text = diagnostic is { ShowNotice: true } ? diagnostic.Detail : "";
+        networkNotice.Visibility = networkNotice.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void Tick()
@@ -2307,7 +2369,37 @@ internal sealed class TabbedDevelopmentHost
         else if (phase == 94 && first is not null && first.PendingNavigationId == 0 &&
                  first.Status == "Page navigation failed.")
         {
-            if (visits.Count != 0 || visitList.Items.Count != 0) { Fail(); return; }
+            if (visits.Count != 0 || visitList.Items.Count != 0 ||
+                first.NetworkDiagnostic is not { Outcome: "Failed", ShowNotice: true } failed ||
+                !failed.Detail.StartsWith("HTTP 404:", StringComparison.Ordinal) ||
+                networkNotice.Text != failed.Detail || networkNotice.Visibility != Visibility.Visible)
+            { Fail(); return; }
+            // Reject a duplicate/late completion after the pending ID is consumed.
+            OnTabNavigationCompleted(first, new EngineNavigationCompletedEventArgs(first.LastNavigationId,
+                true, false, new EngineNavigationError(EngineErrorDomain.Cef, 200, "synthetic stale result")));
+            if (!ReferenceEquals(first.NetworkDiagnostic, failed) || first.Status != "Page navigation failed.")
+            { Fail(); return; }
+            if (!TryShowInternalPage(first, "veil://settings/network") ||
+                networkNotice.Visibility != Visibility.Collapsed)
+            { Fail(); return; }
+            var networkDetails = internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                .OfType<StackPanel>().LastOrDefault();
+            if (networkDetails is null || !networkDetails.Children.OfType<TextBlock>()
+                .Any(block => ReferenceEquals(block.Tag, failed)))
+            { Fail(); return; }
+            ReturnFromInternalPage(first);
+            if (networkNotice.Text != failed.Detail || networkNotice.Visibility != Visibility.Visible)
+            { Fail(); return; }
+            var refused = DescribeNavigation(new EngineNavigationCompletedEventArgs(1, false, false,
+                new EngineNavigationError(EngineErrorDomain.Cef, -102, "synthetic")));
+            var canceled = DescribeNavigation(new EngineNavigationCompletedEventArgs(1, false, true,
+                new EngineNavigationError(EngineErrorDomain.Cef, -3, "synthetic")));
+            var foreign = DescribeNavigation(new EngineNavigationCompletedEventArgs(1, false, false,
+                new EngineNavigationError(EngineErrorDomain.WebView2, -102, "synthetic")));
+            if (!refused.Detail.Contains("connection refused", StringComparison.Ordinal) ||
+                canceled.ShowNotice || foreign.Outcome != "Unknown")
+            { Fail(); return; }
+            Log("Network diagnostics distinguished HTTP failure, cancellation and foreign codes without stale publication");
             Log("Failed HTTP navigation did not create a fixture visit");
             address.Text = Url("/tabs-after-close");
             NavigateAddress();
@@ -2318,7 +2410,8 @@ internal sealed class TabbedDevelopmentHost
             if (first.View.NativeHandle != firstId || first.View.Source != Url("/tabs-after-close") ||
                 !first.View.CanGoBack) { Fail(); return; }
             if (visits.Count != 1 || visits[0].Url != Url("/tabs-after-close") ||
-                visits[0].ViewId != firstId) { Fail(); return; }
+                visits[0].ViewId != firstId || first.NetworkDiagnostic is not { Outcome: "Loaded", ShowNotice: false } ||
+                networkNotice.Visibility != Visibility.Collapsed) { Fail(); return; }
             Log("Successful recovery navigation created a new fixture visit");
             Log("Closing active tab preserved surviving view and navigation");
             fixtureChild = session.OpenWindow(this);
