@@ -3,9 +3,6 @@ namespace Veil.Desktop;
 
 // Detached, in-memory migration destination. A snapshot publishes all three
 // collections together; it is not an authenticated or durable profile writer.
-internal sealed record CefLibraryMigrationSnapshot(ulong Revision, CefLibraryProjection Data);
-
-
 // Summary is detached and contains no titles or URLs. Only the exact issued
 // object can be confirmed; counts alone never authorize a write.
 internal enum CefMigrationPreviewStatus { Ready, Invalid, Empty, Capacity, BookmarkCollision, FolderCollision, Unavailable }
