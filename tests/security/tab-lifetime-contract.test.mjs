@@ -1366,3 +1366,21 @@ test('CEF scrollable tab layout and header keyboard navigation preserve host com
     const keyboardTarget = cefTabbed.slice(cefTabbed.indexOf('private Tab? KeyboardTabTarget('), cefTabbed.indexOf('private bool CanMoveTab('));
     assert.doesNotMatch(keyboardTarget, /CefNative\.|\.View\.|\.Navigate\(|\.Focus\(|\.Dispose\(|File\.|Directory\./);
 });
+
+
+test('CEF prospective appearance payload is bounded versioned data without persistence authority', () => {
+    assert.match(cefTabbed, /private static class ChromePreferencesCodec\s*\{\s*internal const int MaximumBytes = 256;/);
+    assert.match(cefTabbed, /internal static byte\[\] Encode\(ChromePreferences preferences\)[\s\S]*?preferences.CompactTabs \? "true" : "false";[\s\S]*?preferences.ShowZoomControls \? "true" : "false";[\s\S]*?Encoding.UTF8.GetBytes/);
+    assert.match(cefTabbed, /preferences = null;\s*if \(payload.Length == 0 \|\| payload.Length > MaximumBytes\) return false;/);
+    assert.match(cefTabbed, /JsonDocument.Parse\(payload, new JsonDocumentOptions \{ MaxDepth = 2 \}\);[\s\S]*?document.RootElement.ValueKind != JsonValueKind.Object/);
+    assert.match(cefTabbed, /case "version":\s*if \(versionSeen \|\| property.Value.ValueKind != JsonValueKind.Number \|\|\s*property.Value.GetRawText\(\) != "1"\) return false;/);
+    assert.match(cefTabbed, /case "compactTabs":\s*if \(compact.HasValue \|\| property.Value.ValueKind is not \(JsonValueKind.True or JsonValueKind.False\)\)/);
+    assert.match(cefTabbed, /case "showZoomControls":\s*if \(zoom.HasValue \|\| property.Value.ValueKind is not \(JsonValueKind.True or JsonValueKind.False\)\)/);
+    assert.match(cefTabbed, /default:\s*return false;\s*\}\s*\}\s*if \(!versionSeen \|\| !compact.HasValue \|\| !zoom.HasValue\) return false;\s*preferences = new ChromePreferences\(compact.Value, zoom.Value\);/);
+    assert.match(cefTabbed, /catch \(JsonException\)\s*\{\s*return false;/);
+    assert.match(cefTabbed, /if \(!ProbeFixtureChromePreferencesCodec\(\) \|\| session.Preferences != previousPreferences\)[\s\S]*?Appearance payload roundtripped all four combinations and rejected malformed or foreign settings without publishing/);
+    assert.match(cefTabbed, /for \(int length = 0; length < bytes.Length; length\+\+\)\s*if \(ChromePreferencesCodec.TryDecode\(bytes.AsMemory\(0, length\), out var truncated\) \|\|\s*truncated is not null\) return false;/);
+    const codec = cefTabbed.slice(cefTabbed.indexOf('private static class ChromePreferencesCodec'), cefTabbed.indexOf('private sealed class DevelopmentSession'));
+    assert.doesNotMatch(codec, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|startupEnabled|NetworkSettings|SecuritySettings|\.Navigate\(|\.Save\(/);
+    assert.equal((codec.match(/preferences = new ChromePreferences\(/g) ?? []).length, 1);
+});
