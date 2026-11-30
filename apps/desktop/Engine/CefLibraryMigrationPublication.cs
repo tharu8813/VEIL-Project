@@ -12,6 +12,8 @@ internal sealed record CefMigrationPublicationReceipt(CefMigrationDestinationBin
     int Generation, CefMigrationPublicationResult Result);
 internal delegate CefMigrationPublicationReceipt CefMigrationPublisher(CefMigrationDestinationBinding expected,
     ReadOnlySpan<byte> candidate, Func<bool> current);
+internal delegate Task<CefMigrationPublicationReceipt> CefMigrationAsyncPublish(CefMigrationDestinationBinding expected,
+    ReadOnlyMemory<byte> candidate, Func<bool> current, CancellationToken cancellation);
 
 // One destination and one confirmation attempt. Candidate data is never
 // exposed as a committed snapshot; callers must reopen authenticated storage.
@@ -96,7 +98,16 @@ internal sealed class CefLibraryMigrationPublication
     }
 
     internal CefMigrationPublicationResult Confirm(CefMigrationPreview preview,
-        Func<CefLibraryProjection> freshSource, CefMigrationPublisher publish)
+        Func<CefLibraryProjection> freshSource, CefMigrationPublisher publish) =>
+        ConfirmAsync(preview, freshSource, (binding, candidate, current, _) =>
+            Task.FromResult(publish(binding, candidate.Span, current))).GetAwaiter().GetResult();
+
+    // Preparation and the last pre-send check stay on the owner thread.
+    // After asynchronous IPC, preserve exact receipts; authority loss then
+    // cannot imply rollback. Never publish the scratch snapshot to the UI.
+    internal async Task<CefMigrationPublicationResult> ConfirmAsync(CefMigrationPreview preview,
+        Func<CefLibraryProjection> freshSource, CefMigrationAsyncPublish publish,
+        CancellationToken cancellation = default)
     {
         if (!Active || busy || preview is null || !ReferenceEquals(issued, preview) || source is null)
             return CefMigrationPublicationResult.Refused;
@@ -108,7 +119,7 @@ internal sealed class CefLibraryMigrationPublication
         bool enteredWriter = false;
         bool Current()
         {
-            if (!CurrentDestination()) return false;
+            if (cancellation.IsCancellationRequested || !CurrentDestination()) return false;
             var fresh = freshSource();
             return CefLibraryMigrationProjection.TryPlan(fresh.Bookmarks, fresh.History, fresh.Folders,
                 allowedUrl, out var plan) && plan is not null &&
@@ -121,7 +132,7 @@ internal sealed class CefLibraryMigrationPublication
             payload = CefLibraryMigrationPayload.Encode(scratch.Read(), allowedUrl);
             if (!Current()) return CefMigrationPublicationResult.Refused;
             enteredWriter = true;
-            var receipt = publish(binding, payload, Current);
+            var receipt = await publish(binding, payload, Current, cancellation);
             // A lost, foreign or inconsistent receipt cannot establish refusal or success.
             if (receipt is null || !ReferenceEquals(receipt.Expected, binding))
                 return CefMigrationPublicationResult.RecoveryRequired;
