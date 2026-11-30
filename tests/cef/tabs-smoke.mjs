@@ -266,7 +266,7 @@ try {
   assert.equal(cookieChecks.get('/tabs-storage-denied'), 'fixture_first=synthetic-one');
   assert.equal(cookieChecks.get('/tabs-storage-deleted'), 'fixture_first=synthetic-one', 'Origin storage clear must preserve cookies');
   assert.equal(cookieChecks.get('/tabs-storage-kept'), '', 'Other origin cookie scope remains unchanged');
-  assert.match(evidence, /Unapproved origin and revoked storage clear left fixture storage untouched[\s\S]*Exact origin storage clear preserved the other origin and cookie scope/);
+  assert.match(evidence, /Unapproved origin and revoked storage clear left fixture storage untouched[\s\S]*Origin storage page required confirmation and rejected canceled and duplicate actions[\s\S]*Exact origin storage clear preserved the other origin and cookie scope/);
   assert.equal(httpCacheRequests, 2, 'HTTP cache must be reused before clear and refetched after clear');
   assert.equal(cookieChecks.get('/tabs-http-cache-cookie'), 'fixture_first=synthetic-one', 'HTTP cache clear must retain cookies');
   assert.match(evidence, /Denied and mixed cache scopes preserved cached HTTP response[\s\S]*HTTP cache clear refetched resource and preserved origin storage[\s\S]*HTTP cache clear cookie preservation probe completed/);
