@@ -1415,3 +1415,19 @@ test('CEF synthetic library migration plans detached flat metadata without publi
     assert.doesNotMatch(migration, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|\.Navigate\(|\.Save\(|bookmarks\.(?:Add|Clear|Remove)|visits\.(?:Add|Clear|Remove)|new FixtureVisit\(/);
     assert.equal((migration.match(/plan = new FixtureLibraryMigrationPlan\(/g) ?? []).length, 1);
 });
+
+
+test('CEF synthetic library migration appends both collections as one detached revision', () => {
+    const transaction = cefTabbed.slice(cefTabbed.indexOf('// Detached, synchronous fixture transaction.'), cefTabbed.indexOf('// Detached synthetic projection'));
+    assert.match(transaction, /if \(busy \|\| retired \|\| !ReferenceEquals\(current, expected\)/);
+    assert.match(transaction, /expected.Revision == ulong.MaxValue \|\|[\s\S]*?incoming.Bookmarks.Count == 0 && incoming.Visits.Count == 0/);
+    assert.match(transaction, /incoming.Bookmarks.Count > FixtureBookmarkLimit - expected.Bookmarks.Count \|\|[\s\S]*?incoming.Visits.Count > FixtureHistoryLimit - expected.Visits.Count/);
+    assert.match(transaction, /if \(!authorized\(\)\) return false;[\s\S]*?expected.Bookmarks.Concat\(incoming.Bookmarks\).ToList\(\);[\s\S]*?Distinct\(StringComparer.Ordinal\).Count\(\) !=[\s\S]*?mergedBookmarks.Count\) return false;/);
+    assert.match(transaction, /expected.Visits.Concat\(incoming.Visits\).ToList\(\);[\s\S]*?new FixtureMigrationSnapshot\(expected.Revision \+ 1,[\s\S]*?mergedBookmarks.AsReadOnly\(\), mergedVisits.AsReadOnly\(\)\);/);
+    assert.match(transaction, /if \(!authorized\(\) \|\| retired \|\| !ReferenceEquals\(current, expected\) \|\| rejectWrite\) return false;\s*current = candidate;\s*return true;/);
+    assert.match(transaction, /catch \(InvalidOperationException\)\s*\{\s*return false;\s*\}\s*finally \{ busy = false; \}/);
+    assert.equal((transaction.match(/current = candidate;/g) ?? []).length, 1);
+    assert.doesNotMatch(transaction, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|\.Navigate\(|\.Save\(|new FixtureVisit\(/);
+    assert.match(cefTabbed, /if \(!ProbeFixtureLibraryMigrationTransaction\(Url\("\/tabs-first"\), Url\("\/tabs-second"\)\)[\s\S]*?Synthetic library transaction committed both detached collections and refused collisions and stale authority/);
+    assert.match(cefTabbed, /retiring.TryAppend\(retiringBaseline, initial, Authorized\)\) return false;\s*return bookmarks.SequenceEqual\(beforeBookmarks\) && visits.SequenceEqual\(beforeVisits\);/);
+});
