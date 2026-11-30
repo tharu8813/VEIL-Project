@@ -25,20 +25,26 @@ internal sealed class CefMigrationApprovalPublisher
         ReadOnlySpan<byte> signature, ReadOnlySpan<byte> reviewerKey,
         Func<bool> current, CancellationToken cancellation = default)
     {
+        if (Interlocked.Exchange(ref attempted, 1) != 0) return CefMigrationApprovalPublicationResult.Refused;
+        var observed = CefMigrationApprovalPublicationResult.Refused;
         try
         {
             CefMigrationApprovalLease.RequireService();
             using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationInstalled(
                 () => !cancellation.IsCancellationRequested && current());
             var signed = new CefMigrationSignedReview(reviewedRecord, signature, reviewerKey, trust.ReadTrustedDigest);
-            return PublishCore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL"),
+            observed = PublishCore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL"),
                 issuer, request, candidate, owner, generation, _ => false, current,
-                CefMigrationApprovalLease.RequireService, null, cancellation, signed);
+                CefMigrationApprovalLease.RequireService, null, cancellation, signed, alreadyConsumed: true);
+            return observed;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             InvalidOperationException or ArgumentException or OperationCanceledException or
             System.Security.Cryptography.CryptographicException or Win32Exception or System.Security.SecurityException)
-        { return CefMigrationApprovalPublicationResult.Refused; }
+        {
+            return observed == CefMigrationApprovalPublicationResult.Refused ? observed :
+                CefMigrationApprovalPublicationResult.PublicationUncertain;
+        }
     }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
@@ -63,9 +69,9 @@ internal sealed class CefMigrationApprovalPublisher
         CefMigrationApprovalIssuer issuer, CefMigrationWireRequest request, ReadOnlySpan<byte> candidate,
         ClientIdentity owner, Guid generation, Func<CefMigrationApprovalReview, bool> review,
         Func<bool> current, Action identity, SecurityIdentifier? sid, CancellationToken cancellation,
-        CefMigrationSignedReview? signed = null)
+        CefMigrationSignedReview? signed = null, bool alreadyConsumed = false)
     {
-        if (Interlocked.Exchange(ref attempted, 1) != 0) return CefMigrationApprovalPublicationResult.Refused;
+        if (!alreadyConsumed && Interlocked.Exchange(ref attempted, 1) != 0) return CefMigrationApprovalPublicationResult.Refused;
         bool publicationAttempted = false;
         try
         {
