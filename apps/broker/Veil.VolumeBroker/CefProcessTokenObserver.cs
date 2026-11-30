@@ -359,6 +359,14 @@ internal static class CefProcessTokenObserver
         }
 
 #if VEIL_CEF_BROKER || VEIL_CEF_PROFILE_ACCESS_TEST
+        // Owner identity comes from the retained primary-token observation,
+        // not from a migration request or an independent review package.
+        internal ClientIdentity VerifiedMigrationOwner()
+        {
+            RequireCurrent();
+            return sourceSnapshot.Token.Identity;
+        }
+
         // Synchronous, non-inheritable security-impersonation token.
         // Never export it, adjust privileges or fall back to service access.
         internal void RequireProfileAccess(CefProtectedProfileLease profile)
