@@ -2805,8 +2805,37 @@ internal sealed class TabbedDevelopmentHost
         return bookmarks.SequenceEqual(originalBookmarks) && visits.SequenceEqual(originalVisits);
     }
 
+    private bool ProbeSharedLibraryMigrationStore(string firstUrl, string secondUrl)
+    {
+        var root = Guid.NewGuid();
+        var child = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var time = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var first = new PageEntry("Folder bookmark", firstUrl, time, child);
+        var second = new PageEntry("Second bookmark", secondUrl, time.AddMinutes(1), other);
+        var visit = first with { FolderId = null };
+        var repeat = visit with { Visited = time.AddMinutes(2) };
+        bool Authorized() => fixture is not null && session.IsFixture && !shuttingDown &&
+            !windowClosed && engine.IsReady;
+        var store = new CefLibraryMigrationStore(IsFixtureBookmarkUrl);
+        var initial = new CefLibraryProjection([first], [visit],
+            [new BookmarkFolder(root, "Root"), new BookmarkFolder(child, "Child", root)]);
+        var addition = new CefLibraryProjection([second], [repeat], [new BookmarkFolder(other, "Other")]);
+        if (!store.TryAppend(store.Read(), initial, Authorized)) return false;
+        var saved = store.Read();
+        var collision = new CefLibraryProjection([], [repeat], [new BookmarkFolder(root, "Root")]);
+        if (store.TryAppend(saved, collision, Authorized) || !ReferenceEquals(store.Read(), saved) ||
+            !store.TryAppend(saved, addition, Authorized)) return false;
+        var committed = store.Read();
+        return committed.Revision == 2 && committed.Data.Bookmarks.SequenceEqual(new[] { first, second }) &&
+            committed.Data.History.SequenceEqual(new[] { visit, repeat }) &&
+            committed.Data.Folders.Select(folder => folder.Id).SequenceEqual(new[] { root, child, other }) &&
+            saved.Data.Folders.Count == 2;
+    }
+
     private bool ProbeFixtureLibraryMigrationTransaction(string firstUrl, string secondUrl)
     {
+        if (!ProbeSharedLibraryMigrationStore(firstUrl, secondUrl)) return false;
         var instant = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var first = new PageEntry("First bookmark", firstUrl, instant);
         var second = new PageEntry("Second bookmark", secondUrl, instant.AddMinutes(1));
