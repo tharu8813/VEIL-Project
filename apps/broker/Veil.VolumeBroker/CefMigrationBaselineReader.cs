@@ -29,12 +29,15 @@ internal static class CefMigrationBaselineReader
 
             RequireClean();
             expected.RequireRoot(expected.StoreId, protectedRoot);
-            var names = storage.ReadNames().ToArray();
+            var names = storage.ReadNames().Take(CefLibraryGenerationCatalog.MaximumGenerations + 2).ToArray();
+            var catalog = CefLibraryGenerationCatalog.Inspect(names, expected.Generation, allowEmpty: expected.Generation == 0);
+            if (catalog.Pending is not null || catalog.Committed != expected.Generation)
+                throw new InvalidDataException("Migration baseline has unanchored entries.");
             payload = key.ReadAnchoredPayload(expected, protectedRoot, names,
                 generation => storage.ReadOwnedEntry(CefLibraryGenerationCatalog.Name(generation)));
             RequireClean();
             var baseline = CefMigrationBaseline.FromAuthenticated(expected.StoreId, expected.CopyRecord(), payload);
-            if (!names.SequenceEqual(storage.ReadNames(), StringComparer.Ordinal))
+            if (!names.SequenceEqual(storage.ReadNames().Take(CefLibraryGenerationCatalog.MaximumGenerations + 2), StringComparer.Ordinal))
                 throw new InvalidDataException("Migration baseline namespace changed.");
             RequireClean();
             return baseline;
