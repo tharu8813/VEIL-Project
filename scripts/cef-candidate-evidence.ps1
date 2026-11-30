@@ -3,6 +3,17 @@
 . (Join-Path $PSScriptRoot 'package-common.ps1')
 . (Join-Path $PSScriptRoot 'cef-candidate-common.ps1')
 
+# Strict parsed-object shape: do not interpret extra development evidence fields
+# as signed authorization. Raw JSON duplicate-key rejection is a separate parser concern.
+function Assert-VeilCefExactObjectFields($Value,[string[]]$Fields) {
+    if ($null -eq $Value -or $Value -isnot [pscustomobject]) { throw 'Expected signed evidence object.' }
+    $names = @($Value.PSObject.Properties | ForEach-Object { $_.Name })
+    if ($names.Count -ne $Fields.Count) { throw 'Unexpected signed evidence fields.' }
+    foreach ($name in $Fields) {
+        if ($names -cnotcontains $name) { throw 'Unexpected signed evidence fields.' }
+    }
+}
+
 function Get-VeilCefRestrictedFiles([string]$Root) {
     # All entries including directories must meet the existing admin ACL policy.
     Assert-VeilAdminPath $Root
@@ -69,14 +80,18 @@ function Read-VeilCefCandidateEvidence([string]$Root,[string]$Evidence,[string]$
     $cms.CheckSignature($false)
     if ($cms.SignerInfos[0].Certificate.Thumbprint -ne $Thumbprint) { throw 'Candidate signer mismatch.' }
     $manifest = [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json
-    if ($manifest.kind -cne 'cef-signed-candidate-evidence' -or $manifest.format -isnot [int] -or $manifest.format -ne 1 -or
+    Assert-VeilCefExactObjectFields $manifest @('kind','format','architecture','installable','startupEnabled','sourceCommit','cefArchiveSha256','files')
+    if ($manifest.kind -isnot [string] -or $manifest.architecture -isnot [string] -or
+        $manifest.sourceCommit -isnot [string] -or $manifest.cefArchiveSha256 -isnot [string] -or
+        $manifest.kind -cne 'cef-signed-candidate-evidence' -or $manifest.format -isnot [int] -or $manifest.format -ne 1 -or
         $manifest.architecture -cne 'win-x64' -or $manifest.installable -isnot [bool] -or $manifest.installable -or
         $manifest.startupEnabled -isnot [bool] -or $manifest.startupEnabled -or
         $manifest.sourceCommit -cne $ExpectedCommit -or
         $manifest.cefArchiveSha256 -cne '1da0b9fe0e915bd41448939f944003d848f8d9e4d15c7d85d7a17cce656b1a9a' -or
-        $manifest.files -isnot [array]) { throw 'Unsupported candidate evidence contract.' }
+        $manifest.files -isnot [array] -or $manifest.files.Count -lt 4 -or $manifest.files.Count -gt 4096) { throw 'Unsupported candidate evidence contract.' }
     $expected = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $manifest.files) {
+        Assert-VeilCefExactObjectFields $entry @('path','bytes','sha256')
         if ($entry.path -isnot [string] -or $entry.sha256 -isnot [string] -or
             $entry.sha256 -notmatch '\A[0-9a-f]{64}\z' -or ($entry.bytes -isnot [int] -and $entry.bytes -isnot [long]) -or
             $entry.bytes -le 0 -or $expected.ContainsKey($entry.path)) { throw 'Invalid or duplicate candidate evidence entry.' }
