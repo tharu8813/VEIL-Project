@@ -174,7 +174,31 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
 
     // observePin and ownerCurrent must be thread-safe retained authorities;
     // never pass the thread-bound registry writer mutex across an await.
-    internal async Task<CefMigrationReviewSignature?> SendAsync(ClientIdentity expectedOwner, Guid expectedGeneration,
+    internal async Task<CefMigrationReviewSignature?> SendInstalledAsync(ClientIdentity expectedOwner,
+        Guid expectedGeneration, ReadOnlyMemory<byte> package, CancellationToken cancellation)
+    {
+        try
+        {
+            if (administrator is null || image is null || owner != expectedOwner || generation != expectedGeneration)
+                return null;
+            bool Current() { RequireCurrent(); return !cancellation.IsCancellationRequested; }
+            RequireMessage();
+            using var trust = CefMigrationInstalledReviewTrust.OpenBroker(Current);
+            return await SendAsync(expectedOwner, expectedGeneration, package, trust.ReadTrustedDigest, cancellation)
+                .ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or OperationCanceledException or CryptographicException or
+            System.ComponentModel.Win32Exception or System.Security.SecurityException)
+        { Interlocked.Exchange(ref retired, 1); return null; }
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal
+#else
+    private
+#endif
+    async Task<CefMigrationReviewSignature?> SendAsync(ClientIdentity expectedOwner, Guid expectedGeneration,
         ReadOnlyMemory<byte> package, Func<byte[]> observePin, CancellationToken cancellation)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return null;
