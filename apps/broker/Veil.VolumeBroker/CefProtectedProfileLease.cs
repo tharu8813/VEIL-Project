@@ -536,6 +536,28 @@ internal sealed class CefProtectedProfileLease : IDisposable
             }
         }
 
+        // One verified read-only snapshot; do not grant append access.
+        internal Veil.Desktop.CefMigrationBaseline ReadMigrationBaseline(CefLibraryKeyLease key,
+            ReadOnlySpan<byte> protectedRoot, Func<CefLibraryAnchorState> readAnchor,
+            Func<byte[]?> readJournal, Func<bool> current)
+        {
+            try
+            {
+                RequireCurrent();
+                if (!accessVerified) throw new UnauthorizedAccessException("Migration baseline user access not verified.");
+                accessVerified = false;
+                bool Current()
+                {
+                    if (!current()) return false;
+                    RequireCurrent();
+                    return current();
+                }
+                return CefMigrationBaselineReader.Read(key, anchor, protectedRoot,
+                    new EvidenceStorage(snapshot, readAnchor, readJournal), Current);
+            }
+            catch { accessVerified = false; owner.retired = true; key.Revoke(); throw; }
+        }
+
         internal CefLibraryRecoveryEvidence? InspectEvidence(CefLibraryKeyLease key, Guid store,
             ReadOnlySpan<byte> protectedRoot, Func<CefLibraryAnchorState> readAnchor,
             Func<byte[]?> readJournal, Func<bool> current)
