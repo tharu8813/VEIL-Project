@@ -2849,3 +2849,21 @@ test('legacy busy-writer fixture verifies sharing violation before closing and r
     assert.match(fixture, /if \(mode == "busy"\)\s*\{\s*\/\/[\s\S]*?using \(var writer = new FileStream\(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite\)\)\s*\{[\s\S]*?NativeErrorCode == 32[\s\S]*?Check\(sharingDenied,[^\n]+\);\s*\}[\s\S]*?using \(var reopened = Open\(\)\)[\s\S]*?Legacy source did not reopen[\s\S]*?File.ReadAllBytes\(path\).SequenceEqual\(original\)/);
     assert.doesNotMatch(fixture, /using var writer = mode == "busy"/);
 });
+
+test('joint migration observations retain source and authenticated destination during synchronous read-only review', async () => {
+    const joint = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationJointObservation.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(joint, /VEIL-CEF-MIGRATION-JOINT-v1[\s\S]*?baseline.CopyAnchor\(\)[\s\S]*?Encode\(baseline.Binding.Snapshot[\s\S]*?Encode\(new\(0, source\)/);
+    assert.match(joint, /thread != Environment.CurrentManagedThreadId[\s\S]*?if \(busy\) \{ retired = true; throw/);
+    assert.match(joint, /var baseline = readBaseline\(\);\s*Require\(\);\s*var source = readSource\(\);\s*Require\(\);[\s\S]*?FixedTimeEquals\(fingerprint, observed\)/);
+    assert.match(joint, /_ = scope.Observe\(\);\s*T result = inspect\(scope.Observe\);[\s\S]*?_ = scope.Observe\(\);\s*return result;\s*\}\s*finally \{ scope.retired = true; \}/);
+    assert.match(joint, /ZeroMemory\(destination\)[\s\S]*?ZeroMemory\(origin\)/);
+    assert.match(root, /WithMigrationObservationsInstalled<T>[\s\S]*?RequireServiceIdentity\(\);[\s\S]*?RecoveryJournalLease.OpenInstalled\(store, blob, check, readOnly: true\)/);
+    assert.match(root, /private T WithMigrationObservationsBound<T>[\s\S]*?using var journal = openJournal\(Current\);\s*using var inspection = profile.InspectLibraryRecovery\(ReadAnchor\(\)\);\s*return profile.WithLegacyMigrationSource\(access, Current, source =>[\s\S]*?inspection.RequireUserAccess\(access\);\s*return inspection.ReadMigrationBaseline\(Key, blob, ReadAnchor, journal.ReadRecord, Current\);[\s\S]*?CefMigrationJointObservation.Run\(ReadBaseline, source, Current, inspect\)[\s\S]*?finally \{ retired = true; key\?\.Revoke\(\); \}/);
+    assert.match(registered, /WithMigrationObservations<T>[\s\S]*?CefLibraryRegistrationLease.OpenInstalled[\s\S]*?library.OpenExistingRoot\(\)[\s\S]*?token.WithLibraryRecoveryToken<T>[\s\S]*?library.RequireCurrent\(\)[\s\S]*?root.WithMigrationObservationsInstalled\(profile, access, Bound, inspect\)[\s\S]*?if \(!Bound\(\)\) throw[\s\S]*?finally \{ retired = true; \}/);
+    assert.doesNotMatch(joint, /File\.|Registry\.|PublishInstalled|CommitOwnedUnderGate/);
+    assert.doesNotMatch(broker + protocol, /WithMigrationObservations|CefMigrationJointObservation/);
+});
