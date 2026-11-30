@@ -17,7 +17,25 @@ internal sealed class CefMigrationWireCommit
     internal byte[] Execute(CefMigrationWireRequest request, ReadOnlySpan<byte> payload,
         CefLibraryKeyLease key, CefLibraryAnchorState expected, ulong expectedRevision,
         ReadOnlySpan<byte> protectedRoot, ICefLibraryCommitStorage storage,
-        CefMigrationCandidateValidator validate, Func<bool> current)
+        CefMigrationCandidateValidator validate, Func<bool> current) =>
+        ExecuteCore(request, payload, key, expected, expectedRevision, protectedRoot, storage, validate, current, null);
+
+    // The owned migration path MUST use the existing durable journal contract.
+    // The unjournaled entry above is retained only for detached wire fixtures.
+    internal byte[] ExecuteJournaled(CefMigrationWireRequest request, ReadOnlySpan<byte> payload,
+        CefLibraryKeyLease key, CefLibraryAnchorState expected, ulong expectedRevision,
+        ReadOnlySpan<byte> protectedRoot, ICefLibraryCommitStorage storage,
+        ICefLibraryRecoveryJournalStorage journal, CefMigrationCandidateValidator validate, Func<bool> current)
+    {
+        ArgumentNullException.ThrowIfNull(journal);
+        return ExecuteCore(request, payload, key, expected, expectedRevision, protectedRoot,
+            storage, validate, current, journal);
+    }
+
+    private byte[] ExecuteCore(CefMigrationWireRequest request, ReadOnlySpan<byte> payload,
+        CefLibraryKeyLease key, CefLibraryAnchorState expected, ulong expectedRevision,
+        ReadOnlySpan<byte> protectedRoot, ICefLibraryCommitStorage storage,
+        CefMigrationCandidateValidator validate, Func<bool> current, ICefLibraryRecoveryJournalStorage? journal)
     {
         byte[] Reply(CefMigrationWireStatus status, int generation) =>
             new CefMigrationWireReply(status, generation).Encode(request);
@@ -35,6 +53,19 @@ internal sealed class CefMigrationWireCommit
                 !validate(candidate, expectedRevision) || !current())
                 return Reply(CefMigrationWireStatus.Refused, request.Generation);
             enteredCommit = true;
+            if (journal is not null)
+            {
+                var journalResult = new CefLibraryJournalCommit().Run(key, expected, protectedRoot,
+                    candidate, storage, journal, current);
+                return journalResult switch
+                {
+                    CefLibraryJournalCommitResult.Refused => Reply(CefMigrationWireStatus.Refused, request.Generation),
+                    CefLibraryJournalCommitResult.Committed => Reply(CefMigrationWireStatus.Committed, request.Generation + 1),
+                    CefLibraryJournalCommitResult.CommittedRecoveryRequired =>
+                        Reply(CefMigrationWireStatus.CommittedRecoveryRequired, request.Generation + 1),
+                    _ => Reply(CefMigrationWireStatus.RecoveryRequired, -1)
+                };
+            }
             var result = new CefLibraryCommitTransaction().Commit(key, expected,
                 protectedRoot, candidate, storage, current);
             return result switch
