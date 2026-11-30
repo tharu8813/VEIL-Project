@@ -66,6 +66,33 @@ internal static partial class CefLibraryAnchorRegistryReader
             catch { writer.Dispose(); throw; }
         }
 
+        // Read the same pre-provisioned migration pin from the independent
+        // elevated reviewer. Never grant ordinary owners registry access.
+        // This lease is synchronous and must be disposed on its opening thread.
+        internal static RecoveryReviewerTrustLease OpenMigrationReviewerInstalled(ClientIdentity owner, Func<bool> current)
+        {
+            void Identity()
+            {
+                using var impersonated = WindowsIdentity.GetCurrent(true);
+                using var user = WindowsIdentity.GetCurrent();
+                if (!OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != Architecture.X64 ||
+                    RuntimeInformation.ProcessArchitecture != Architecture.X64 || impersonated is not null ||
+                    user.IsSystem || !string.Equals(Environment.ProcessPath, CefMigrationReviewPeerLease.InstalledReviewerPath,
+                        StringComparison.OrdinalIgnoreCase))
+                    throw new UnauthorizedAccessException("Installed migration reviewer required.");
+                using var process = System.Diagnostics.Process.GetCurrentProcess();
+                var identity = Native.ObserveProcess(process.SafeHandle);
+                var token = CefProcessTokenObserver.ObserveRuntimeToken(process.SafeHandle, identity);
+                CefRecoveryAdministratorPolicy.Require(new(identity, token.AuthenticationId, token.TokenId, token.ModifiedId,
+                    token.Token.IntegrityRid, token.Token.Elevated, token.Token.ElevationType, token.Token.Restricted,
+                    token.Token.AppContainer, new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator)), owner);
+            }
+            Identity();
+            var writer = CefSystemBaselineWriterLock.AcquireLibraryAnchor();
+            try { return OpenCore(RegistryHive.LocalMachine, "VEIL.CefLibraryMigrationTrust", null, Identity, current, writer); }
+            catch { writer.Dispose(); throw; }
+        }
+
 #if VEIL_CEF_PROFILE_ACCESS_TEST
         internal static RecoveryReviewerTrustLease OpenFixture(Guid fixture, string sid, Func<bool> current)
         {
