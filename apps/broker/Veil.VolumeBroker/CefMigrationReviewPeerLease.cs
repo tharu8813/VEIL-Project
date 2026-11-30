@@ -104,7 +104,13 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
                 Native.RequireCanonicalSingleLinkImage(image.SafeFileHandle, InstalledReviewerPath);
             }
             else
+            {
+#if VEIL_CEF_PROFILE_ACCESS_TEST
                 CefProcessTokenObserver.RequireMigrationPipeToken(pipe, peer, reviewer, token);
+#else
+                throw new UnauthorizedAccessException("Fixture reviewer unavailable.");
+#endif
+            }
             var result = new CefMigrationReviewPeerLease(pipe, peer, expectedProcess, reviewer, owner,
                 generation, token, admin, image, ownerCurrent);
             result.RequireMessage();
@@ -139,7 +145,13 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
             CefRecoveryAdministratorPolicy.RequireSame(administrator,
                 CefProcessTokenObserver.ObserveRecoveryAdministrator(pipe, peer, reviewer), owner);
         else
+        {
+#if VEIL_CEF_PROFILE_ACCESS_TEST
             CefProcessTokenObserver.RequireMigrationPipeToken(pipe, peer, reviewer, token);
+#else
+            throw new UnauthorizedAccessException("Independent reviewer administrator unavailable.");
+#endif
+        }
         RequireCurrent();
     }
 
