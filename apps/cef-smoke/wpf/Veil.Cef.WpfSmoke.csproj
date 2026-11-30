@@ -15,5 +15,8 @@
     <Compile Include="../../desktop/CollectionMutation.cs" Link="Contracts/CollectionMutation.cs" />
     <Compile Include="../../desktop/Engine/CefLibraryLifetime.cs" Link="Contracts/CefLibraryLifetime.cs" />
     <Compile Include="../../desktop/RecoverableFailure.cs" Link="Contracts/RecoverableFailure.cs" />
+    <Compile Include="../../desktop/PageEntry.cs" Link="Contracts/PageEntry.cs" />
+    <Compile Include="../../desktop/BookmarkPolicy.cs" Link="Contracts/BookmarkPolicy.cs" />
+    <Compile Include="../../desktop/Engine/CefLibraryMigrationProjection.cs" Link="Contracts/CefLibraryMigrationProjection.cs" />
   </ItemGroup>
 </Project>
