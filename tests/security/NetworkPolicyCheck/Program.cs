@@ -1354,6 +1354,7 @@ CefLibraryMigrationStoreTests.Run();
 CefLibraryMigrationPreviewTests.Run();
 CefLibraryCommitTests.Run();
 CefLibraryCommitTests.RunMigrationBaseline();
+await CefMigrationBaselineWireTests.RunAsync();
 CefLibraryRecoveryEvidenceTests.Run();
 CefLibraryRecoveryClaimTests.Run();
 CefLibraryRecoveryPackageTests.Run();
