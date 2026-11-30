@@ -203,6 +203,15 @@ internal static class CefLibraryInitializationWindowsFixture
                             catch (UnauthorizedAccessException) { retired = true; }
                             Check(retired, "Recovery evidence root lifetime remained usable.");
                         }
+                        using (var baselineRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                            bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
+                        {
+                            var baseline = baselineRoot.ReadMigrationBaselineFixture(profile, identity.AccessToken,
+                                () => true, fixture, sid.Value);
+                            Check(baseline.StoreId == store && baseline.Binding.Generation == 0 &&
+                                baseline.Binding.Snapshot.Revision == 0 && baseline.Binding.Snapshot.Data.Bookmarks.Count == 0,
+                                "Authenticated baseline genesis mismatch.");
+                        }
                         bool Allowed(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
                             uri.Scheme == "https" && uri.Host == "example.invalid" && uri.UserInfo.Length == 0;
                         var fixtureTime = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.FromHours(9));
@@ -263,6 +272,16 @@ internal static class CefLibraryInitializationWindowsFixture
                                 }
                                 finally { if (read is not null) CryptographicOperations.ZeroMemory(read); }
                             }
+                            using (var baselineRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                                bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
+                            {
+                                var baseline = baselineRoot.ReadMigrationBaselineFixture(profile, identity.AccessToken,
+                                    () => true, fixture, sid.Value);
+                                Check(baseline.Binding.Generation == 2 && baseline.Binding.Snapshot.Revision == 2 &&
+                                    baseline.CopyAnchor().SequenceEqual(lastAnchor.CopyRecord()) &&
+                                    baseline.Binding.Snapshot.Data.Bookmarks.SequenceEqual(entries.Take(2)),
+                                    "Authenticated baseline committed snapshot mismatch.");
+                            }
                             Check(Migrate(bound, 3, interrupt: true) == CefLibraryCommitResult.RecoveryRequired,
                                 "Journal interruption did not require recovery.");
                         }
@@ -281,6 +300,17 @@ internal static class CefLibraryInitializationWindowsFixture
                             "Quarantined bound commit modified generation namespace.");
                         reopened.Dispose();
                         profile.Dispose();
+                        using (var baselineProfile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
+                            () => status, () => true))
+                        using (var baselineRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                            bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
+                        {
+                            bool refused = false;
+                            try { _ = baselineRoot.ReadMigrationBaselineFixture(baselineProfile, identity.AccessToken,
+                                () => true, fixture, sid.Value); }
+                            catch (InvalidDataException) { refused = true; }
+                            Check(refused, "Armed journal exposed a migration baseline.");
+                        }
                         using (var refusedProfile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
                             () => status, () => true))
                         using (var refusedRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
