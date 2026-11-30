@@ -49,6 +49,14 @@ internal static class CefRecoveryMaintenanceClient
     }
 #endif
 
+    internal static NamedPipeClientStream ConnectReviewInstalled() =>
+        Connect(CefRecoveryMaintenanceTransport.ReviewPipeName);
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal static NamedPipeClientStream ConnectReviewFixture(Guid fixture) =>
+        Connect(CefRecoveryMaintenanceTransport.ReviewFixtureName(fixture));
+#endif
+
     private static NamedPipeClientStream Connect(string name)
     {
         // Exact data access, not GENERIC_WRITE (includes create-instance).
