@@ -2843,3 +2843,9 @@ test('legacy migration source remains bounded, retained and read-only', async ()
     assert.doesNotMatch(source, /FileMode.Create|File.Delete|File.Move|File.Write|Directory.Create/);
     assert.doesNotMatch(broker + protocol, /WithLegacyMigrationSource|CefLegacyMigrationSource/);
 });
+
+test('legacy busy-writer fixture verifies sharing violation before closing and readback', async () => {
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLegacyMigrationSourceWindowsTests.cs', 'utf8');
+    assert.match(fixture, /if \(mode == "busy"\)\s*\{\s*\/\/[\s\S]*?using \(var writer = new FileStream\(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite\)\)\s*\{[\s\S]*?NativeErrorCode == 32[\s\S]*?Check\(sharingDenied,[^\n]+\);\s*\}[\s\S]*?using \(var reopened = Open\(\)\)[\s\S]*?Legacy source did not reopen[\s\S]*?File.ReadAllBytes\(path\).SequenceEqual\(original\)/);
+    assert.doesNotMatch(fixture, /using var writer = mode == "busy"/);
+});
