@@ -705,9 +705,9 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                 completedPreflight is null && unresolvedCefStops.Count == 0 &&
                 ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration) &&
                 peerCurrent() && ReferenceEquals(unlockOwner, expectedGeneration) && !cancellation.IsCancellationRequested;
-            if (!Current() || authenticatedOwner is not { } owner || authenticatedOwnerHandle is not { } handle)
+            if (!Current() || authenticatedOwner is not { } owner || authenticatedOwnerHandle is not { } ownerHandle)
                 return null;
-            using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(handle, owner);
+            using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
             using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
                 config.PipeName, backend.Status, Current);
             var baseline = profile.ReadMigrationBaseline(token, Current);
