@@ -203,6 +203,9 @@ internal sealed class TabbedDevelopmentHost
     private readonly Button zoomIn = new() { Content = "+" };
     private readonly Button zoomReset = new() { Content = "100%" };
     private readonly TextBlock zoomLabel = new() { MinWidth = 48, VerticalAlignment = VerticalAlignment.Center };
+    // Presentation-only formatting keys; never used to authorize commands.
+    private double? displayedZoomPercent;
+    private uint? displayedPopupCount;
     private readonly List<Tab> tabs = new();
     private readonly List<ulong> retired = new();
     private CefDevelopmentEngine engine => session.Engine;
@@ -1068,8 +1071,10 @@ internal sealed class TabbedDevelopmentHost
     private void RefreshBookmarkControls()
     {
         bool live = fixture is not null && !shuttingDown && active is { } tab && CanBookmark(tab);
+        // Snapshot once instead of marshaling the same native URL for every entry.
+        string source = live ? active!.View.Source : "";
         bookmarkAdd.IsEnabled = live && bookmarks.Count < FixtureBookmarkLimit &&
-            bookmarks.All(entry => entry.Url != active!.View.Source);
+            bookmarks.All(entry => entry.Url != source);
         bookmarkOpen.IsEnabled = live && bookmarkList.SelectedItem is FixtureBookmark entry &&
             bookmarks.Contains(entry) && IsFixtureBookmarkUrl(entry.Url);
         bookmarkRemove.IsEnabled = !shuttingDown && fixture is not null &&
@@ -1396,6 +1401,13 @@ internal sealed class TabbedDevelopmentHost
     private bool CanStepInternal(Tab tab, int direction)
     {
         if (direction is not (-1 or 1) || !CanShowInternalPage(tab)) return false;
+        return CanStepObservedInternalHistory(tab, direction);
+    }
+
+    // The caller has already checked the current live internal-page gate.
+    private static bool CanStepObservedInternalHistory(Tab tab, int direction)
+    {
+        if (direction is not (-1 or 1)) return false;
         if (tab.InternalPage is null)
             return direction == 1 && tab.InternalIndex == -1 && HasCurrentInternalAnchor(tab);
         int next = tab.InternalIndex + direction;
@@ -2165,20 +2177,24 @@ internal sealed class TabbedDevelopmentHost
             }
         }
         go.IsEnabled = address.IsEnabled = live && !shuttingDown;
-        reload.IsEnabled = !shuttingDown && (nativeLive ||
-            (active is { InternalPage: not null } local && CanShowInternalPage(local)));
-        settingsOpen.IsEnabled = downloadsOpen.IsEnabled = active is { } settingsTab && CanShowInternalPage(settingsTab);
+        // This observation is local to this synchronous presentation pass.
+        // Command handlers continue to check CanShowInternalPage themselves.
+        bool canShowInternal = active is { } settingsTab && CanShowInternalPage(settingsTab);
+        reload.IsEnabled = !shuttingDown && (nativeLive || canShowInternal);
+        settingsOpen.IsEnabled = downloadsOpen.IsEnabled = canShowInternal;
         stop.IsEnabled = active is { } selected && CanStopNavigation(selected);
         findOpen.IsEnabled = fixture is not null && nativeLive && !shuttingDown;
         findSearch.IsEnabled = findOpen.IsEnabled && !findInFlight && active!.PendingNavigationId == 0;
         back.IsEnabled = !shuttingDown && active is { } historyTab &&
-            (CanStepInternal(historyTab, -1) || (nativeLive && historyTab.View.CanGoBack));
+            ((canShowInternal && CanStepObservedInternalHistory(historyTab, -1)) ||
+             (nativeLive && historyTab.View.CanGoBack));
         forward.IsEnabled = !shuttingDown && active is { } forwardTab &&
-            (CanStepInternal(forwardTab, 1) || (nativeLive && forwardTab.View.CanGoForward));
+            ((canShowInternal && CanStepObservedInternalHistory(forwardTab, 1)) ||
+             (nativeLive && forwardTab.View.CanGoForward));
         close.IsEnabled = active is { Closing: false } && !shuttingDown;
         double zoom = nativeLive && !shuttingDown ? active!.View.ZoomFactor : double.NaN;
         bool zoomKnown = double.IsFinite(zoom) && zoom > 0;
-        zoomLabel.Text = zoomKnown ? $"{Math.Round(zoom * 100)}%" : "";
+        UpdateZoomPresentation(zoomKnown ? Math.Round(zoom * 100) : null);
         zoomOut.IsEnabled = zoomKnown && zoom > 0.5 + 1e-6;
         zoomIn.IsEnabled = zoomKnown && zoom < 3.0 - 1e-6;
         zoomReset.IsEnabled = zoomKnown;
@@ -2197,11 +2213,27 @@ internal sealed class TabbedDevelopmentHost
         // Read the selected live view only. A denial is informational, not
         // a deferred popup request or a permission to replay the target URL.
         uint blocked = nativeLive && !shuttingDown ? CefNative.VeilCefPopupsBlocked(active!.View.NativeHandle) : 0;
-        popupNotice.Text = blocked == 0 ? "" : $"Popups blocked in this tab: {blocked}";
-        popupNotice.Visibility = blocked == 0 ? Visibility.Collapsed : Visibility.Visible;
+        UpdatePopupPresentation(blocked);
         var diagnostic = nativeLive && !shuttingDown ? active!.NetworkDiagnostic : null;
         networkNotice.Text = diagnostic is { ShowNotice: true } ? diagnostic.Detail : "";
         networkNotice.Visibility = networkNotice.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private bool UpdateZoomPresentation(double? roundedPercent)
+    {
+        if (displayedZoomPercent == roundedPercent) return false;
+        displayedZoomPercent = roundedPercent;
+        zoomLabel.Text = roundedPercent is { } percent ? $"{percent}%" : "";
+        return true;
+    }
+
+    private bool UpdatePopupPresentation(uint blocked)
+    {
+        if (displayedPopupCount == blocked) return false;
+        displayedPopupCount = blocked;
+        popupNotice.Text = blocked == 0 ? "" : $"Popups blocked in this tab: {blocked}";
+        popupNotice.Visibility = blocked == 0 ? Visibility.Collapsed : Visibility.Visible;
+        return true;
     }
 
     // The CEF pump and close checks still run every tick. Title callbacks
@@ -2335,6 +2367,21 @@ internal sealed class TabbedDevelopmentHost
                 popupNotice.Visibility != Visibility.Collapsed ||
                 CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
             Log("Tab selection preserved both native identities and active address");
+            // Formatting helpers consume observations, not command authorization.
+            if (UpdatePopupPresentation(0) || popupNotice.Text != "" ||
+                popupNotice.Visibility != Visibility.Collapsed ||
+                !UpdatePopupPresentation(2) || UpdatePopupPresentation(2) ||
+                popupNotice.Text != "Popups blocked in this tab: 2" ||
+                !UpdatePopupPresentation(0) || popupNotice.Visibility != Visibility.Collapsed ||
+                !UpdateZoomPresentation(137) || UpdateZoomPresentation(137) || zoomLabel.Text != "137%" ||
+                !UpdateZoomPresentation(null) || UpdateZoomPresentation(null) || zoomLabel.Text != "")
+            { Fail(); return; }
+            // Restore actual live observations before continuing the fixture.
+            RefreshToolbar();
+            if (popupNotice.Text != "" || !zoomReset.IsEnabled ||
+                zoomLabel.Text != $"{Math.Round(second.View.ZoomFactor * 100)}%")
+            { Fail(); return; }
+            Log("Toolbar presentation skipped unchanged formatting and restored live observations");
             // Deterministic scheduling probe, not a CPU benchmark.
             long titleNow = System.Diagnostics.Stopwatch.GetTimestamp();
             first.TitleRefreshPending = true;
