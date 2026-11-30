@@ -44,6 +44,13 @@
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentApprovalLease.cs" Link="CefLibraryEnrollmentApprovalLease.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryAnchorState.cs" Link="CefLibraryAnchorState.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryCommitTransaction.cs" Link="CefLibraryCommitTransaction.cs" />
+    <Compile Include="../../../apps/shared/CefMigrationWire.cs" Link="CefMigrationWire.cs" />
+    <Compile Include="../../../apps/desktop/PageEntry.cs" Link="PageEntry.cs" />
+    <Compile Include="../../../apps/desktop/BookmarkPolicy.cs" Link="BookmarkPolicy.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationProjection.cs" Link="CefLibraryMigrationProjection.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationPayload.cs" Link="CefLibraryMigrationPayload.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationWireCommit.cs" Link="CefMigrationWireCommit.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationOwnedCommit.cs" Link="CefMigrationOwnedCommit.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournal.cs" Link="CefLibraryRecoveryJournal.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryEvidence.cs" Link="CefLibraryRecoveryEvidence.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibrarySignedRecoveryReview.cs" Link="CefLibrarySignedRecoveryReview.cs" />
