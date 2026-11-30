@@ -808,7 +808,9 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                             if (!current() || !migration.MatchesPayload(owned) ||
                                 !Veil.Desktop.CefLibraryMigrationPayload.TryDecode(owned, allowedUrl!, out _))
                                 return CefLibraryCommitResult.Refused;
-                            try { claimed = CefMigrationApprovalLease.ClaimInstalled(migration, owner, current); }
+                            if (authenticatedGeneration is not { } authority) return CefLibraryCommitResult.Refused;
+                            try { claimed = CefMigrationApprovalLease.ClaimInstalled(migration, owner,
+                                authority.MigrationApprovalGeneration, current); }
                             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
                                 InvalidOperationException or ArgumentException or OperationCanceledException or
                                 System.ComponentModel.Win32Exception or System.Security.SecurityException)
