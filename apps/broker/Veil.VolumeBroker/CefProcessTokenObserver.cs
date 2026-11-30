@@ -183,6 +183,27 @@ internal static class CefProcessTokenObserver
             before.Token.Restricted, before.Token.AppContainer, administrator);
     }
 
+    // Only after a complete message has been read: Windows impersonates
+    // the security context of the last message, not a claimed PID or SID.
+    internal static void RequireMigrationPipeToken(System.IO.Pipes.NamedPipeServerStream pipe,
+        SafeProcessHandle process, ClientIdentity expected, CefRuntimeTokenSnapshot retained)
+    {
+        if (!Native.MatchesPipeClient(pipe, process, expected))
+            throw new UnauthorizedAccessException("Migration pipe identity changed.");
+        CefRuntimeTokenSnapshot.RequireSame(retained, ObserveRuntimeToken(process, expected));
+        pipe.RunAsClient(() =>
+        {
+            using var caller = WindowsIdentity.GetCurrent(true) ??
+                throw new UnauthorizedAccessException("Migration impersonation unavailable.");
+            var actual = ReadTokenSnapshot(caller.AccessToken, expected, false, impersonation: true);
+            if (actual.AuthenticationId != retained.AuthenticationId || actual.Token != retained.Token)
+                throw new UnauthorizedAccessException("Migration pipe token mismatch.");
+        });
+        CefRuntimeTokenSnapshot.RequireSame(retained, ObserveRuntimeToken(process, expected));
+        if (!Native.MatchesPipeClient(pipe, process, expected))
+            throw new UnauthorizedAccessException("Migration pipe identity changed.");
+    }
+
 #endif
 
     // Inspect raw TokenGroups, including disabled and deny-only SIDs.
