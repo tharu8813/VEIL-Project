@@ -2606,3 +2606,24 @@ test('registered migration stays dormant and reuses the exact retained journal a
     assert.match(owned, /journal.ReadRecord\(\)[\s\S]*?key.ReadAnchoredPayload[\s\S]*?ExecuteJournaled/);
     assert.match(fixture, /Bound migration accepted destructive append[\s\S]*?Journal bound migration commit failed[\s\S]*?Bound migration authenticated readback mismatch[\s\S]*?Fresh bound migration bypassed journal quarantine/);
 });
+
+
+test('migration message transport remains separate, bounded and owner-bound without installed dispatch', async () => {
+    const exchange = await readFile('apps/shared/CefMigrationMessageExchange.cs', 'utf8');
+    const peer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationPeerLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationMessageTests.cs', 'utf8');
+    assert.match(exchange, /pipe.ReadMode != PipeTransmissionMode.Message/);
+    assert.match(exchange, /ReadPartAsync\(channel, header, false, ownerCurrent, timeout.Token\)[\s\S]*?CefMigrationWireRequest.Parse\(header\);\s*payload = new byte\[request.PayloadLength\];[\s\S]*?ReadPartAsync\(channel, payload, true, ownerCurrent, timeout.Token\)[\s\S]*?!request.MatchesPayload\(payload\)/);
+    assert.match(exchange, /sent = true;[\s\S]*?channel.WriteAsync\(frame, timeout.Token\)[\s\S]*?ZeroMemory\(frame\)[\s\S]*?ReadPartAsync\(channel, reply, true, serverCurrent, timeout.Token\)[\s\S]*?CefMigrationWireReply.Parse\(request, reply\)/);
+    assert.match(exchange, /Interlocked.Exchange\(ref attempted, 1\) != 0\) return new\(null, true\)/);
+    assert.match(exchange, /Interlocked.Exchange\(ref attempted, 1\) != 0\) return false/);
+    assert.match(exchange, /await dispatch\(request, payload, Current, operation.Token\)[\s\S]*?CefMigrationWireReply.Parse\(request, reply\)[\s\S]*?channel.WriteAsync\(reply, delivery.Token\)[\s\S]*?ZeroMemory\(payload\)/);
+    assert.match(peer, /Native.Identify\(pipe\)[\s\S]*?actual != owner \|\| !Native.SameLiveProcess\(peer, ownerProcess\)[\s\S]*?ObserveRuntimeToken\(peer, owner\)[\s\S]*?RequireSame\(token,[\s\S]*?ObserveRuntimeToken\(ownerProcess, owner\)/);
+    assert.match(peer, /!ReferenceEquals\(generation, expectedGeneration\) \|\| owner != expectedOwner[\s\S]*?Native.MatchesPipeClient\(pipe, peer, owner\)[\s\S]*?Native.SameLiveProcess\(peer, ownerProcess\)[\s\S]*?RequireSame\(token, CefProcessTokenObserver.ObserveRuntimeToken\(peer, owner\)\)/);
+    assert.match(peer, /\(\) => ownerCurrent\(\) && Current\(expectedGeneration, expectedOwner, ownerProcess\) && ownerCurrent\(\)/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationPeerLease|CefMigrationMessageExchange|CefMigrationPipeChannel/);
+    assert.doesNotMatch(exchange + peer, /CreateNamedPipe|WaitForConnection|new NamedPipeServerStream/);
+    assert.match(fixture, /split-message[\s\S]*?migration connection replay[\s\S]*?server-revoked[\s\S]*?migration send replay/);
+});
