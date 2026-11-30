@@ -2,6 +2,7 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Veil.Shared;
+using Veil.Desktop;
 using Veil.VolumeBroker;
 
 // Disposable filesystem fixture. Never consumes installed approval or touches a profile.
@@ -96,6 +97,85 @@ internal static class CefMigrationApprovalWindowsTests
                 Directory.Delete(directory);
             }
         }
+        RunPublisher(sid, owner);
         Console.WriteLine("PASS: protected migration approval and irreversible exact one-shot claim");
+    }
+    private static void RunPublisher(SecurityIdentifier sid, ClientIdentity owner)
+    {
+        var generation = Guid.NewGuid();
+        var store = Guid.NewGuid();
+        var anchor = CefLibraryAnchorState.CreateGenesis(store, "approval-publication-fixture"u8.ToArray());
+        var baseline = CefMigrationBaseline.FromAuthenticated(store, anchor.CopyRecord(), null);
+        var source = new CefLibraryProjection(new[] { new PageEntry("bookmark", "https://example.invalid/",
+            DateTimeOffset.UnixEpoch) }, [], []);
+        byte[] candidate = CefLibraryMigrationPayload.Encode(new(1, source), CefMigrationUrlPolicy.Allowed);
+        var request = CefMigrationWireRequest.Create(Guid.NewGuid(), store, 0, 0, anchor.CopyRecord(), candidate);
+        foreach (string mode in new[] { "success", "existing", "denied-review", "revoked-review",
+            "cancelled-review", "revoked-stage", "destination-race", "unprotected-directory" })
+        {
+            string directory = Directory.CreateTempSubdirectory("veil-approval-publisher-").FullName;
+            string destination = Path.Combine(directory, "library-migration.approval");
+            string extra = sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;OICI;FA;;;" + sid.Value + ")";
+            var security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm("O:" + sid.Value + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" + extra +
+                (mode == "unprotected-directory" ? "(A;OICI;FA;;;BU)" : ""));
+            new DirectoryInfo(directory).SetAccessControl(security);
+            using var cancellation = new CancellationTokenSource();
+            bool live = true;
+            int reviews = 0;
+            var issuer = new CefMigrationApprovalIssuer(owner, generation, () => live, () => baseline, () => source);
+            var publisher = new CefMigrationApprovalPublisher();
+            bool Current() => live && (mode != "revoked-stage" ||
+                !Directory.EnumerateFiles(directory, "*.stage").Any());
+            bool Review(CefMigrationApprovalReview value)
+            {
+                reviews++;
+                Check(value.StoreId == store && value.Candidate.Revision == 1, "Publisher reviewed foreign candidate.");
+                if (mode == "revoked-review") live = false;
+                if (mode == "cancelled-review") cancellation.Cancel();
+                if (mode == "destination-race") File.WriteAllBytes(destination, [42]);
+                return mode != "denied-review";
+            }
+            try
+            {
+                if (mode == "existing") File.WriteAllBytes(destination, [42]);
+                var result = publisher.PublishFixture(directory, issuer, request, candidate, owner, generation,
+                    Review, Current, sid, cancellation.Token);
+                var expected = mode switch
+                {
+                    "success" => CefMigrationApprovalPublicationResult.Published,
+                    "destination-race" => CefMigrationApprovalPublicationResult.PublicationUncertain,
+                    _ => CefMigrationApprovalPublicationResult.Refused
+                };
+                Check(result == expected, "Approval publisher outcome: " + mode + " " + result);
+                Check(reviews == (mode is "existing" or "unprotected-directory" ? 0 : 1), "Unexpected approval review.");
+                if (mode == "success")
+                {
+                    var approval = CefMigrationApproval.Parse(File.ReadAllBytes(destination));
+                    Check(approval.Matches(request, owner, generation, DateTimeOffset.UtcNow),
+                        "Published record did not match reviewed request.");
+                    using (var lease = CefMigrationApprovalLease.ClaimFixture(directory, request, owner, generation,
+                        () => true, sid))
+                        lease.RequireCurrent();
+                    Reject(() =>
+                    {
+                        using var duplicate = CefMigrationApprovalLease.ClaimFixture(directory, request, owner,
+                            generation, () => true, sid);
+                    });
+                    Check(!Directory.EnumerateFiles(directory, "*.stage").Any(), "Published stage remained.");
+                }
+                else if (mode is "existing" or "destination-race")
+                    Check(File.ReadAllBytes(destination).SequenceEqual(new byte[] { 42 }), "Existing approval overwritten.");
+                else Check(!File.Exists(destination), "Refused review exposed approval.");
+                Check(publisher.PublishFixture(directory, issuer, request, candidate, owner, generation,
+                    Review, () => true, sid) == CefMigrationApprovalPublicationResult.Refused, "Publisher replay admitted.");
+            }
+            finally
+            {
+                foreach (string path in Directory.EnumerateFiles(directory)) File.Delete(path);
+                Directory.Delete(directory);
+            }
+        }
+        Console.WriteLine("PASS: protected approval publication and existing claim compatibility (8 scenarios)");
     }
 }
