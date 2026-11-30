@@ -68,7 +68,7 @@ internal sealed class CefMigrationMessageExchange
 
     internal async Task<CefMigrationExchangeResult> SendAsync(ICefMigrationMessageChannel channel,
         CefMigrationWireRequest request, ReadOnlyMemory<byte> payload, Func<bool> serverCurrent,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default, Func<bool>? beforeSend = null)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return new(null, true); // consumed: never invite replay
         bool sent = false;
@@ -84,6 +84,11 @@ internal sealed class CefMigrationMessageExchange
             payload.CopyTo(frame.AsMemory(CefMigrationWireRequest.Size));
             if (!request.MatchesPayload(frame.AsSpan(CefMigrationWireRequest.Size))) return new(null, false);
             RequireCurrent(serverCurrent, timeout.Token);
+            // Caller-owned UI/source checks run once on the initiating
+            // thread, immediately before the first write. After an await,
+            // only the retained server identity and cancellation are checked.
+            if (beforeSend is not null && !beforeSend()) return new(null, false);
+            timeout.Token.ThrowIfCancellationRequested();
             sent = true; // The write may reach the server even if it throws.
             await channel.WriteAsync(frame, timeout.Token).ConfigureAwait(false);
             CryptographicOperations.ZeroMemory(frame);
