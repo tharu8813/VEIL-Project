@@ -75,7 +75,8 @@ internal static class CefLibraryCommitTests
         public IEnumerable<string> ReadNames() => ++NameReads > 1 && Names is not null ? Names : storage.ReadNames();
         public byte[]? ReadOwnedEntry(string name)
         {
-            var bytes = storage.ReadOwnedGeneration(1);
+            int generation = storage.Files.Keys.Single(g => CefLibraryGenerationCatalog.Name(g) == name);
+            var bytes = storage.ReadOwnedGeneration(generation);
             OnRead?.Invoke();
             return bytes;
         }
