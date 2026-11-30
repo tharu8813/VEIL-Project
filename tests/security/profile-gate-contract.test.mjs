@@ -3041,3 +3041,25 @@ test('standalone migration reviewer shows exact text and requires explicit bound
     assert.doesNotMatch(broker + protocol, /ReviewerDialog|Veil.MigrationReviewer.csproj/);
     assert.match(workflow, /Compile independent migration reviewer and verify refusal outside install[\s\S]*?Veil.MigrationReviewer.csproj[\s\S]*?--review-migration --owner 101[\s\S]*?child.ExitCode -ne 2/);
 });
+
+test('independent reviewer launch scope retains actual process and cancels on custody loss', async () => {
+    const lifetime = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewerLifetime.cs', 'utf8');
+    const launch = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewerLaunchScope.cs', 'utf8');
+    const token = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(token, /ObserveReviewAdministratorPrimary\([\s\S]*?ObserveRuntimeToken\(process, expected\)[\s\S]*?OpenQueryToken\(process\)[\s\S]*?ReadTokenSnapshot\(primary, expected, false\)[\s\S]*?IsInRole\(WindowsBuiltInRole.Administrator\)[\s\S]*?RequireSame\(before, observed\)[\s\S]*?RequireSame\(before, ObserveRuntimeToken\(process, expected\)\)/);
+    assert.match(lifetime, /AcquireInstalled\([\s\S]*?CefMigrationApprovalLease.RequireService\(\);[\s\S]*?Acquire\(launched, owner, generation, ownerCurrent, installed: true\)/);
+    assert.match(lifetime, /var reviewer = Native.ObserveProcess\(launched\);[\s\S]*?reviewer.ProcessId == owner.ProcessId[\s\S]*?Native.OpenForWait\(reviewer, launched\)[\s\S]*?Native.SameLiveProcess\(launched, retained\)/);
+    assert.match(lifetime, /InstalledReviewerPath[\s\S]*?ObserveReviewAdministratorPrimary\(retained, reviewer\)[\s\S]*?CefRecoveryAdministratorPolicy.Require\(administrator, owner\)[\s\S]*?administrator.TokenId != token.TokenId/);
+    assert.match(lifetime, /Current\(ClientIdentity expectedOwner, Guid expectedGeneration\)[\s\S]*?lock \(gate\)[\s\S]*?owner != expectedOwner \|\| generation != expectedGeneration[\s\S]*?Native.ObserveProcess\(process\) != reviewer[\s\S]*?RequireSame\(token,[\s\S]*?CefRecoveryAdministratorPolicy.RequireSame\(administrator,[\s\S]*?retired = true; return false;/);
+    assert.match(lifetime, /WatchAsync\([\s\S]*?!Current\(owner, generation\)[\s\S]*?operation.Cancel\(\);[\s\S]*?Task.Delay\(100, stop\)/);
+    assert.match(lifetime, /Dispose\(\)[\s\S]*?lock \(gate\)[\s\S]*?retired = disposed = true;\s*process.Dispose\(\)/);
+    assert.match(launch, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?owned = package.ToArray\(\)[\s\S]*?CefMigrationApprovalLease.RequireService\(\)[\s\S]*?CefMigrationReviewExport.Read\(owned, owner, generation,[\s\S]*?ReviewerFiles.Open\(\)[\s\S]*?CreateReviewInstalled\(\)/);
+    assert.match(launch, /connection.CancelAfter\(TimeSpan.FromSeconds\(15\)\)[\s\S]*?files.RequireCurrent\(\);[\s\S]*?launchAuthorizedReviewer\(\s*CefMigrationReviewPeerLease.InstalledReviewerPath, "--review-migration", connection.Token\)/);
+    assert.match(launch, /AcquireInstalled\(launched, owner, generation, BoundOwner\)[\s\S]*?lifetime.WatchAsync\(operation, stop.Token\)[\s\S]*?WaitForConnectionAsync\(connection.Token\)[\s\S]*?OpenInstalledAsync\(pipe, lifetime.ProcessHandle,\s*lifetime.Reviewer, owner, generation, Current, operation.Token\)[\s\S]*?peer.SendInstalledAsync\(owner, generation, owned, operation.Token\)[\s\S]*?signed is not null && Current\(\) && !operation.IsCancellationRequested/);
+    assert.match(launch, /finally\s*\{\s*stop.Cancel\(\);\s*await watcher.ConfigureAwait\(false\);\s*\}[\s\S]*?ZeroMemory\(owned\)/);
+    assert.match(launch, /"Veil.MigrationReviewer.exe", "Veil.MigrationReviewer.dll",[\s\S]*?"Veil.VolumeBroker.dll", "Veil.MigrationReviewer.deps.json", "Veil.MigrationReviewer.runtimeconfig.json"[\s\S]*?AdminOnlyFile.RequireProtectedExecutable\(path\)[\s\S]*?FileMode.Open, FileAccess.Read, FileShare.Read[\s\S]*?Native.RequireCanonicalSingleLinkImage/);
+    assert.doesNotMatch(lifetime + launch, /Process.Start\(|CreateProcessAsUser|LogonUser|TerminateProcess|File.Write|PublishInstalled/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationReviewerLifetime|CefMigrationReviewerLaunchScope/);
+});
