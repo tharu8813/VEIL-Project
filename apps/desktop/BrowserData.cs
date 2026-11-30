@@ -3,11 +3,6 @@ using System.Text.Json;
 
 namespace Veil.Desktop;
 
-internal sealed record PageEntry(string Title, string Url, DateTimeOffset Visited, Guid? FolderId = null)
-{
-    public override string ToString() => $"{Title}   ·   {Url}";
-}
-
 /// <summary>Tabs of an additional browser window.</summary>
 internal sealed record WindowTabs(List<string> Tabs, int Selected, int PinnedCount = 0);
 internal sealed record ClosedTab(string Url, bool Pinned);
