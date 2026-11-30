@@ -24,6 +24,18 @@ internal sealed class CefLibraryMigrationStore(Func<string, bool> allowedUrl)
     private CefLibraryMigrationSnapshot? pendingDestination;
     private CefLibraryProjection? pendingSource;
 
+    // A detached baseline from a caller that has separately authenticated
+    // the destination. This constructor does not authenticate or read storage.
+    internal CefLibraryMigrationStore(Func<string, bool> allowedUrl, CefLibraryMigrationSnapshot initial)
+        : this(allowedUrl)
+    {
+        var data = initial.Data;
+        if (!CefLibraryMigrationProjection.TryPlan(data.Bookmarks, data.History, data.Folders,
+                allowedUrl, out var detached) || detached is null)
+            throw new System.IO.InvalidDataException("Invalid migration baseline.");
+        current = new(initial.Revision, detached);
+    }
+
     private void ClearPreview()
     {
         pendingPreview = null;
@@ -111,6 +123,10 @@ internal sealed class CefLibraryMigrationStore(Func<string, bool> allowedUrl)
         a.Count == b.Count && a.Zip(b).All(pair => pair.First == pair.Second &&
             pair.First.Visited.EqualsExact(pair.Second.Visited));
 
+    internal static bool SameProjection(CefLibraryProjection a, CefLibraryProjection b) =>
+        SameEntries(a.Bookmarks, b.Bookmarks) && SameEntries(a.History, b.History) &&
+        a.Folders.SequenceEqual(b.Folders);
+
     internal bool Confirm(CefMigrationPreview preview, CefLibraryProjection freshSource,
         Func<bool> authorized)
     {
@@ -130,8 +146,7 @@ internal sealed class CefLibraryMigrationStore(Func<string, bool> allowedUrl)
             if (!authorized() ||
                 !CefLibraryMigrationProjection.TryPlan(freshSource.Bookmarks, freshSource.History, freshSource.Folders,
                     allowedUrl, out var observed) || observed is null) return false;
-            return SameEntries(source.Bookmarks, observed.Bookmarks) &&
-                SameEntries(source.History, observed.History) && source.Folders.SequenceEqual(observed.Folders);
+            return SameProjection(source, observed);
         });
     }
 
