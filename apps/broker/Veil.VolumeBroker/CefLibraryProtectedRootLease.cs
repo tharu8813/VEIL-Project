@@ -254,6 +254,47 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
         }
     }
 
+    // Clean authenticated snapshot only. The read-only journal lease
+    // holds the same cross-process exclusion as the mutation path.
+    internal Veil.Desktop.CefMigrationBaseline ReadMigrationBaselineInstalled(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent)
+    {
+        RequireServiceIdentity();
+        return ReadMigrationBaselineBound(profile, access, transactionCurrent,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check, readOnly: true));
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal Veil.Desktop.CefMigrationBaseline ReadMigrationBaselineFixture(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent, Guid fixture, string sid)
+    {
+        if (fixtureSid?.Value != sid) throw new UnauthorizedAccessException("Fixture root identity mismatch.");
+        return ReadMigrationBaselineBound(profile, access, transactionCurrent,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture, sid, store, blob, check, readOnly: true));
+    }
+#endif
+
+    private Veil.Desktop.CefMigrationBaseline ReadMigrationBaselineBound(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent,
+        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease> openJournal)
+    {
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                return transactionCurrent();
+            }
+            if (!Current()) throw new UnauthorizedAccessException("Migration baseline authority unavailable.");
+            using var journal = openJournal(Current);
+            using var inspection = profile.InspectLibraryRecovery(ReadAnchor());
+            inspection.RequireUserAccess(access);
+            return inspection.ReadMigrationBaseline(Key, blob, ReadAnchor, journal.ReadRecord, Current);
+        }
+        finally { retired = true; key?.Revoke(); }
+    }
+
     // Explicit existing-store finalization only. All leases are nested
     // under the same synchronous journal writer mutex; no startup caller.
     internal CefLibraryRecoveryFinalizationResult FinalizeRecoveryInstalled(CefProtectedProfileLease profile,
