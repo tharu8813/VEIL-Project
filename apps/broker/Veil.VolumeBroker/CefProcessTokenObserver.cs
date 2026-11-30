@@ -164,8 +164,9 @@ internal static class CefProcessTokenObserver
             throw new UnauthorizedAccessException("Maintenance pipe identity changed.");
         using var primary = OpenQueryToken(process);
         var before = ReadTokenSnapshot(primary, expected, false);
-        using var identity = new WindowsIdentity(primary.DangerousGetHandle());
-        bool administrator = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        // TOKEN_QUERY suffices for raw enabled-group inspection. IsInRole
+        // on a primary token can require TOKEN_DUPLICATE; do not widen access.
+        bool administrator = HasAdministratorGroup(primary, enabledBuiltinOnly: true);
         pipe.RunAsClient(() =>
         {
             using var caller = WindowsIdentity.GetCurrent(true) ??
@@ -193,11 +194,14 @@ internal static class CefProcessTokenObserver
         var before = ObserveRuntimeToken(process, expected);
         using var primary = OpenQueryToken(process);
         var inspected = ReadTokenSnapshot(primary, expected, false);
-        using var identity = new WindowsIdentity(primary.DangerousGetHandle());
-        bool administrator = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        // TOKEN_QUERY suffices for raw enabled-group inspection. IsInRole
+        // on a primary token can require TOKEN_DUPLICATE; do not widen access.
+        bool administrator = HasAdministratorGroup(primary, enabledBuiltinOnly: true);
         var observed = new CefRuntimeTokenSnapshot(inspected.Token, inspected.AuthenticationId,
             inspected.TokenId, inspected.ModifiedId);
         CefRuntimeTokenSnapshot.RequireSame(before, observed);
+        var after = ReadTokenSnapshot(primary, expected, false);
+        CefRuntimeTokenSnapshot.RequireSame(before, new(after.Token, after.AuthenticationId, after.TokenId, after.ModifiedId));
         CefRuntimeTokenSnapshot.RequireSame(before, ObserveRuntimeToken(process, expected));
         return new(expected, before.AuthenticationId, before.TokenId, before.ModifiedId,
             before.Token.IntegrityRid, before.Token.Elevated, before.Token.ElevationType,
@@ -229,7 +233,7 @@ internal static class CefProcessTokenObserver
 
     // Inspect raw TokenGroups, including disabled and deny-only SIDs.
     // WindowsIdentity.Groups alone may omit groups that are not enabled.
-    private static bool HasAdministratorGroup(SafeAccessTokenHandle token)
+    private static bool HasAdministratorGroup(SafeAccessTokenHandle token, bool enabledBuiltinOnly = false)
     {
         var (buffer, length) = ReadVariable(token, 2); // TokenGroups
         try
@@ -241,7 +245,9 @@ internal static class CefProcessTokenObserver
             bool administrator = false;
             for (int i = 0; i < count; i++)
             {
-                IntPtr sid = Marshal.ReadIntPtr(buffer, IntPtr.Size + i * entrySize);
+                int entry = IntPtr.Size + i * entrySize;
+                IntPtr sid = Marshal.ReadIntPtr(buffer, entry);
+                uint attributes = unchecked((uint)Marshal.ReadInt32(buffer, entry + IntPtr.Size));
                 long offset = sid.ToInt64() - buffer.ToInt64();
                 if (offset < IntPtr.Size + (long)count * entrySize || offset > length - 8L ||
                     Marshal.ReadByte(sid) != 1)
@@ -253,6 +259,11 @@ internal static class CefProcessTokenObserver
                 byte[] bytes = new byte[sidLength];
                 Marshal.Copy(sid, bytes, 0, sidLength);
                 string value = new SecurityIdentifier(bytes, 0).Value;
+                if (enabledBuiltinOnly)
+                {
+                    administrator |= IsEnabledBuiltinAdministrator(value, attributes);
+                    continue;
+                }
                 // Builtin Administrators, domain Administrators and
                 // Enterprise/Schema Admins are refused even if deny-only.
                 administrator |= value == "S-1-5-32-544" ||
@@ -265,6 +276,12 @@ internal static class CefProcessTokenObserver
         }
         finally { Marshal.FreeHGlobal(buffer); }
     }
+
+    // Only an enabled, non-deny-only built-in Administrators SID qualifies.
+    // The existing administrator policy separately rejects restricted tokens.
+    internal static bool IsEnabledBuiltinAdministrator(string sid, uint attributes) =>
+        sid == "S-1-5-32-544" && (attributes & 0x00000004u) != 0 &&
+        (attributes & 0x00000010u) == 0;
 
     private static bool HasOnlyStandardPrivileges(SafeAccessTokenHandle token)
     {
