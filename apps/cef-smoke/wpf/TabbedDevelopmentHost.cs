@@ -2827,6 +2827,24 @@ internal sealed class TabbedDevelopmentHost
         if (store.TryAppend(saved, collision, Authorized) || !ReferenceEquals(store.Read(), saved) ||
             !store.TryAppend(saved, addition, Authorized)) return false;
         var committed = store.Read();
+        // Separate fixture destination exercises explicit preview/cancel/confirm.
+        var reviewStore = new CefLibraryMigrationStore(IsFixtureBookmarkUrl);
+        if (!reviewStore.TryAppend(reviewStore.Read(), initial, Authorized)) return false;
+        var beforeReview = reviewStore.Read();
+        if (reviewStore.Preview(collision, Authorized, out var blocked) != CefMigrationPreviewStatus.FolderCollision ||
+            blocked is not null ||
+            reviewStore.Preview(addition, Authorized, out var preview) != CefMigrationPreviewStatus.Ready ||
+            preview is null || preview.Bookmarks != 1 || preview.Visits != 1 || preview.Folders != 1 ||
+            preview.ResultBookmarks != 2 || preview.ResultVisits != 2 || preview.ResultFolders != 3 ||
+            !ReferenceEquals(reviewStore.Read(), beforeReview) || !reviewStore.Cancel(preview) ||
+            reviewStore.Confirm(preview, addition, Authorized) ||
+            reviewStore.Preview(addition, Authorized, out preview) != CefMigrationPreviewStatus.Ready ||
+            preview is null || !reviewStore.Confirm(preview, addition, Authorized) ||
+            reviewStore.Confirm(preview, addition, Authorized)) return false;
+        var reviewed = reviewStore.Read();
+        if (reviewed.Revision != committed.Revision || !reviewed.Data.Bookmarks.SequenceEqual(committed.Data.Bookmarks) ||
+            !reviewed.Data.History.SequenceEqual(committed.Data.History) ||
+            !reviewed.Data.Folders.SequenceEqual(committed.Data.Folders)) return false;
         return committed.Revision == 2 && committed.Data.Bookmarks.SequenceEqual(new[] { first, second }) &&
             committed.Data.History.SequenceEqual(new[] { visit, repeat }) &&
             committed.Data.Folders.Select(folder => folder.Id).SequenceEqual(new[] { root, child, other }) &&
