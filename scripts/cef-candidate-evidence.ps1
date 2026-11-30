@@ -3,8 +3,120 @@
 . (Join-Path $PSScriptRoot 'package-common.ps1')
 . (Join-Path $PSScriptRoot 'cef-candidate-common.ps1')
 
+# The signed format uses only ASCII identifiers, relative paths, digests,
+# canonical nonnegative integers and booleans. Reject alternative encodings
+# before ConvertFrom-Json can collapse duplicate properties or coerce values.
+function ConvertFrom-VeilCefSignedJson([byte[]]$Bytes) {
+    if ($null -eq $Bytes -or $Bytes.Length -eq 0 -or $Bytes.Length -gt 4MB) { throw 'Invalid signed JSON size.' }
+    $text = [Text.UTF8Encoding]::new($false,$true).GetString($Bytes)
+    if (-not ('Veil.Install.CefSignedJsonV1' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+
+namespace Veil.Install {
+    public sealed class CefSignedJsonV1 {
+        private readonly string text;
+        private int pos;
+        private int tokens;
+        private CefSignedJsonV1(string text) { this.text = text; }
+
+        public static void Validate(string text) {
+            if (String.IsNullOrEmpty(text) || text.Length > 4 * 1024 * 1024)
+                throw new FormatException("Invalid signed JSON length.");
+            var p = new CefSignedJsonV1(text);
+            p.Object(0);
+            p.Space();
+            if (p.pos != text.Length) p.Fail();
+        }
+        private void Fail() { throw new FormatException("Invalid or ambiguous signed CEF JSON at offset " + pos); }
+        private void Space() {
+            while (pos < text.Length && (text[pos] == ' ' || text[pos] == '\t' ||
+                text[pos] == '\r' || text[pos] == '\n')) pos++;
+        }
+        private bool Take(char c) {
+            Space();
+            if (pos >= text.Length || text[pos] != c) return false;
+            pos++;
+            return true;
+        }
+        private void Need(char c) { if (!Take(c)) Fail(); }
+        private void Budget(int depth) {
+            if (depth > 4 || ++tokens > 100000) Fail();
+        }
+        private string StringValue() {
+            Need('"');
+            int start = pos;
+            while (pos < text.Length && text[pos] != '"') {
+                char c = text[pos++];
+                // Every permitted v1 string is plain ASCII; no escape spelling.
+                if (c < 0x20 || c > 0x7e || c == '\\' || pos - start > 240) Fail();
+            }
+            if (pos >= text.Length) Fail();
+            string value = text.Substring(start, pos - start);
+            pos++;
+            return value;
+        }
+        private void Object(int depth) {
+            Budget(depth);
+            Need('{');
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (Take('}')) return;
+            do {
+                Budget(depth);
+                string key = StringValue();
+                if (key.Length == 0 || !keys.Add(key)) Fail();
+                Need(':');
+                Value(depth + 1);
+            } while (Take(','));
+            Need('}');
+        }
+        private void ArrayValue(int depth) {
+            Budget(depth);
+            Need('[');
+            if (Take(']')) return;
+            do { Value(depth + 1); } while (Take(','));
+            Need(']');
+        }
+        private void Literal(string value) {
+            if (pos + value.Length > text.Length ||
+                String.CompareOrdinal(text, pos, value, 0, value.Length) != 0) Fail();
+            pos += value.Length;
+        }
+        private static bool Digit(char c) { return c >= '0' && c <= '9'; }
+        private void Number() {
+            int start = pos;
+            if (text[pos] == '0') pos++;
+            else {
+                while (pos < text.Length && Digit(text[pos])) pos++;
+            }
+            long value;
+            if (pos - start > 19 || !Int64.TryParse(text.Substring(start, pos - start),
+                System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out value)) Fail();
+        }
+        private void Value(int depth) {
+            Budget(depth);
+            Space();
+            if (pos >= text.Length) Fail();
+            char c = text[pos];
+            if (c == '{') Object(depth);
+            else if (c == '[') ArrayValue(depth);
+            else if (c == '"') StringValue();
+            else if (c == 't') Literal("true");
+            else if (c == 'f') Literal("false");
+            else if (Digit(c)) Number();
+            else Fail();
+        }
+    }
+}
+'@
+    }
+    [Veil.Install.CefSignedJsonV1]::Validate($text)
+    return ($text | ConvertFrom-Json -ErrorAction Stop)
+}
+
 # Strict parsed-object shape: do not interpret extra development evidence fields
-# as signed authorization. Raw JSON duplicate-key rejection is a separate parser concern.
+# as signed authorization.
 function Assert-VeilCefExactObjectFields($Value,[string[]]$Fields) {
     if ($null -eq $Value -or $Value -isnot [pscustomobject]) { throw 'Expected signed evidence object.' }
     $names = @($Value.PSObject.Properties | ForEach-Object { $_.Name })
@@ -79,7 +191,7 @@ function Read-VeilCefCandidateEvidence([string]$Root,[string]$Evidence,[string]$
     if ($cms.SignerInfos.Count -ne 1 -or $cms.SignerInfos[0].DigestAlgorithm.Value -ne '2.16.840.1.101.3.4.2.1') { throw 'Invalid CMS signer.' }
     $cms.CheckSignature($false)
     if ($cms.SignerInfos[0].Certificate.Thumbprint -ne $Thumbprint) { throw 'Candidate signer mismatch.' }
-    $manifest = [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json
+    $manifest = ConvertFrom-VeilCefSignedJson $bytes
     Assert-VeilCefExactObjectFields $manifest @('kind','format','architecture','installable','startupEnabled','sourceCommit','cefArchiveSha256','files')
     if ($manifest.kind -isnot [string] -or $manifest.architecture -isnot [string] -or
         $manifest.sourceCommit -isnot [string] -or $manifest.cefArchiveSha256 -isnot [string] -or
