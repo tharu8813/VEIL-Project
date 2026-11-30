@@ -251,6 +251,41 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         finally { retired = true; }
     }
 
+    // Independently authenticate the actual destination, not client claims.
+    // Both registrations, the user access token and the exclusive profile
+    // remain pinned until the complete detached snapshot has been verified.
+    internal Veil.Desktop.CefMigrationBaseline? ReadMigrationBaseline(
+        CefProcessTokenObserver.LaunchTokenLease token, Func<bool> transactionCurrent)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(transactionCurrent);
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                token.RequireCurrent();
+                return transactionCurrent();
+            }
+            if (!Current()) return null;
+            using var library = CefLibraryRegistrationLease.OpenInstalled(volumeId, volumeGuid, registeredRoot, Current);
+            using var root = library.OpenExistingRoot();
+            return token.WithLibraryRecoveryToken<Veil.Desktop.CefMigrationBaseline?>((access, checkToken) =>
+            {
+                bool Bound()
+                {
+                    if (!Current() || !checkToken()) return false;
+                    library.RequireCurrent();
+                    return Current() && checkToken();
+                }
+                var baseline = root.ReadMigrationBaselineInstalled(profile, access, Bound);
+                return Bound() ? baseline : null;
+            });
+        }
+        finally { retired = true; }
+    }
+
     // Detached, read-only evidence export. The registered profile and
     // root remain operation-local; no key or registration bytes escape.
     internal CefLibraryRecoveryReviewExport? ExportLibraryRecoveryReview(
