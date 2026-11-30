@@ -385,7 +385,7 @@ test('CEF permits two views only in the synthetic fixture and proves independent
 
 
 test('CEF managed view reservations are reclaimed only after disposal and native closure', () => {
-    assert.match(cefView, /views\.RemoveAll\(view => view\.IsSlotReleased\);[\s\S]*?views\.Add\(view\);/);
+    assert.match(cefView, /views\.RemoveAll\(static view => view\.IsSlotReleased\);[\s\S]*?public IBrowserEngineView CreateView[\s\S]*?ReapReleasedViews\(\);[\s\S]*?views\.Add\(view\);/);
     assert.match(cefView, /IsSlotReleased => disposed && NativeHandle == 0 &&\s*\(retiredHandle == 0 \|\| CefNative\.VeilCefClosed\(retiredHandle\) != 0\)/);
     assert.match(cefView, /if \(NativeHandle != 0\) retiredHandle = NativeHandle;\s*CefNative\.VeilCefDetachCallbacks/);
     assert.match(cefView, /protected override void Dispose\(bool disposing\)\s*\{\s*if \(disposing\)\s*\{\s*Dispatcher.VerifyAccess\(\);\s*disposed = true;\s*InvalidateFixtureLoginContext\(\);\s*\}\s*base.Dispose\(disposing\);/);
@@ -1041,14 +1041,14 @@ test('CEF tab drag uses captured header mouse gestures and rejects non-tab drops
 
 test('CEF development windows share a single session and drain only their own views', () => {
     assert.match(cefTabbed, /private sealed class DevelopmentSession[\s\S]*?ShutdownMode\.OnExplicitShutdown[\s\S]*?readonly CefDevelopmentEngine Engine = new\(\);/);
-    assert.match(cefTabbed, /internal bool CanAddView\s*\{\s*get\s*\{\s*var limit = CefNative\.VeilCefViewLimit\(\);\s*return hosts\.Sum\(host => host\.tabs\.Count \+ host\.retired\.Count\) < limit &&\s*CefNative\.VeilCefLiveViewCount\(\) < limit;/);
+    assert.match(cefTabbed, /internal bool CanAddView\s*\{\s*get\s*\{\s*var limit = CefNative\.VeilCefViewLimit\(\);\s*int reserved = 0;\s*foreach \(var host in hosts\) reserved \+= host\.tabs\.Count \+ host\.retired\.Count;\s*return reserved < limit && CefNative\.VeilCefLiveViewCount\(\) < limit;/);
     assert.match(cefTabbed, /HasWindowSlot => hosts\.Count < WindowLimit;\s*internal bool CanOpenWindow => HasWindowSlot && CanAddView;/);
     assert.match(cefTabbed, /Engine\.InitializeAsync\(CefDevelopmentEngine\.FixtureProfile, NetworkSettings\.Standard\)[\s\S]*?root = new TabbedDevelopmentHost\(this, fixture\);\s*hosts\.Add\(root\);/);
     assert.match(cefTabbed, /if \(!hosts\.Contains\(source\) \|\| source\.shuttingDown \|\| !CanOpenWindow\) return null;\s*var next = new TabbedDevelopmentHost\(this, null\);\s*hosts\.Add\(next\);[^\n]*\n\s*next\.window\.Show\(\);/);
     assert.match(cefTabbed, /private CefDevelopmentEngine engine => session\.Engine;/);
     assert.match(cefTabbed, /if \(shuttingDown \|\| !session\.CanAddView\) return null;/);
     assert.match(cefTabbed, /if \(session\.IsFixture\)[\s\S]*?window\.ShowActivated = window\.ShowInTaskbar = false;/);
-    assert.match(cefTabbed, /CefNative\.VeilCefPump\(\);\s*foreach \(var host in hosts\.ToArray\(\)\)\s*if \(!host\.windowClosed\) host\.Tick\(\);\s*hosts\.RemoveAll\(host => host\.windowClosed\);/);
+    assert.match(cefTabbed, /CefNative\.VeilCefPump\(\);\s*tickHosts.AddRange\(hosts\);\s*foreach \(var host in tickHosts\)\s*if \(!host\.windowClosed\) host\.Tick\(\);\s*hosts\.RemoveAll\(static host => host\.windowClosed\);\s*Engine\.ReapReleasedViews\(\);/);
     assert.equal((cefTabbed.match(/CefNative\.VeilCefPump\(\);/g) ?? []).length, 1);
     assert.match(cefTabbed, /if \(shuttingDown && tabs\.Count == 0 && retired\.Count == 0\)\s*\{\s*allowWindowClose = true;\s*if \(!windowClosed\) window\.Close\(\);\s*return;\s*\}/);
     assert.match(cefTabbed, /if \(!IsFixture \|\| !ReferenceEquals\(source, root\)\) return;\s*foreach \(var host in hosts\.ToArray\(\)\)\s*if \(!ReferenceEquals\(host, source\)\) host\.BeginShutdown\(\);/);
@@ -1292,7 +1292,7 @@ test('CEF idle title refresh is event-dirtied with a bounded fallback and unchan
     assert.match(cefTabbed, /private bool RefreshTabTitle\(Tab tab, long now\)\s*\{\s*if \(!AcceptTabEvent\(tab\) \|\| tab.InternalPage is not null \|\| tab.View.NativeHandle == 0 \|\|\s*\(!tab.TitleRefreshPending && now < tab.NextTitleRefresh\)\) return false;\s*tab.TitleRefreshPending = false;\s*tab.NextTitleRefresh = now \+ TitleRefreshInterval;/);
     assert.match(cefTabbed, /tab.InternalPage = url;\s*tab.TitleRefreshPending = true;\s*tab.Header.Content/);
     assert.match(cefTabbed, /tab.Header.Content = "New tab";\s*tab.TitleRefreshPending = true;\s*Select\(tab\);/);
-    assert.match(cefTabbed, /private void Tick\(\)\s*\{\s*long now = System.Diagnostics.Stopwatch.GetTimestamp\(\);\s*foreach \(var tab in tabs.ToArray\(\)\)[\s\S]*?CefNative.VeilCefReadyToClose\(tab.ClosingId\)[\s\S]*?RefreshTabTitle\(tab, now\);\s*\}\s*retired.RemoveAll[\s\S]*?RefreshToolbar\(\);\s*if \(fixture is not null && !shuttingDown\) RunFixture\(\);/);
+    assert.match(cefTabbed, /private void Tick\(\)\s*\{\s*long now = System.Diagnostics.Stopwatch.GetTimestamp\(\);[\s\S]*?tickTabs.AddRange\(tabs\);\s*try\s*\{\s*foreach \(var tab in tickTabs\)[\s\S]*?CefNative.VeilCefReadyToClose\(tab.ClosingId\)[\s\S]*?RefreshTabTitle\(tab, now\);\s*\}\s*\}\s*finally \{ tickTabs.Clear\(\); \}\s*retired.RemoveAll[\s\S]*?RefreshToolbar\(\);\s*if \(fixture is not null && !shuttingDown\) RunFixture\(\);/);
     assert.match(cefTabbed, /RefreshTabTitle\(first, titleNow \+ TitleRefreshInterval - 1\)[\s\S]*?Idle title refresh skipped unchanged intervals and retained dirty and fallback reads/);
     assert.match(cefTabbed, /second.TitleRefreshPending = true;\s*if \(RefreshTabTitle\(second, titleNow\) \|\| !second.TitleRefreshPending[\s\S]*?Internal route title protected from native title refresh/);
     const titleRefresh = cefTabbed.slice(cefTabbed.indexOf('private bool RefreshTabTitle('), cefTabbed.lastIndexOf('private void Tick()'));
@@ -1314,4 +1314,21 @@ test('CEF toolbar refresh reuses only synchronous observations and skips unchang
     assert.equal((toolbar.match(/CanShowInternalPage\(/g) ?? []).length, 1);
     const presentation = cefTabbed.slice(cefTabbed.indexOf('private bool UpdateZoomPresentation('), cefTabbed.indexOf('// The CEF pump and close checks still run every tick.'));
     assert.doesNotMatch(presentation, /CefNative\.|\.View\.|CanShowInternalPage|CanStepInternal|\.Navigate\(|\.Reload\(|File\.|Directory\./);
+});
+
+
+test('CEF tick snapshots reuse storage without retaining closed hosts or views', () => {
+    assert.match(cefTabbed, /private readonly List<TabbedDevelopmentHost> tickHosts = new\(WindowLimit\);\s*private bool ticking;/);
+    assert.match(cefTabbed, /if \(ticking\) return;\s*ticking = true;\s*try\s*\{\s*CefNative.VeilCefPump\(\);/);
+    assert.match(cefTabbed, /finally\s*\{\s*\/\/ Clear references even after an early return or failure.\s*tickHosts.Clear\(\);\s*ticking = false;\s*\}/);
+    assert.match(cefTabbed, /private readonly List<Tab> tickTabs = new\(\);/);
+    assert.match(cefTabbed, /foreach \(var tab in tickTabs\)\s*\{\s*if \(!ReferenceEquals\(tab.Owner, this\)\) continue;/);
+    assert.match(cefTabbed, /finally \{ tickTabs.Clear\(\); \}\s*retired.RemoveAll\(static id => CefNative.VeilCefClosed\(id\) != 0\);/);
+    assert.match(cefView, /internal void ReapReleasedViews\(\)\s*\{\s*dispatcher.VerifyAccess\(\);[\s\S]*?views.RemoveAll\(static view => view.IsSlotReleased\);/);
+    assert.match(cefTabbed, /Engine.ReapReleasedViews\(\);\s*if \(hosts.Count != 0 \|\| CefNative.VeilCefLiveViewCount\(\) != 0\) return;/);
+    assert.match(cefTabbed, /if \(tickTabs.Count != 0 \|\| closedChild.tickTabs.Count != 0 \|\|\s*engine.TrackedViewCount != 1[\s\S]*?Released view reservations reaped and reusable tab snapshots cleared after window close/);
+    const tabTick = cefTabbed.slice(cefTabbed.lastIndexOf('private void Tick()'), cefTabbed.indexOf('private void RunFixture()'));
+    assert.doesNotMatch(tabTick, /tabs.ToArray\(\)|GC.Collect\(|Thread.Sleep/);
+    const sessionTick = cefTabbed.slice(cefTabbed.indexOf('private void Tick()'), cefTabbed.indexOf('private sealed class Tab('));
+    assert.doesNotMatch(sessionTick, /hosts.ToArray\(\)|GC.Collect\(|Thread.Sleep/);
 });
