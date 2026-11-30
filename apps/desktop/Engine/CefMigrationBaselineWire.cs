@@ -140,32 +140,58 @@ internal sealed class CefMigrationBaselineExchange
         finally { if (body is not null) CryptographicOperations.ZeroMemory(body); }
     }
 
-    internal async Task<bool> RespondAsync(ICefMigrationMessageChannel channel, Func<bool> ownerCurrent,
+    internal Task<bool> RespondAsync(ICefMigrationMessageChannel channel, Func<bool> ownerCurrent,
         Func<Func<bool>, CancellationToken, Task<CefMigrationBaseline?>> read,
+        CancellationToken cancellation = default) =>
+        RespondUnderCustodyAsync(channel, ownerCurrent, async (deliver, current, stop) =>
+        {
+            var baseline = await read(current, stop).ConfigureAwait(false);
+            return baseline is not null && await deliver(baseline, current, stop).ConfigureAwait(false);
+        }, cancellation);
+
+    // The trusted dispatcher owns the serial/session gate through delivery.
+    // The callback is one-shot, bounded, and never exposes the encoded frame.
+    internal async Task<bool> RespondUnderCustodyAsync(ICefMigrationMessageChannel channel,
+        Func<bool> peerCurrent,
+        Func<Func<CefMigrationBaseline, Func<bool>, CancellationToken, Task<bool>>,
+            Func<bool>, CancellationToken, Task<bool>> dispatch,
         CancellationToken cancellation = default)
     {
         if (Interlocked.Exchange(ref consumed, 1) != 0) return false;
-        byte[]? frame = null;
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(TimeSpan.FromMinutes(3));
             var token = timeout.Token;
-            bool Current() => !token.IsCancellationRequested && ownerCurrent();
+            bool Current() => !token.IsCancellationRequested && peerCurrent();
             byte[] request = new byte[CefMigrationBaselineWire.RequestSize];
             await ReadAsync(channel, request, true, Current, token).ConfigureAwait(false);
             CefMigrationBaselineWire.ValidateRequest(request);
             RequireCurrent(Current, token);
-            var baseline = await read(Current, token).ConfigureAwait(false);
-            if (baseline is null) return false;
-            RequireCurrent(Current, token);
-            frame = CefMigrationBaselineWire.Encode(request, baseline);
-            RequireCurrent(Current, token);
-            await channel.WriteAsync(frame, token).ConfigureAwait(false);
-            RequireCurrent(Current, token);
-            return true;
+            int delivered = 0;
+            bool completed = false;
+            async Task<bool> Deliver(CefMigrationBaseline baseline, Func<bool> custodyCurrent,
+                CancellationToken stop)
+            {
+                if (Interlocked.Exchange(ref delivered, 1) != 0) return false;
+                using var delivery = CancellationTokenSource.CreateLinkedTokenSource(token, stop);
+                delivery.CancelAfter(TimeSpan.FromSeconds(5));
+                bool Authorized() => Current() && custodyCurrent() && Current();
+                byte[]? frame = null;
+                try
+                {
+                    RequireCurrent(Authorized, delivery.Token);
+                    frame = CefMigrationBaselineWire.Encode(request, baseline);
+                    RequireCurrent(Authorized, delivery.Token);
+                    await channel.WriteAsync(frame, delivery.Token).ConfigureAwait(false);
+                    RequireCurrent(Authorized, delivery.Token);
+                    completed = true;
+                    return true;
+                }
+                finally { if (frame is not null) CryptographicOperations.ZeroMemory(frame); }
+            }
+            return await dispatch(Deliver, Current, token).ConfigureAwait(false) && completed;
         }
         catch (Exception error) when (Expected(error)) { return false; }
-        finally { if (frame is not null) CryptographicOperations.ZeroMemory(frame); }
     }
 }
