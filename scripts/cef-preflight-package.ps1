@@ -123,14 +123,18 @@ function Read-VeilPreflightPackageEvidence([string]$Root,[string]$CefEvidence,[s
     $manifest = [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json
     $kind = if ($Diagnostic) { 'cef-diagnostic-vm-package' } else { 'cef-preflight-vm-package' }
     $configuration = if ($Diagnostic) { 'CefDiagnostic' } else { 'CefPreflight' }
-    if ($manifest.kind -cne $kind -or $manifest.format -isnot [int] -or $manifest.format -ne 1 -or
+    Assert-VeilCefExactObjectFields $manifest @('kind','format','architecture','configuration','sourceCommit','installable','startupEnabled','files')
+    if ($manifest.kind -isnot [string] -or $manifest.configuration -isnot [string] -or
+        $manifest.architecture -isnot [string] -or $manifest.sourceCommit -isnot [string] -or
+        $manifest.kind -cne $kind -or $manifest.format -isnot [int] -or $manifest.format -ne 1 -or
         $manifest.configuration -cne $configuration -or $manifest.architecture -cne 'win-x64' -or $manifest.sourceCommit -cne $Commit -or
         $manifest.installable -isnot [bool] -or $manifest.installable -or $manifest.startupEnabled -isnot [bool] -or $manifest.startupEnabled -or
-        $manifest.files -isnot [array] -or @($manifest.PSObject.Properties).Count -ne 8) { throw 'Unsupported preflight package evidence.' }
+        $manifest.files -isnot [array] -or $manifest.files.Count -lt 12 -or $manifest.files.Count -gt 8192) { throw 'Unsupported preflight package evidence.' }
     $actual = @(Get-VeilPreflightPackageFiles $Root $CefEvidence $Thumbprint $Commit -Diagnostic:$Diagnostic)
     if ($actual.Count -ne $manifest.files.Count) { throw 'Preflight package inventory count mismatch.' }
     $expected = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $manifest.files) {
+        Assert-VeilCefExactObjectFields $entry @('path','bytes','sha256')
         if ($entry.path -isnot [string] -or $entry.sha256 -isnot [string] -or $entry.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
             ($entry.bytes -isnot [int] -and $entry.bytes -isnot [long]) -or $entry.bytes -le 0 -or $expected.ContainsKey($entry.path)) {
             throw 'Invalid preflight package entry.'
