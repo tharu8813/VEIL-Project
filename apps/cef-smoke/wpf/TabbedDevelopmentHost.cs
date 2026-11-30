@@ -1319,6 +1319,44 @@ internal sealed class TabbedDevelopmentHost
             source.Length <= 2048;
     }
 
+    // Detached synthetic projection of legacy PageEntry metadata. No
+    // BrowserData reader, profile path, native history ID or write authority.
+    private sealed record LegacyFixtureEntry(string Title, string Url, DateTimeOffset Visited, Guid? FolderId = null);
+    private sealed record MigratedFixtureVisit(string Title, string Url, DateTimeOffset Visited);
+    private sealed record FixtureLibraryMigrationPlan(IReadOnlyList<FixtureBookmark> Bookmarks,
+        IReadOnlyList<MigratedFixtureVisit> Visits);
+
+    private bool TryPlanFixtureLibraryMigration(IReadOnlyList<LegacyFixtureEntry> sourceBookmarks,
+        IReadOnlyList<LegacyFixtureEntry> sourceHistory, out FixtureLibraryMigrationPlan? plan)
+    {
+        plan = null;
+        if (fixture is null || !session.IsFixture || shuttingDown || windowClosed || !engine.IsReady ||
+            sourceBookmarks.Count > FixtureBookmarkLimit || sourceHistory.Count > FixtureHistoryLimit) return false;
+        bool Valid(LegacyFixtureEntry entry) =>
+            entry is not null && entry.FolderId is null &&
+            !string.IsNullOrWhiteSpace(entry.Title) && entry.Title.Length <= 120 &&
+            !entry.Title.Any(char.IsControl) &&
+            !string.IsNullOrWhiteSpace(entry.Url) && !entry.Url.Any(char.IsControl) &&
+            entry.Url == entry.Url.Trim() && IsFixtureBookmarkUrl(entry.Url);
+        var proposedBookmarks = new List<FixtureBookmark>();
+        var proposedVisits = new List<MigratedFixtureVisit>();
+        var urls = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in sourceBookmarks)
+        {
+            if (!Valid(entry) || !urls.Add(entry.Url)) return false;
+            proposedBookmarks.Add(new FixtureBookmark(entry.Title, entry.Url));
+        }
+        foreach (var entry in sourceHistory)
+        {
+            if (!Valid(entry)) return false;
+            // Preserve repeated visits and timestamps, never manufacture
+            // live CEF view/navigation identities for imported metadata.
+            proposedVisits.Add(new MigratedFixtureVisit(entry.Title, entry.Url, entry.Visited));
+        }
+        plan = new FixtureLibraryMigrationPlan(proposedBookmarks.AsReadOnly(), proposedVisits.AsReadOnly());
+        return true;
+    }
+
     private bool CanBookmark(Tab tab) =>
         fixture is not null && AcceptTabEvent(tab) && ReferenceEquals(active, tab) && tab.InternalPage is null &&
         tab.View.NativeHandle != 0 && CefNative.VeilCefClosed(tab.View.NativeHandle) == 0 &&
@@ -2684,6 +2722,58 @@ internal sealed class TabbedDevelopmentHost
         return true;
     }
 
+    private bool ProbeFixtureLibraryMigration(string firstUrl, string secondUrl)
+    {
+        var instant = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var firstEntry = new LegacyFixtureEntry("First bookmark", firstUrl, instant);
+        var secondEntry = new LegacyFixtureEntry("Second bookmark", secondUrl, instant.AddMinutes(1));
+        var repeat = firstEntry with { Visited = instant.AddMinutes(2) };
+        var originalBookmarks = bookmarks.ToArray();
+        var originalVisits = visits.ToArray();
+        var originals = new List<LegacyFixtureEntry> { firstEntry, secondEntry };
+        if (!TryPlanFixtureLibraryMigration(originals, new[] { firstEntry, repeat, secondEntry }, out var plan) ||
+            plan is null || plan.Bookmarks.Count != 2 || plan.Visits.Count != 3 ||
+            plan.Bookmarks[0] != new FixtureBookmark(firstEntry.Title, firstUrl) ||
+            plan.Bookmarks[1] != new FixtureBookmark(secondEntry.Title, secondUrl) ||
+            plan.Visits[0].Visited != instant || plan.Visits[1].Visited != repeat.Visited ||
+            plan.Visits[0].Url != plan.Visits[1].Url || plan.Visits[2].Title != secondEntry.Title) return false;
+        originals.Clear();
+        if (plan.Bookmarks.Count != 2 || plan.Visits.Count != 3) return false;
+
+        LegacyFixtureEntry[] invalid =
+        [
+            firstEntry with { FolderId = Guid.Empty },
+            firstEntry with { Title = "" },
+            firstEntry with { Title = new string('x', 121) },
+            firstEntry with { Title = "bad\nname" },
+            firstEntry with { Url = "https://example.invalid/" },
+            firstEntry with { Url = "file:///fixture.txt" },
+            firstEntry with { Url = "veil://settings" },
+            firstEntry with { Url = "javascript:void(0)" },
+            firstEntry with { Url = firstUrl + "\n" },
+            firstEntry with { Url = " " + firstUrl },
+            firstEntry with { Url = new UriBuilder(firstUrl) { UserName = "fixture" }.Uri.AbsoluteUri },
+            firstEntry with { Url = new UriBuilder(firstUrl) { Port = new Uri(firstUrl).Port == 65535 ? 65534 : 65535 }.Uri.AbsoluteUri }
+        ];
+        foreach (var entry in invalid)
+        {
+            if (TryPlanFixtureLibraryMigration(new[] { firstEntry, entry }, Array.Empty<LegacyFixtureEntry>(), out var badBookmark) ||
+                badBookmark is not null ||
+                TryPlanFixtureLibraryMigration(Array.Empty<LegacyFixtureEntry>(), new[] { firstEntry, entry }, out var badVisit) ||
+                badVisit is not null) return false;
+        }
+        if (TryPlanFixtureLibraryMigration(new[] { firstEntry, firstEntry }, Array.Empty<LegacyFixtureEntry>(), out var duplicate) ||
+            duplicate is not null ||
+            TryPlanFixtureLibraryMigration(Enumerable.Repeat(firstEntry, FixtureBookmarkLimit + 1).ToArray(),
+                Array.Empty<LegacyFixtureEntry>(), out var tooManyBookmarks) || tooManyBookmarks is not null ||
+            TryPlanFixtureLibraryMigration(Array.Empty<LegacyFixtureEntry>(),
+                Enumerable.Repeat(firstEntry, FixtureHistoryLimit + 1).ToArray(), out var tooManyVisits) ||
+            tooManyVisits is not null) return false;
+        if (!TryPlanFixtureLibraryMigration(Array.Empty<LegacyFixtureEntry>(), Array.Empty<LegacyFixtureEntry>(), out var empty) ||
+            empty is null || empty.Bookmarks.Count != 0 || empty.Visits.Count != 0) return false;
+        return bookmarks.SequenceEqual(originalBookmarks) && visits.SequenceEqual(originalVisits);
+    }
+
     private void RunFixture()
     {
         if (elapsed.Elapsed > TimeSpan.FromSeconds(freshProfileProbe ? 105 : 75))
@@ -2777,6 +2867,11 @@ internal sealed class TabbedDevelopmentHost
             if (!ProbeFixtureChromePreferencesTransaction() || session.Preferences != previousPreferences)
             { Fail(); return; }
             Log("Synthetic appearance transaction preserved failed writes and rejected stale revisions and revoked authority");
+            if (!ProbeFixtureLibraryMigration(Url("/tabs-first"), Url("/tabs-second")) ||
+                session.Preferences != previousPreferences || active != second ||
+                second.View.NativeHandle != secondId)
+            { Fail(); return; }
+            Log("Synthetic library migration planned flat bookmarks and repeated visits without applying or opening data");
             // Formatting helpers consume observations, not command authorization.
             if (UpdatePopupPresentation(0) || popupNotice.Text != "" ||
                 popupNotice.Visibility != Visibility.Collapsed ||
