@@ -21,11 +21,25 @@ internal sealed class CefMigrationApprovalPublisher
 
     internal CefMigrationApprovalPublicationResult PublishInstalled(
         CefMigrationApprovalIssuer issuer, CefMigrationWireRequest request, ReadOnlySpan<byte> candidate,
-        ClientIdentity owner, Guid generation, Func<CefMigrationApprovalReview, bool> review,
-        Func<bool> current, CancellationToken cancellation = default) =>
-        PublishCore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL"),
-            issuer, request, candidate, owner, generation, review, current,
-            CefMigrationApprovalLease.RequireService, null, cancellation);
+        ClientIdentity owner, Guid generation, ReadOnlySpan<byte> reviewedRecord,
+        ReadOnlySpan<byte> signature, ReadOnlySpan<byte> reviewerKey,
+        Func<bool> current, CancellationToken cancellation = default)
+    {
+        try
+        {
+            CefMigrationApprovalLease.RequireService();
+            using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationInstalled(
+                () => !cancellation.IsCancellationRequested && current());
+            var signed = new CefMigrationSignedReview(reviewedRecord, signature, reviewerKey, trust.ReadTrustedDigest);
+            return PublishCore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL"),
+                issuer, request, candidate, owner, generation, _ => false, current,
+                CefMigrationApprovalLease.RequireService, null, cancellation, signed);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or OperationCanceledException or
+            System.Security.Cryptography.CryptographicException or Win32Exception or System.Security.SecurityException)
+        { return CefMigrationApprovalPublicationResult.Refused; }
+    }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
     internal CefMigrationApprovalPublicationResult PublishFixture(string directory,
@@ -48,7 +62,8 @@ internal sealed class CefMigrationApprovalPublisher
     private CefMigrationApprovalPublicationResult PublishCore(string directory,
         CefMigrationApprovalIssuer issuer, CefMigrationWireRequest request, ReadOnlySpan<byte> candidate,
         ClientIdentity owner, Guid generation, Func<CefMigrationApprovalReview, bool> review,
-        Func<bool> current, Action identity, SecurityIdentifier? sid, CancellationToken cancellation)
+        Func<bool> current, Action identity, SecurityIdentifier? sid, CancellationToken cancellation,
+        CefMigrationSignedReview? signed = null)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return CefMigrationApprovalPublicationResult.Refused;
         bool publicationAttempted = false;
@@ -61,9 +76,12 @@ internal sealed class CefMigrationApprovalPublisher
             string destination = Path.Combine(directory, "library-migration.approval");
             // File.Move below also refuses a directory, hidden or existing entry.
             if (File.Exists(destination) || Directory.Exists(destination)) return CefMigrationApprovalPublicationResult.Refused;
-            var approval = issuer.Issue(request, candidate, review, cancellation);
+            var approval = signed is null ? issuer.Issue(request, candidate, review, cancellation) :
+                issuer.IssueSigned(request, candidate, signed, cancellation);
             if (approval is null) return CefMigrationApprovalPublicationResult.Refused;
-            bool Authorized() => Current() && approval.Matches(request, owner, generation, DateTimeOffset.UtcNow);
+            bool Authorized() => Current() && approval.Matches(request, owner, generation, DateTimeOffset.UtcNow) &&
+                (signed is null || signed.Require(request, owner, generation).CopyRecord().AsSpan().SequenceEqual(approval.CopyRecord())) &&
+                Current();
             void Require()
             {
                 identity();
