@@ -295,6 +295,57 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
         finally { retired = true; key?.Revoke(); }
     }
 
+    // Read-only joint scope. Keep journal exclusion and the same generation
+    // inspection alive while the legacy file and owner token are retained.
+    // This deliberately cannot publish or mutate an approval.
+    internal T WithMigrationObservationsInstalled<T>(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent,
+        Func<Func<CefMigrationObservedPair>, T> inspect)
+    {
+        RequireServiceIdentity();
+        return WithMigrationObservationsBound(profile, access, transactionCurrent, inspect,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check, readOnly: true));
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal T WithMigrationObservationsFixture<T>(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent,
+        Func<Func<CefMigrationObservedPair>, T> inspect, Guid fixture, string sid)
+    {
+        if (fixtureSid?.Value != sid) throw new UnauthorizedAccessException("Fixture root identity mismatch.");
+        return WithMigrationObservationsBound(profile, access, transactionCurrent, inspect,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture, sid, store, blob, check, readOnly: true));
+    }
+#endif
+
+    private T WithMigrationObservationsBound<T>(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent, Func<Func<CefMigrationObservedPair>, T> inspect,
+        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease> openJournal)
+    {
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                return transactionCurrent();
+            }
+            if (!Current()) throw new UnauthorizedAccessException("Joint migration authority unavailable.");
+            using var journal = openJournal(Current);
+            using var inspection = profile.InspectLibraryRecovery(ReadAnchor());
+            return profile.WithLegacyMigrationSource(access, Current, source =>
+            {
+                Veil.Desktop.CefMigrationBaseline ReadBaseline()
+                {
+                    inspection.RequireUserAccess(access);
+                    return inspection.ReadMigrationBaseline(Key, blob, ReadAnchor, journal.ReadRecord, Current);
+                }
+                return CefMigrationJointObservation.Run(ReadBaseline, source, Current, inspect);
+            });
+        }
+        finally { retired = true; key?.Revoke(); }
+    }
+
     // Explicit existing-store finalization only. All leases are nested
     // under the same synchronous journal writer mutex; no startup caller.
     internal CefLibraryRecoveryFinalizationResult FinalizeRecoveryInstalled(CefProtectedProfileLease profile,
