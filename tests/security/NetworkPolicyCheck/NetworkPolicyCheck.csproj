@@ -44,5 +44,8 @@
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefSessionObservationPolicy.cs" Link="CefSessionObservationPolicy.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefImageDigest.cs" Link="CefImageDigest.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefPendingChild.cs" Link="CefPendingChild.cs" />
+    <Compile Include="../../../apps/desktop/PageEntry.cs" Link="Contracts/PageEntry.cs" />
+    <Compile Include="../../../apps/desktop/BookmarkPolicy.cs" Link="Contracts/BookmarkPolicy.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationProjection.cs" Link="Contracts/CefLibraryMigrationProjection.cs" />
   </ItemGroup>
 </Project>
