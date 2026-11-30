@@ -75,6 +75,98 @@ internal sealed class TabbedDevelopmentHost
         }
     }
 
+    // Synthetic memory-only store. This is not a durable or authenticated
+    // adapter; revisions are process-local conflict detection only.
+    private sealed class FixtureChromePreferencesStore
+    {
+        private byte[] payload;
+        private ulong revision;
+        private bool retired, writing;
+        internal bool RejectWrite { get; set; }
+
+        internal FixtureChromePreferencesStore(ReadOnlyMemory<byte> initial)
+        {
+            if (initial.Length > ChromePreferencesCodec.MaximumBytes)
+                throw new ArgumentOutOfRangeException(nameof(initial));
+            payload = initial.ToArray();
+        }
+
+        internal (ulong Revision, byte[] Payload) Read() => (revision, (byte[])payload.Clone());
+        internal bool IsCurrent(ulong expected) => !retired && revision == expected;
+        internal void Retire() => retired = true;
+
+        internal bool TryReplace(ulong expected, ReadOnlyMemory<byte> candidate, Func<bool> authorized)
+        {
+            if (writing || !IsCurrent(expected) || revision == ulong.MaxValue ||
+                candidate.Length > ChromePreferencesCodec.MaximumBytes) return false;
+            writing = true;
+            try
+            {
+                byte[] next = candidate.ToArray();
+                if (!ChromePreferencesCodec.TryDecode(next, out _) || !authorized() ||
+                    !IsCurrent(expected) || RejectWrite) return false;
+                payload = next;
+                revision++;
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+            finally { writing = false; }
+        }
+    }
+
+    // Fixture-only transaction. Require a valid restored baseline before
+    // writing, never repair missing/corrupt data by silently saving defaults.
+    private sealed class FixtureChromePreferencesTransaction(FixtureChromePreferencesStore store)
+    {
+        private ulong? observedRevision;
+        private bool busy;
+        internal ChromePreferences? Current { get; private set; }
+
+        internal bool TryRestore(Func<bool> authorized)
+        {
+            if (busy) return false;
+            busy = true;
+            try
+            {
+                var snapshot = store.Read();
+                if (!ChromePreferencesCodec.TryDecode(snapshot.Payload, out var decoded) ||
+                    !authorized() || !store.IsCurrent(snapshot.Revision)) return false;
+                Current = decoded;
+                observedRevision = snapshot.Revision;
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+            finally { busy = false; }
+        }
+
+        internal bool TrySave(ChromePreferences requested, Func<bool> authorized)
+        {
+            if (busy || observedRevision is not { } expected || !store.IsCurrent(expected)) return false;
+            busy = true;
+            try
+            {
+                if (!authorized()) return false;
+                if (!store.TryReplace(expected, ChromePreferencesCodec.Encode(requested), authorized)) return false;
+                // The synthetic store commits synchronously without callbacks
+                // after its final authorization. No durable-write claim.
+                Current = requested;
+                observedRevision = expected + 1;
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+            finally { busy = false; }
+        }
+    }
+
     private sealed class DevelopmentSession
     {
         private const int WindowLimit = 4;
@@ -2530,6 +2622,68 @@ internal sealed class TabbedDevelopmentHost
             out var reordered) && reordered == new ChromePreferences(true, false);
     }
 
+    private static bool ProbeFixtureChromePreferencesTransaction()
+    {
+        var defaults = new ChromePreferences();
+        var changed = new ChromePreferences(true, false);
+        var initial = ChromePreferencesCodec.Encode(defaults);
+        var store = new FixtureChromePreferencesStore(initial);
+        // Verify that both constructor and read snapshots own their bytes.
+        initial[0] = 0;
+        var copy = store.Read();
+        copy.Payload[0] = 0;
+        var writer = new FixtureChromePreferencesTransaction(store);
+        var other = new FixtureChromePreferencesTransaction(store);
+        if (writer.TrySave(changed, static () => true) ||
+            !writer.TryRestore(static () => true) || writer.Current != defaults ||
+            !other.TryRestore(static () => true) || other.Current != defaults) return false;
+        var baseline = store.Read();
+        bool Unchanged() => writer.Current == defaults && store.Read().Revision == baseline.Revision &&
+            store.Read().Payload.SequenceEqual(baseline.Payload);
+
+        if (writer.TrySave(changed, static () => false) || !Unchanged()) return false;
+        int checks = 0;
+        if (writer.TrySave(changed, () => ++checks == 1) || checks != 2 || !Unchanged()) return false;
+        store.RejectWrite = true;
+        if (writer.TrySave(changed, static () => true) || !Unchanged()) return false;
+        store.RejectWrite = false;
+        if (writer.TrySave(changed, static () => throw new InvalidOperationException()) || !Unchanged()) return false;
+        bool nestedAccepted = false;
+        if (!writer.TrySave(changed, () =>
+            {
+                nestedAccepted |= writer.TryRestore(static () => true);
+                return true;
+            }) || nestedAccepted || writer.Current != changed) return false;
+        var committed = store.Read();
+        if (committed.Revision != baseline.Revision + 1 ||
+            !committed.Payload.SequenceEqual(ChromePreferencesCodec.Encode(changed)) ||
+            other.TrySave(defaults, static () => true) || other.Current != defaults ||
+            other.TryRestore(static () => false) || other.Current != defaults ||
+            !other.TryRestore(static () => true) || other.Current != changed) return false;
+
+        var fresh = new FixtureChromePreferencesTransaction(store);
+        if (!fresh.TryRestore(static () => true) || fresh.Current != changed) return false;
+        int retireChecks = 0;
+        if (fresh.TrySave(defaults, () =>
+            {
+                if (++retireChecks == 2) store.Retire();
+                return true;
+            }) || retireChecks != 2 || fresh.Current != changed ||
+            fresh.TryRestore(static () => true) ||
+            store.Read().Revision != committed.Revision ||
+            !store.Read().Payload.SequenceEqual(committed.Payload)) return false;
+
+        foreach (byte[] bad in new[] { Array.Empty<byte>(), Encoding.UTF8.GetBytes("{}") })
+        {
+            var invalid = new FixtureChromePreferencesStore(bad);
+            var transaction = new FixtureChromePreferencesTransaction(invalid);
+            if (transaction.TryRestore(static () => true) || transaction.Current is not null ||
+                transaction.TrySave(defaults, static () => true) ||
+                invalid.Read().Revision != 0 || !invalid.Read().Payload.SequenceEqual(bad)) return false;
+        }
+        return true;
+    }
+
     private void RunFixture()
     {
         if (elapsed.Elapsed > TimeSpan.FromSeconds(freshProfileProbe ? 105 : 75))
@@ -2620,6 +2774,9 @@ internal sealed class TabbedDevelopmentHost
             if (!ProbeFixtureChromePreferencesCodec() || session.Preferences != previousPreferences)
             { Fail(); return; }
             Log("Appearance payload roundtripped all four combinations and rejected malformed or foreign settings without publishing");
+            if (!ProbeFixtureChromePreferencesTransaction() || session.Preferences != previousPreferences)
+            { Fail(); return; }
+            Log("Synthetic appearance transaction preserved failed writes and rejected stale revisions and revoked authority");
             // Formatting helpers consume observations, not command authorization.
             if (UpdatePopupPresentation(0) || popupNotice.Text != "" ||
                 popupNotice.Visibility != Visibility.Collapsed ||
