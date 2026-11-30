@@ -209,6 +209,10 @@ internal sealed class TabbedDevelopmentHost
     private nint fixtureChildHwnd;
     private ulong firstId, secondId;
     private Task<IReadOnlyList<string>>? emptyDomains, firstDomains, secondDomains;
+    private Task? siteDataReadTask;
+    private bool siteDataReadInFlight;
+    private TextBlock? fixtureStaleSiteDataResult;
+    private object? fixtureStaleSiteDataTag;
     private Task<int?>? cookieDeletion;
     private Task<bool>? profileCookieDeletion;
     private Task<double?>? firstUsage, secondUsage, rejectedUsage;
@@ -530,6 +534,7 @@ internal sealed class TabbedDevelopmentHost
     private bool IsTransferIdle() =>
         !shuttingDown && !windowClosed && window.IsLoaded && !browserFullscreen &&
         !pageExitPending && !findInFlight && !nativeShortcutQueued && retired.Count == 0 &&
+        !siteDataReadInFlight &&
         tabs.All(item => !item.Closing && !item.Header.IsMouseCaptured &&
             item.Header.ContextMenu?.IsOpen != true && item.PendingNavigationId == 0 && item.InternalPage is null &&
             item.View.IsPageFullScreen == false);
@@ -1686,6 +1691,92 @@ internal sealed class TabbedDevelopmentHost
         details.Children.Add(refresh);
     }
 
+    // Read-only synthetic metadata; the shared fixture profile is not a
+    // per-tab cookie jar. No cookie values or protected profile are exposed.
+    private sealed record SiteDataSnapshot(string[] Domains, double? UsageBytes);
+
+    private bool CanReadFixtureSiteData(Tab tab) =>
+        fixture is not null && engine.IsReady && CanShowInternalPage(tab) &&
+        tab.View.SiteDataSupport == SiteDataCapabilities.CefTabFixture &&
+        IsFixtureBookmarkUrl(tab.View.Source);
+
+    private bool CanPublishSiteData(Tab tab, object epoch, ulong id, ulong navigation, string source) =>
+        IsCurrentInternalRender(tab, "veil://settings/site-data", epoch) &&
+        CanReadFixtureSiteData(tab) && tab.View.NativeHandle == id &&
+        tab.LastNavigationId == navigation && tab.View.Source == source;
+
+    private async Task ReadFixtureSiteDataAsync(Tab tab, object epoch, Button scan, TextBlock output)
+    {
+        if (siteDataReadInFlight || !IsCurrentInternalRender(tab, "veil://settings/site-data", epoch) ||
+            !CanReadFixtureSiteData(tab)) return;
+        ulong id = tab.View.NativeHandle, navigation = tab.LastNavigationId;
+        string source = tab.View.Source;
+        string origin = new Uri(source).GetLeftPart(UriPartial.Authority);
+        bool Current() => CanPublishSiteData(tab, epoch, id, navigation, source);
+        siteDataReadInFlight = true;
+        scan.IsEnabled = false;
+        output.Tag = null;
+        output.Text = "Reading synthetic site data...";
+        try
+        {
+            var reader = (IEngineSiteDataReader)tab.View;
+            var domains = await reader.GetCookieDomainsAsync();
+            if (!Current()) return;
+            // Fail closed if the adapter ever returns metadata outside the fixture.
+            if (domains.Any(domain => domain is not ("127.0.0.1" or "localhost")))
+            {
+                output.Text = "Cookie domain result outside the synthetic scope; unavailable.";
+                return;
+            }
+            double? usage = await reader.GetOriginStorageUsageAsync(origin);
+            if (!Current()) return;
+            var snapshot = new SiteDataSnapshot(domains.Distinct(StringComparer.Ordinal)
+                .OrderBy(domain => domain, StringComparer.Ordinal).ToArray(), usage);
+            output.Tag = snapshot;
+            string domainText = snapshot.Domains.Length == 0 ? "None observed" : string.Join(", ", snapshot.Domains);
+            string usageText = snapshot.UsageBytes is { } bytes ? $"{bytes:N0} bytes" : "Unavailable";
+            output.Text = $"Shared fixture cookie domains: {domainText}\nCurrent fixture origin storage usage: {usageText}";
+        }
+        catch (Exception error) when (error is InvalidOperationException or TimeoutException or ArgumentException)
+        {
+            if (Current()) output.Text = "Site data observation unavailable; retry explicitly.";
+        }
+        finally
+        {
+            siteDataReadInFlight = false;
+            if (Current()) scan.IsEnabled = true;
+        }
+    }
+
+    private void RenderFixtureSiteData(StackPanel details, Tab tab, object epoch)
+    {
+        if (!CanReadFixtureSiteData(tab))
+        {
+            details.Children.Add(new TextBlock
+            {
+                Text = "Site data observation unavailable outside a loaded, authorized synthetic fixture.",
+                TextWrapping = TextWrapping.Wrap
+            });
+            return;
+        }
+        details.Children.Add(new TextBlock
+        {
+            Text = "Cookie domains are shared within the synthetic profile. Usage is for the preserved current origin. No values or deletion controls.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
+        });
+        var output = new TextBlock { Text = "Not yet observed.", Name = "FixtureSiteDataResult",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 12) };
+        var scan = new Button { Content = "Read fixture site data", Tag = "read-fixture-site-data",
+            HorizontalAlignment = HorizontalAlignment.Left };
+        scan.Click += (_, _) =>
+        {
+            if (siteDataReadInFlight || !IsCurrentInternalRender(tab, "veil://settings/site-data", epoch)) return;
+            siteDataReadTask = ReadFixtureSiteDataAsync(tab, epoch, scan, output);
+        };
+        details.Children.Add(scan);
+        details.Children.Add(output);
+    }
+
     // Static descriptions of implemented development boundaries, not
     // live product policy readback or editable protected settings.
     private static (string Label, string Value)[] InternalRows(string url) => url switch
@@ -1798,6 +1889,7 @@ internal sealed class TabbedDevelopmentHost
         if (url == "veil://downloads") RenderDownloadDenials(details, tab, epoch);
         if (url == "veil://settings/network") RenderNetworkDiagnostic(details, tab, epoch);
         if (url == "veil://settings/permissions") RenderPermissionDenials(details, tab, epoch);
+        if (url == "veil://settings/site-data") RenderFixtureSiteData(details, tab, epoch);
         Grid.SetColumn(details, 1);
         columns.Children.Add(navigation);
         columns.Children.Add(details);
@@ -2383,6 +2475,49 @@ internal sealed class TabbedDevelopmentHost
                 secondDomains.Result.Count(domain => domain == "localhost") != 1)
             { Fail(); return; }
             Log("Both views returned only the two synthetic cookie domains");
+            if (!TryShowInternalPage(second!, "veil://settings/site-data")) { Fail(); return; }
+            var details = internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                .OfType<StackPanel>().LastOrDefault();
+            var scan = details?.Children.OfType<Button>().SingleOrDefault(button =>
+                Equals(button.Tag, "read-fixture-site-data"));
+            if (scan is null) { Fail(); return; }
+            scan.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            phase = 110;
+        }
+        else if (phase == 110 && siteDataReadTask is { IsCompleted: true })
+        {
+            var details = internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                .OfType<StackPanel>().LastOrDefault();
+            var output = details?.Children.OfType<TextBlock>().SingleOrDefault(block =>
+                block.Name == "FixtureSiteDataResult");
+            var scan = details?.Children.OfType<Button>().SingleOrDefault(button =>
+                Equals(button.Tag, "read-fixture-site-data"));
+            if (!siteDataReadTask.IsCompletedSuccessfully || siteDataReadInFlight ||
+                output?.Tag is not SiteDataSnapshot snapshot ||
+                !snapshot.Domains.SequenceEqual(new[] { "127.0.0.1", "localhost" }) ||
+                snapshot.UsageBytes is not { } usage || !double.IsFinite(usage) || usage < 0 ||
+                scan is null || !scan.IsEnabled || active != second)
+            { Fail(); return; }
+            Log("Site data page read synthetic cookie domains and current origin usage");
+            scan.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            fixtureStaleSiteDataResult = output;
+            fixtureStaleSiteDataTag = output.Tag;
+            Select(first!);
+            phase = 111;
+        }
+        else if (phase == 111 && siteDataReadTask is { IsCompleted: true })
+        {
+            if (!siteDataReadTask.IsCompletedSuccessfully || siteDataReadInFlight || active != first ||
+                fixtureStaleSiteDataResult is null || !ReferenceEquals(fixtureStaleSiteDataResult.Tag, fixtureStaleSiteDataTag) ||
+                internalPanel.Visibility != Visibility.Collapsed)
+            { Fail(); return; }
+            fixtureStaleSiteDataResult = null;
+            fixtureStaleSiteDataTag = null;
+            Select(second!);
+            ReturnFromInternalPage(second!);
+            if (second!.InternalPage is not null || second.View.NativeHandle != secondId ||
+                second.View.Source != Url("/tabs-second")) { Fail(); return; }
+            Log("Site data observation refused stale publication after tab switch");
             // Initial authorization succeeds; the visitor must check it again.
             deletionAuthorizationChecks = 0;
             cookieDeletion = ((IEngineSiteDataWriter)second!.View).DeleteCookieDomainAsync("127.0.0.1",
