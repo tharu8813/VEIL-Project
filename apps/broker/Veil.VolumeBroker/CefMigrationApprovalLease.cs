@@ -17,18 +17,19 @@ internal sealed class CefMigrationApprovalLease : IDisposable
     private readonly byte[] claimed;
     private readonly CefMigrationWireRequest request;
     private readonly ClientIdentity owner;
+    private readonly Guid generation;
     private readonly Action requireIdentity;
     private readonly SecurityIdentifier? fixtureSid;
     private bool retired;
 
     private CefMigrationApprovalLease(FileStream approval, FileStream claim, string approvalPath,
         string claimPath, CefMigrationApproval record, byte[] claimed, CefMigrationWireRequest request,
-        ClientIdentity owner, Action requireIdentity, SecurityIdentifier? fixtureSid)
+        ClientIdentity owner, Guid generation, Action requireIdentity, SecurityIdentifier? fixtureSid)
     {
         this.approval = approval; this.claim = claim;
         this.approvalPath = approvalPath; this.claimPath = claimPath;
         this.record = record; this.claimed = claimed; this.request = request;
-        this.owner = owner; this.requireIdentity = requireIdentity; this.fixtureSid = fixtureSid;
+        this.owner = owner; this.generation = generation; this.requireIdentity = requireIdentity; this.fixtureSid = fixtureSid;
     }
 
     private static void RequireService()
@@ -44,16 +45,16 @@ internal sealed class CefMigrationApprovalLease : IDisposable
     }
 
     internal static CefMigrationApprovalLease ClaimInstalled(CefMigrationWireRequest request,
-        ClientIdentity owner, Func<bool> current)
+        ClientIdentity owner, Guid generation, Func<bool> current)
     {
         RequireService();
         return ClaimCore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "VEIL"), request, owner, current, RequireService, null);
+            "VEIL"), request, owner, generation, current, RequireService, null);
     }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
     internal static CefMigrationApprovalLease ClaimFixture(string directory, CefMigrationWireRequest request,
-        ClientIdentity owner, Func<bool> current, SecurityIdentifier sid)
+        ClientIdentity owner, Guid generation, Func<bool> current, SecurityIdentifier sid)
     {
         void Identity()
         {
@@ -62,12 +63,12 @@ internal sealed class CefMigrationApprovalLease : IDisposable
             if (impersonated is not null || !sid.Equals(identity.User))
                 throw new UnauthorizedAccessException("Fixture migration approval identity required.");
         }
-        return ClaimCore(directory, request, owner, current, Identity, sid);
+        return ClaimCore(directory, request, owner, generation, current, Identity, sid);
     }
 #endif
 
     private static CefMigrationApprovalLease ClaimCore(string directory, CefMigrationWireRequest request,
-        ClientIdentity owner, Func<bool> current, Action identity, SecurityIdentifier? sid)
+        ClientIdentity owner, Guid generation, Func<bool> current, Action identity, SecurityIdentifier? sid)
     {
         ArgumentNullException.ThrowIfNull(current);
         identity();
@@ -80,7 +81,7 @@ internal sealed class CefMigrationApprovalLease : IDisposable
             approval = new FileStream(approvalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             byte[] exact = ReadExact(approval, approvalPath, CefMigrationApproval.Size, sid);
             var record = CefMigrationApproval.Parse(exact);
-            if (!record.Matches(request, owner, DateTimeOffset.UtcNow) || !current())
+            if (!record.Matches(request, owner, generation, DateTimeOffset.UtcNow) || !current())
                 throw new UnauthorizedAccessException("Migration approval mismatch.");
             identity();
             if (!ReadExact(approval, approvalPath, exact.Length, sid).AsSpan().SequenceEqual(exact))
@@ -92,7 +93,7 @@ internal sealed class CefMigrationApprovalLease : IDisposable
             string extra = sid is null || sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid.Value + ")";
             security.SetSecurityDescriptorSddlForm("O:" + fileOwner + "D:P(A;;FA;;;SY)(A;;FA;;;BA)" + extra,
                 AccessControlSections.Owner | AccessControlSections.Access);
-            if (!current() || !record.Matches(request, owner, DateTimeOffset.UtcNow))
+            if (!current() || !record.Matches(request, owner, generation, DateTimeOffset.UtcNow))
                 throw new UnauthorizedAccessException("Migration approval expired or owner changed.");
             identity();
             // Claim ID is issued independently, not chosen by the IPC peer.
@@ -101,7 +102,7 @@ internal sealed class CefMigrationApprovalLease : IDisposable
             claim.Write(claimed);
             claim.Flush(flushToDisk: true);
             var lease = new CefMigrationApprovalLease(approval, claim, approvalPath, claimPath,
-                record, claimed, request, owner, identity, sid);
+                record, claimed, request, owner, generation, identity, sid);
             lease.RequireCurrent();
             if (!current()) throw new UnauthorizedAccessException("Migration owner changed after claim.");
             return lease;
@@ -150,7 +151,7 @@ internal sealed class CefMigrationApprovalLease : IDisposable
         try
         {
             requireIdentity();
-            if (!record.Matches(request, owner, DateTimeOffset.UtcNow) ||
+            if (!record.Matches(request, owner, generation, DateTimeOffset.UtcNow) ||
                 !ReadExact(approval, approvalPath, CefMigrationApproval.Size, fixtureSid).AsSpan().SequenceEqual(record.CopyRecord()) ||
                 !ReadExact(claim, claimPath, claimed.Length, fixtureSid).AsSpan().SequenceEqual(claimed))
                 throw new UnauthorizedAccessException("Migration approval or claim changed.");
