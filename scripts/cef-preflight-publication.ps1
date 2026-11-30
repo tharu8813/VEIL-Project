@@ -28,7 +28,8 @@ function Publish-VeilPreflightFiles([string]$Stage,[string]$Prepared,[string]$Bi
     $cefEvidence = Join-Path $Stage 'cef-evidence'
     $proof = Join-Path $Stage 'package-evidence'
     $manifest = Read-VeilPreflightPackageEvidence $payload $cefEvidence $proof $Thumbprint $Commit -Diagnostic:$Diagnostic
-    $proofHash = (Get-FileHash -LiteralPath (Join-Path $proof 'preflight-package.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-VeilPreflightProofHashes (Get-VeilPreflightProofHashes $cefEvidence $proof) $plan.proofHashes
+    $proofHash = $plan.proofHashes.'preflight-package.json'
     $prepHash = (Get-FileHash -LiteralPath (Join-Path $Prepared 'preparation.json') -Algorithm SHA256).Hash.ToLowerInvariant()
     # Claim a fresh journal directory before creating either pending tree.
     # Never delete or reuse a partial transaction automatically.
@@ -66,14 +67,15 @@ function Publish-VeilPreflightFiles([string]$Stage,[string]$Prepared,[string]$Bi
         Assert-VeilPreflightPublicationEqual (Get-VeilPreflightStagePlan $Stage $Thumbprint $Commit -Diagnostic:$Diagnostic) $plan
         Assert-VeilPreflightPublicationEqual (Read-VeilPreflightPackageEvidence $Binaries $cefEvidence $proof $Thumbprint $Commit -Diagnostic:$Diagnostic) $manifest
         Assert-VeilPreflightPublicationEqual (Read-VeilPreflightRegistrationDraft $Registration $plan $BinRoot $ImagePath $ProfilePath $VolumeGuid $ProtectorId $RecoveryProtectorId $UserSid -Diagnostic:$Diagnostic) $journal
-        if ((Get-FileHash -LiteralPath (Join-Path $proof 'preflight-package.json') -Algorithm SHA256).Hash -ne $proofHash -or
-            (Get-FileHash -LiteralPath (Join-Path $Registration 'preparation.json') -Algorithm SHA256).Hash -ne $prepHash) {
+        Assert-VeilPreflightProofHashes (Get-VeilPreflightProofHashes $cefEvidence $proof) $plan.proofHashes
+        if ((Get-FileHash -LiteralPath (Join-Path $Registration 'preparation.json') -Algorithm SHA256).Hash -ne $prepHash) {
             throw 'Publication source binding changed.'
         }
     }
     Assert-VerifiedPair $binPending $dataPending
     Assert-VerifiedPair $payload $Prepared
     & $RequireSafeState
+    Assert-VerifiedPair $binPending $dataPending
     if ((Test-Path -LiteralPath $BinRoot) -or (Test-Path -LiteralPath $DataRoot)) { throw 'Live destination appeared.' }
     [void](Write-VeilPreflightDraftFile (Join-Path $TransactionRoot '02-copies-verified.json') ([ordered]@{
         state='copies-verified';intentSha256=$intentHash;startupEnabled=$false
@@ -86,10 +88,12 @@ function Publish-VeilPreflightFiles([string]$Stage,[string]$Prepared,[string]$Bi
         state='binaries-published';intentSha256=$intentHash;startupEnabled=$false
     }))
     & $RequireSafeState
+    Assert-VerifiedPair $BinRoot $dataPending
     if (Test-Path -LiteralPath $DataRoot) { throw 'Live registration appeared.' }
     [IO.Directory]::Move($dataPending,$DataRoot)
     Assert-VerifiedPair $BinRoot $DataRoot
     & $RequireSafeState
+    Assert-VerifiedPair $BinRoot $DataRoot
     $final = [ordered]@{
         kind=$kind;format=1;state='files-published-only';sourceCommit=$Commit
         intentSha256=$intentHash;startupEnabled=$false;serviceCreated=$false
@@ -120,7 +124,8 @@ function Get-VeilPreflightPublicationState([string]$Stage,[string]$Prepared,[str
     $cefEvidence = Join-Path $Stage 'cef-evidence'
     $proof = Join-Path $Stage 'package-evidence'
     $manifest = Read-VeilPreflightPackageEvidence $payload $cefEvidence $proof $Thumbprint $Commit -Diagnostic:$Diagnostic
-    $proofHash = (Get-FileHash -LiteralPath (Join-Path $proof 'preflight-package.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-VeilPreflightProofHashes (Get-VeilPreflightProofHashes $cefEvidence $proof) $plan.proofHashes
+    $proofHash = $plan.proofHashes.'preflight-package.json'
     $prepHash = (Get-FileHash -LiteralPath (Join-Path $Prepared 'preparation.json') -Algorithm SHA256).Hash.ToLowerInvariant()
     Assert-VeilPreflightPublicationEqual (Get-VeilPreflightStagePlan $Stage $Thumbprint $Commit -Diagnostic:$Diagnostic) $plan
     $intent = [ordered]@{
