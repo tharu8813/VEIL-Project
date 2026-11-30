@@ -820,7 +820,8 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.doesNotMatch(broker.slice(0, start) + broker.slice(end), /LaunchTokenLease|DuplicateTokenEx/);
     assert.equal([...broker.matchAll(/\bEnrollRegisteredLibraryAsync\(/g)].length, 1);
     assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 2);
-    assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 2);
+    assert.equal([...broker.matchAll(/\bAcceptRegisteredMigrationOnceAsync\(/g)].length, 1);
 });
 
 
@@ -2178,7 +2179,8 @@ test('private registered commit acquires custody under broker gate and rechecks 
     assert.match(coordinator, /CommitOwnedUnderGate\([\s\S]*?if \(recoveryRequired\) return CefLibraryCommitResult.RecoveryRequired;[\s\S]*?if \(!Current\(\)\) return CefLibraryCommitResult.Refused;[\s\S]*?var result = commit\(Current\);[\s\S]*?if \(result is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired\) recoveryRequired = true;[\s\S]*?catch \{ recoveryRequired = true; throw; \}/);
     assert.match(fixture, /Owned commit acquired custody outside gate[\s\S]*?Revoked queued owned commit acquired custody[\s\S]*?Sequential owned commits failed[\s\S]*?Owned commit recovery quarantine bypassed[\s\S]*?Late cancellation changed owned commit receipt/);
     assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 2);
-    assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 2);
+    assert.equal([...broker.matchAll(/\bAcceptRegisteredMigrationOnceAsync\(/g)].length, 1);
     assert.doesNotMatch(protocol, /CommitRegisteredLibrary|CommitLibrary|CommitOwnedUnderGate/);
 });
 
@@ -2593,9 +2595,10 @@ test('registered migration stays dormant and reuses the exact retained journal a
     const end = broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(', start);
     assert.ok(start >= 0 && end > start);
     const bridge = broker.slice(start, end);
-    assert.match(bridge, /request.MatchesPayload\(payload.Span\)[\s\S]*?CommitRegisteredLibraryAsync\(expectedGeneration, payload, cancellation,\s*request, allowedUrl\)/);
+    assert.match(bridge, /request.MatchesPayload\(payload.Span\) && peerCurrent\(\)[\s\S]*?CommitRegisteredLibraryAsync\(expectedGeneration, payload, cancellation,\s*request, allowedUrl, peerCurrent\)/);
     assert.match(bridge, /CefLibraryCommitResult.CommittedRecoveryRequired => new Veil.Shared.CefMigrationWireReply\(\s*Veil.Shared.CefMigrationWireStatus.CommittedRecoveryRequired/);
-    assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 2);
+    assert.equal([...broker.matchAll(/\bAcceptRegisteredMigrationOnceAsync\(/g)].length, 1);
     assert.doesNotMatch(protocol, /CommitRegisteredMigration|CefMigrationWire|CommitMigration/);
     assert.match(broker, /coordinator.CommitOwnedUnderGate\(IdleOwner, current =>[\s\S]*?profile.CommitMigration\(token, migration, owned, allowedUrl!, Current\)/);
     assert.match(registered, /return token.WithLibraryAppendAccess\(profile, root.ReadAnchor\(\)[\s\S]*?root.CommitMigrationInstalled\(owned, migration, payload.Span, allowedUrl!, Current\)/);
@@ -2623,7 +2626,40 @@ test('migration message transport remains separate, bounded and owner-bound with
     assert.match(peer, /Native.Identify\(pipe\)[\s\S]*?actual != owner \|\| !Native.SameLiveProcess\(peer, ownerProcess\)[\s\S]*?ObserveRuntimeToken\(peer, owner\)[\s\S]*?RequireSame\(token,[\s\S]*?ObserveRuntimeToken\(ownerProcess, owner\)/);
     assert.match(peer, /!ReferenceEquals\(generation, expectedGeneration\) \|\| owner != expectedOwner[\s\S]*?Native.MatchesPipeClient\(pipe, peer, owner\)[\s\S]*?Native.SameLiveProcess\(peer, ownerProcess\)[\s\S]*?RequireSame\(token, CefProcessTokenObserver.ObserveRuntimeToken\(peer, owner\)\)/);
     assert.match(peer, /\(\) => ownerCurrent\(\) && Current\(expectedGeneration, expectedOwner, ownerProcess\) && ownerCurrent\(\)/);
-    assert.doesNotMatch(broker + protocol, /CefMigrationPeerLease|CefMigrationMessageExchange|CefMigrationPipeChannel/);
+    assert.doesNotMatch(protocol, /CefMigrationPeerLease|CefMigrationMessageExchange|CefMigrationPipeChannel|CefMigrationLocalEndpoint/);
+    const endpointStart = broker.indexOf('private async Task AcceptRegisteredMigrationOnceAsync(');
+    const endpointEnd = broker.indexOf('private async Task<byte[]> CommitRegisteredMigrationAsync(', endpointStart);
+    assert.ok(endpointStart >= 0 && endpointEnd > endpointStart);
+    assert.doesNotMatch(broker.slice(0, endpointStart) + broker.slice(endpointEnd), /CefMigrationPeerLease|CefMigrationLocalEndpoint/);
+    assert.doesNotMatch(broker, /CefMigrationMessageExchange|CefMigrationPipeChannel/);
     assert.doesNotMatch(exchange + peer, /CreateNamedPipe|WaitForConnection|new NamedPipeServerStream/);
     assert.match(fixture, /split-message[\s\S]*?migration connection replay[\s\S]*?server-revoked[\s\S]*?migration send replay/);
+});
+
+
+test('migration local endpoint shares the retained owner gate and remains uncalled by service lifecycle', async () => {
+    const endpoint = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationLocalEndpoint.cs', 'utf8');
+    const token = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
+    const peer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationPeerLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefMigrationLocalEndpointTests.cs', 'utf8');
+    const program = await readFile('tests/security/CefProcessBindingCheck/Program.cs', 'utf8');
+    assert.match(endpoint, /PipeName = "VEIL.VolumeBroker.LibraryMigration.v1"/);
+    assert.match(endpoint, /CreateInstalled\(string registeredSid\)[\s\S]*?impersonated is not null \|\| !identity.IsSystem[\s\S]*?Environment.ProcessPath, installed[\s\S]*?return Create\(PipeName, registeredSid\)/);
+    assert.match(endpoint, /D:P\(D;;GA;;;NU\)\(A;;GA;;;SY\)\(A;;0x0012019b;;;/);
+    assert.match(endpoint, /CreateNamedPipeW\(@"\\\\.\\pipe\\" \+ name, 0x40080003, 0xE, 1,/);
+    assert.match(endpoint, /DataAccess = 0x0012019b/);
+    assert.match(endpoint, /CreateFileW\(@"\\\\.\\pipe\\" \+ name, DataAccess, 0, IntPtr.Zero, 3, 0x40120000, IntPtr.Zero\)/);
+    assert.match(endpoint, /using var pipe = Connect\(PipeName\);\s*using var server = CefRecoveryMaintenanceServerLease.Open\(pipe\);[\s\S]*?server.RequireCurrent\(\); return true;/);
+    assert.match(token, /RequireMigrationPipeToken\([\s\S]*?MatchesPipeClient\(pipe, process, expected\)[\s\S]*?RequireSame\(retained, ObserveRuntimeToken\(process, expected\)\)[\s\S]*?pipe.RunAsClient[\s\S]*?actual.AuthenticationId != retained.AuthenticationId \|\| actual.Token != retained.Token[\s\S]*?RequireSame\(retained, ObserveRuntimeToken\(process, expected\)\)/);
+    assert.match(peer, /bool MessageCurrent\(\)[\s\S]*?RequireMigrationPipeToken\(pipe, peer, owner, token\)[\s\S]*?if \(!MessageCurrent\(\)\)[\s\S]*?dispatch\(request, payload, MessageCurrent, stop\)/);
+    assert.equal([...broker.matchAll(/\bAcceptRegisteredMigrationOnceAsync\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 2);
+    assert.match(broker, /AcceptRegisteredMigrationOnceAsync\([\s\S]*?CreateInstalled\(config.UserSid\)[\s\S]*?WaitForConnectionAsync\(connect.Token\)[\s\S]*?await serial.WaitAsync\(stop\)[\s\S]*?CandidateAuthorityCurrent\(currentGeneration\)[\s\S]*?Native.OpenForWait\(owner, currentHandle\)[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?CefMigrationPeerLease.Open\(pipe, owner, retained, generation\)[\s\S]*?CommitRegisteredMigrationAsync\(generation, request, payload, allowedUrl, current, cancellation\)[\s\S]*?AwaitClientCloseAsync\(pipe, stop\)/);
+    assert.match(broker, /migration is not null && \(allowedUrl is null \|\| peerCurrent is null \|\| !migration.MatchesPayload\(payload.Span\)\)/);
+    assert.match(broker, /CandidateAuthorityCurrent\(expectedGeneration\) &&\s*\(migration is null \|\| \(peerCurrent!\(\) && ReferenceEquals\(unlockOwner, expectedGeneration\)\)\)[\s\S]*?coordinator.CommitOwnedUnderGate\(IdleOwner, current =>/);
+    assert.doesNotMatch(protocol, /AcceptRegisteredMigration|CefMigrationLocalEndpoint|CommitRegisteredMigration/);
+    assert.match(fixture, /Migration duplicate endpoint admitted[\s\S]*?Foreign migration owner admitted[\s\S]*?Foreign migration generation admitted[\s\S]*?Native migration receipt or dispatch mismatch[\s\S]*?Second migration message reached dispatch[\s\S]*?Unauthenticated migration server received bytes/);
+    assert.match(program, /await CefMigrationLocalEndpointTests.Run\(\);/);
 });
