@@ -14,7 +14,11 @@ internal static class CefMigrationDesktopClient
         Func<CefMigrationDestinationBinding?> observe, Func<bool> authorized) =>
         new(binding, CefMigrationUrlPolicy.Allowed, observe, authorized);
 
-    // A future authenticated reader supplies this exact detached baseline.
+    // The dormant authenticated reader requires a thread-safe live owner observation.
+    internal static Task<CefMigrationBaseline?> ReadBaselineAsync(Func<bool> ownerCurrent,
+        CancellationToken cancellation) => CefMigrationLocalEndpoint.ReadBaselineInstalledAsync(ownerCurrent, cancellation);
+
+    // The authenticated reader supplies this exact detached baseline.
     // The caller cannot replace its anchor independently of its binding.
     internal static CefMigrationAsyncPublisher Create(CefMigrationBaseline baseline) =>
         Create(baseline.StoreId, baseline.CopyAnchor(), baseline.Binding);
