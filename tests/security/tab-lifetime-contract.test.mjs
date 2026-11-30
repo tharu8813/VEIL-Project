@@ -858,7 +858,7 @@ test('CEF fixture bookmark library is bounded, local and restricted to live comm
     assert.match(cefTabbed, /private bool CanBookmark\(Tab tab\) =>[\s\S]*?AcceptTabEvent\(tab\) && ReferenceEquals\(active, tab\)[\s\S]*?tab.PendingNavigationId == 0 && tab.Status == "Page loaded." &&\s*IsFixtureBookmarkUrl\(tab.View.Source\);/);
     assert.match(cefTabbed, /if \(bookmarks.Any\(entry => entry.Url == source\)\) return;/);
     assert.match(cefTabbed, /!bookmarks.Contains\(entry\) \|\| !IsFixtureBookmarkUrl\(entry.Url\)\) return;\s*WithActive\(view => view.Navigate\(entry.Url\)\);/);
-    assert.match(cefTabbed, /shuttingDown = true;\s*bookmarks.Clear\(\);\s*bookmarkList.Items.Clear\(\);/);
+    assert.match(cefTabbed, /shuttingDown = true;\s*fixtureMigrationDestination.Retire\(\);\s*fixtureMigrationDialog\?\.Close\(\);\s*bookmarks.Clear\(\);\s*bookmarkList.Items.Clear\(\);/);
     assert.match(cefTabbed, /Fixture bookmarks used live committed sources, deduplicated and removed exact entries/);
 });
 
@@ -952,7 +952,7 @@ test('CEF library lifetime is terminal on session loss and cannot authorize a pr
     assert.match(cefLibraryLifetime, /if \(Environment.CurrentManagedThreadId != ownerThread \|\| editing \|\| IsRevoked\) return false;[\s\S]*?CollectionMutation.TryCommit\(entries,\s*\(\) => Current\(\) && authorized\(\) && !IsRevoked,\s*change, valid, \(\) => Current\(\) && save\(\)\);/);
     assert.match(cefLibraryLifetime, /finally \{ editing = false; \}/);
     assert.match(cefTabbed, /libraryLifetime = new CefLibraryLifetime\(\(\) => this.fixture is not null && !shuttingDown && engine.IsReady\);/);
-    assert.match(cefTabbed, /libraryLifetime.Revoke\(\);\s*shuttingDown = true;\s*bookmarks.Clear\(\);/);
+    assert.match(cefTabbed, /libraryLifetime.Revoke\(\);\s*shuttingDown = true;\s*fixtureMigrationDestination.Retire\(\);\s*fixtureMigrationDialog\?\.Close\(\);\s*bookmarks.Clear\(\);/);
     assert.doesNotMatch(cefLibraryLifetime, /\b(?:File|Directory|Path|ProtectedProfileSession|CefPreparationLease)\./);
 });
 
@@ -1496,4 +1496,28 @@ test('CEF migration preview requires the exact issued object and fresh source be
     assert.match(store, /pair.First.Visited.EqualsExact\(pair.Second.Visited\)/);
     assert.match(store, /current = candidate;\s*ClearPreview\(\);/);
     assert.match(cefTabbed, /reviewStore.Cancel\(preview\)[\s\S]*?!reviewStore.Confirm\(preview, addition, Authorized\)/);
+});
+
+
+test('fixture migration dialog requires explicit confirmation and retires on owner shutdown', async () => {
+    const panel = await readFile('apps/cef-smoke/wpf/FixtureMigrationReviewPanel.cs', 'utf8');
+    assert.match(panel, /ConfirmButton \{ get; \} = new\(\) \{ Content = "이전 확인", IsEnabled = false/);
+    assert.match(panel, /ConfirmButton.Click \+= \(_, _\) => Confirm\(\);\s*CancelButton.Click \+= \(_, _\) => Cancel\(\);/);
+    assert.match(panel, /store.Preview\(source\(\), authorized, out pending\)/);
+    assert.match(panel, /status != CefMigrationPreviewStatus.Ready \|\| pending is null[\s\S]*?return;[\s\S]*?ConfirmButton.IsEnabled = true;/);
+    const confirm = panel.slice(panel.indexOf('private void Confirm()'), panel.indexOf('internal void Cancel()'));
+    assert.match(confirm, /if \(finished \|\| pending is not \{ \} preview\) return;\s*finished = true;/);
+    assert.match(confirm, /Committed = authorized\(\) && store.Confirm\(preview, source\(\), authorized\);/);
+    assert.match(confirm, /finally \{ store.Cancel\(preview\); \}/);
+    assert.match(panel, /if \(pending is \{ \} preview\) store.Cancel\(preview\);\s*pending = null;/);
+    assert.doesNotMatch(panel, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|\.Navigate\(|\.Save\(|\.TryAppend\(/);
+    const dialog = cefTabbed.slice(cefTabbed.indexOf('private void OpenFixtureMigrationDialog('), cefTabbed.indexOf('private void RenderFixtureEntries<T>'));
+    assert.match(dialog, /fixture is null \|\| !session.IsFixture \|\| !authorized\(\) \|\|\s*shuttingDown \|\| windowClosed \|\| fixtureMigrationDialog is not null/);
+    assert.match(dialog, /bool Current\(\) => !shuttingDown && !windowClosed && engine.IsReady && authorized\(\);/);
+    assert.match(dialog, /new FixtureMigrationReviewPanel\(fixtureMigrationDestination, Source, Current\)/);
+    assert.match(dialog, /dialog.Closed \+= \(_, _\) =>\s*\{\s*panel.Cancel\(\);/);
+    assert.match(dialog, /if \(e.Key == Key.Escape\) \{ e.Handled = true; dialog.Close\(\); \}/);
+    assert.match(cefTabbed, /migration.Click \+= \(_, _\) => OpenFixtureMigrationDialog\(Authorized\);/);
+    assert.match(cefTabbed, /if \(!ProbeFixtureMigrationReviewPanel\(firstUrl, secondUrl\)\) return false;/);
+    assert.match(cefTabbed, /canceled.CancelButton.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?canceled.ConfirmButton.RaiseEvent/);
 });
