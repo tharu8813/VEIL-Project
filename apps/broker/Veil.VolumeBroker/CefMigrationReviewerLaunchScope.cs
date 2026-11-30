@@ -55,20 +55,21 @@ internal sealed class CefMigrationReviewerLaunchScope
             bool Current() => lifetime.Current(owner, generation);
             using var stop = new CancellationTokenSource();
             Task watcher = lifetime.WatchAsync(operation, stop.Token);
+            CefMigrationReviewSignature? signed = null;
             try
             {
                 if (!Current()) return null;
                 await pipe.WaitForConnectionAsync(connection.Token).ConfigureAwait(false);
                 using var peer = await CefMigrationReviewPeerLease.OpenInstalledAsync(pipe, lifetime.ProcessHandle,
                     lifetime.Reviewer, owner, generation, Current, operation.Token).ConfigureAwait(false);
-                var signed = await peer.SendInstalledAsync(owner, generation, owned, operation.Token).ConfigureAwait(false);
-                return signed is not null && Current() && !operation.IsCancellationRequested ? signed : null;
+                signed = await peer.SendInstalledAsync(owner, generation, owned, operation.Token).ConfigureAwait(false);
             }
             finally
             {
                 stop.Cancel();
                 await watcher.ConfigureAwait(false);
             }
+            return signed is not null && Current() && !operation.IsCancellationRequested ? signed : null;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             InvalidOperationException or ArgumentException or OperationCanceledException or CryptographicException or
