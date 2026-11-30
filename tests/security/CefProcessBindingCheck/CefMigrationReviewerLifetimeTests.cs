@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using System.Diagnostics;
+using System.Security.Principal;
 using Veil.VolumeBroker;
 
 internal static class CefMigrationReviewerLifetimeTests
@@ -12,7 +13,22 @@ internal static class CefMigrationReviewerLifetimeTests
     internal static async Task RunAsync()
     {
         using var self = Process.GetCurrentProcess();
+        using var identity = WindowsIdentity.GetCurrent();
+        bool expectedAdministrator = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         var owner = Native.ObserveProcess(self.SafeHandle);
+        foreach (var (sid, attributes, expected) in new (string, uint, bool)[]
+        {
+            ("S-1-5-32-544", 0x4, true),
+            ("S-1-5-32-544", 0x7, true),
+            ("S-1-5-32-544", 0x0, false),
+            ("S-1-5-32-544", 0x2, false),
+            ("S-1-5-32-544", 0x10, false),
+            ("S-1-5-32-544", 0x14, false),
+            ("S-1-5-32-545", 0x4, false),
+            ("S-1-5-21-1-2-3-512", 0x4, false)
+        })
+            Check(CefProcessTokenObserver.IsEnabledBuiltinAdministrator(sid, attributes) == expected,
+                "Enabled built-in administrator group classification mismatch.");
         foreach (string mode in new[] { "valid", "wrong-owner", "wrong-generation", "revoked",
             "exited", "disposed", "empty-generation", "same-process" })
         {
@@ -31,8 +47,9 @@ internal static class CefMigrationReviewerLifetimeTests
                 bool live = true;
                 var actual = Native.ObserveProcess(child.SafeHandle);
                 var primary = CefProcessTokenObserver.ObserveReviewAdministratorPrimary(child.SafeHandle, actual);
-                Check(primary.Identity == actual && primary.TokenId != 0 && primary.AuthenticationId != 0,
-                    "Primary reviewer observation unavailable.");
+                Check(primary.Identity == actual && primary.TokenId != 0 && primary.AuthenticationId != 0 &&
+                    primary.EnabledAdministrator == expectedAdministrator,
+                    "Query-only child administrator observation differs from inherited current-token membership.");
 
                 if (mode is "empty-generation" or "same-process")
                 {
@@ -107,6 +124,6 @@ internal static class CefMigrationReviewerLifetimeTests
                 }
             }
         }
-        Console.WriteLine("PASS: retained reviewer lifetime, owner binding and cancellation of native pipe wait (8 scenarios)");
+        Console.WriteLine("PASS: retained reviewer lifetime, owner binding and cancellation of native pipe wait (8 lifetime scenarios, 8 administrator-group flag cases)");
     }
 }
