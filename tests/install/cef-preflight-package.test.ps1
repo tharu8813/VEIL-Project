@@ -290,6 +290,47 @@ try {
     Reject { Verify }
     [IO.File]::WriteAllBytes($json,$original)
     [void](Verify)
+
+    # Re-sign deliberately malformed documents with the same ephemeral key.
+    # Refusal must come from the signed contract, not merely an invalid signature.
+    $signaturePath = Join-Path $packageEvidence 'preflight-package.p7s'
+    $originalSignature = [IO.File]::ReadAllBytes($signaturePath)
+    function Write-SyntheticSignedManifest($Document) {
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($Document | ConvertTo-Json -Depth 8))
+        $cms = [Security.Cryptography.Pkcs.SignedCms]::new([Security.Cryptography.Pkcs.ContentInfo]::new($bytes),$true)
+        $signer = [Security.Cryptography.Pkcs.CmsSigner]::new($cert)
+        $signer.DigestAlgorithm = [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.2.1')
+        $cms.ComputeSignature($signer)
+        [IO.File]::WriteAllBytes($json,$bytes)
+        [IO.File]::WriteAllBytes($signaturePath,$cms.Encode())
+    }
+    try {
+        Write-SyntheticSignedManifest ([Text.Encoding]::UTF8.GetString($original) | ConvertFrom-Json)
+        [void](Verify)
+        foreach ($mutate in @(
+            { param($m) $m | Add-Member -NotePropertyName evidenceId -NotePropertyValue ('b'*64) },
+            { param($m) $value=$m.kind; $m.PSObject.Properties.Remove('kind'); $m | Add-Member -NotePropertyName Kind -NotePropertyValue $value },
+            { param($m) $m.sourceCommit = @($commit) },
+            { param($m) $m.installable = $true },
+            { param($m) $m.startupEnabled = $true },
+            { param($m) $m.kind = 'cef-unsigned-candidate-identity' },
+            { param($m) $m.files[0] | Add-Member -NotePropertyName origin -NotePropertyValue 'cef-distribution' },
+            { param($m) $value=$m.files[0].path; $m.files[0].PSObject.Properties.Remove('path'); $m.files[0] | Add-Member -NotePropertyName Path -NotePropertyValue $value }
+        )) {
+            $mutated = [Text.Encoding]::UTF8.GetString($original) | ConvertFrom-Json
+            & $mutate $mutated
+            Write-SyntheticSignedManifest $mutated
+            Reject { Verify }
+            $invalidStage = Join-Path $work 'invalid-contract-stage'
+            Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $invalidStage $cert.Thumbprint $commit }
+            if (Test-Path -LiteralPath $invalidStage) { throw 'Invalid signed contract created staging.' }
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($json,$original)
+        [IO.File]::WriteAllBytes($signaturePath,$originalSignature)
+    }
+    [void](Verify)
+    Write-Host 'PASS: validly re-signed malformed preflight evidence refused before staging'
     $stage = Join-Path $work 'stage'
     $bad = Join-Path $work 'bad-stage'
     Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $bad ('0'*40) $commit }
