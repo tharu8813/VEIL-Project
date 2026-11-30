@@ -2821,3 +2821,25 @@ test('installed migration publication requires separate protected reviewer trust
     assert.doesNotMatch(protocol + desktop, /CefMigrationSignedReview|OpenMigrationInstalled/);
     assert.doesNotMatch(signed, /SignData\(|GenerateKey\(|File\.|Registry\./);
 });
+
+test('legacy migration source remains bounded, retained and read-only', async () => {
+    const projection = await readFile('apps/broker/Veil.VolumeBroker/CefLegacyMigrationProjection.cs', 'utf8');
+    const source = await readFile('apps/broker/Veil.VolumeBroker/CefLegacyMigrationSource.cs', 'utf8');
+    const pin = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedDirectoryLease.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(projection, /MaximumBytes = 2 \* 1024 \* 1024/);
+    assert.match(projection, /StringComparer.OrdinalIgnoreCase[\s\S]*?TryAdd[\s\S]*?Ambiguous legacy field/);
+    assert.match(projection, /Required\(root, "Bookmarks"\)[\s\S]*?Required\(root, "History"\)[\s\S]*?TryGetValue\("BookmarkFolders"[\s\S]*?CefMigrationUrlPolicy.Allowed/);
+    assert.match(pin, /internal FileStream OpenReadOnly\(\)[\s\S]*?0x80000000, FileShare.Read[\s\S]*?FileMode.Open, 0x00200000[\s\S]*?RequireSameIdentity\(handle, source\)/);
+    assert.match(source, /browser-state.json.new[\s\S]*?Interrupted legacy state save/);
+    assert.match(source, /OpenRegularFile\([\s\S]*?"browser-state.json"[\s\S]*?RunImpersonated\(access, pin.OpenReadOnly\)/);
+    assert.match(source, /FixedTimeEquals\(digest, SHA256.HashData\(bytes\)\)[\s\S]*?CefLegacyMigrationProjection.Parse\(bytes\)[\s\S]*?Require\(\)/);
+    assert.match(source, /catch \{ retired = true; throw; \}[\s\S]*?ZeroMemory\(bytes\)/);
+    assert.match(profile, /WithLegacyMigrationSource<T>[\s\S]*?profileLock is null[\s\S]*?CefLegacyMigrationSource.Open\(layout.ProductRoot[\s\S]*?inspect\(source.Observe\)/);
+    assert.match(registered, /WithLegacyMigrationSource<T>[\s\S]*?token.WithLibraryRecoveryToken<T>[\s\S]*?profile.WithLegacyMigrationSource[\s\S]*?finally \{ retired = true; \}/);
+    assert.doesNotMatch(source, /FileMode.Create|File.Delete|File.Move|File.Write|Directory.Create/);
+    assert.doesNotMatch(broker + protocol, /WithLegacyMigrationSource|CefLegacyMigrationSource/);
+});
