@@ -14,6 +14,16 @@ internal static class CefMigrationDesktopClient
         Func<CefMigrationDestinationBinding?> observe, Func<bool> authorized) =>
         new(binding, CefMigrationUrlPolicy.Allowed, observe, authorized);
 
+    // A future authenticated reader supplies this exact detached baseline.
+    // The caller cannot replace its anchor independently of its binding.
+    internal static CefMigrationAsyncPublisher Create(CefMigrationBaseline baseline) =>
+        Create(baseline.StoreId, baseline.CopyAnchor(), baseline.Binding);
+
+    internal static CefLibraryMigrationPublication CreatePublication(CefMigrationBaseline baseline,
+        Func<CefMigrationBaseline?> observe, Func<bool> authorized) =>
+        CreatePublication(baseline.Binding,
+            () => ReferenceEquals(baseline, observe()) ? baseline.Binding : null, authorized);
+
     internal static CefMigrationAsyncPublisher Create(Guid store, ReadOnlySpan<byte> anchor,
         CefMigrationDestinationBinding binding) =>
         new(store, anchor, binding, CefMigrationLocalEndpoint.SendInstalledAsync);
