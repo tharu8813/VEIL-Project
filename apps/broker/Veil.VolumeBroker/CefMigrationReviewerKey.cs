@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using System.Security.Cryptography;
+using System.Security.Principal;
 
 namespace Veil.VolumeBroker;
 
@@ -13,6 +14,13 @@ internal static class CefMigrationReviewerKey
         ClientIdentity owner, Guid generation, Func<byte[]> observePin, Func<bool> current,
         Func<CefMigrationApprovalReview, bool> review, CancellationToken cancellation)
     {
+        using var impersonated = WindowsIdentity.GetCurrent(true);
+        using var identity = WindowsIdentity.GetCurrent();
+        if (impersonated is not null || identity.IsSystem ||
+            !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) ||
+            string.Equals(identity.User?.Value, owner.UserSid, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Environment.ProcessPath, CefMigrationReviewPeerLease.InstalledReviewerPath,
+                StringComparison.OrdinalIgnoreCase)) return null;
         return SignCore(KeyName, package, owner, generation, observePin, current, review, cancellation);
     }
 
