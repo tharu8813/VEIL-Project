@@ -580,9 +580,112 @@ internal static class CefLibraryCommitTests
         Console.WriteLine("PASS: detached migration wire request and exact correlated receipt");
     }
 
+    private static void RunMigrationOwned()
+    {
+        var time = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.FromHours(9));
+        var folder = Guid.NewGuid();
+        var child = Guid.NewGuid();
+        var existing = new Veil.Desktop.PageEntry("existing", "http://localhost:12345/existing", time, folder);
+        var added = new Veil.Desktop.PageEntry("new", "http://localhost:12345/new", time.AddMinutes(1), child);
+        var visit = existing with { FolderId = null };
+        var rootFolder = new Veil.Desktop.BookmarkFolder(folder, "Existing");
+        var newFolder = new Veil.Desktop.BookmarkFolder(child, "New");
+        var baseline = new Veil.Desktop.CefLibraryMigrationSnapshot(7, new([existing], [visit], [rootFolder]));
+        var valid = new Veil.Desktop.CefLibraryMigrationSnapshot(8,
+            new([existing, added], [visit, visit with { Visited = time.AddMinutes(1) }], [rootFolder, newFolder]));
+        bool Allowed(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+            uri.Scheme == "http" && uri.Host == "localhost" && uri.Port == 12345 && uri.UserInfo.Length == 0;
+        foreach (string fault in new[] { "", "delete", "rename", "offset", "folder-rename", "cross-folder",
+            "empty-append", "revision", "request-revision", "owner-denied", "cancelled", "tampered-baseline",
+            "pending", "foreign-payload", "stage" })
+        {
+            var storeId = Guid.NewGuid();
+            byte[] root = RandomNumberGenerator.GetBytes(32);
+            byte[] blob = "migration-owned-fixture-root"u8.ToArray();
+            byte[] old = Veil.Desktop.CefLibraryMigrationPayload.Encode(baseline, Allowed);
+            var candidate = fault switch
+            {
+                "delete" => valid with { Data = valid.Data with { Bookmarks = [added] } },
+                "rename" => valid with { Data = valid.Data with { Bookmarks = [existing with { Title = "changed" }, added] } },
+                "offset" => valid with { Data = valid.Data with { History = [visit with { Visited = time.ToUniversalTime() }, valid.Data.History[1]] } },
+                "folder-rename" => valid with { Data = valid.Data with { Folders = [rootFolder with { Name = "changed" }, newFolder] } },
+                "cross-folder" => valid with { Data = valid.Data with { Folders = [rootFolder, newFolder with { ParentId = folder }] } },
+                "empty-append" => baseline with { Revision = 8 },
+                "revision" => valid with { Revision = 9 },
+                _ => valid
+            };
+            byte[] bytes = fault == "foreign-payload" ? "foreign format"u8.ToArray() :
+                Veil.Desktop.CefLibraryMigrationPayload.Encode(candidate, Allowed);
+            try
+            {
+                var genesis = CefLibraryAnchorState.CreateGenesis(storeId, blob);
+                using var key = CefLibraryKeyLease.Open(storeId, root, () => true);
+                var storage = new Storage(genesis, key);
+                Check(new CefLibraryCommitTransaction().Commit(key, genesis, blob, old, storage, () => true) ==
+                    CefLibraryCommitResult.Committed, "owned baseline initialization");
+                var anchor = storage.Anchor;
+                var read = key.ReadAnchoredPayload(anchor, blob, storage.ReadNames(), storage.ReadOwnedGeneration);
+                try { Check(read is not null && read.SequenceEqual(old), "anchored payload mismatch"); }
+                finally { if (read is not null) CryptographicOperations.ZeroMemory(read); }
+                if (fault == "tampered-baseline") storage.Files[1][0] ^= 1;
+                if (fault == "pending") { storage.Stage = [1]; storage.StageGeneration = 2; }
+                if (fault == "stage") storage.Fault = "stage";
+                var request = Veil.Shared.CefMigrationWireRequest.Create(Guid.NewGuid(), storeId, 1,
+                    fault == "request-revision" ? 6UL : 7UL, anchor.CopyRecord(), bytes);
+                var gate = new CefBrokerOperationGate();
+                bool owner = fault != "owner-denied";
+                var coordinator = new CefLibraryCommitCoordinator(gate, () => owner);
+                var owned = new CefMigrationOwnedCommit(coordinator, Allowed);
+                using var cancelled = new CancellationTokenSource();
+                if (fault == "cancelled") cancelled.Cancel();
+                gate.WaitAsync().GetAwaiter().GetResult();
+                try
+                {
+                    var reply = Veil.Shared.CefMigrationWireReply.Parse(request, owned.ExecuteUnderGate(
+                        request, bytes, key, anchor, blob, storage, () => true, cancelled.Token));
+                    var wanted = fault switch
+                    {
+                        "" => Veil.Shared.CefMigrationWireStatus.Committed,
+                        "tampered-baseline" or "pending" or "stage" => Veil.Shared.CefMigrationWireStatus.RecoveryRequired,
+                        _ => Veil.Shared.CefMigrationWireStatus.Refused
+                    };
+                    Check(reply.Status == wanted && storage.Anchor.Generation == (fault == "" ? 2 : 1) &&
+                        storage.StageCalls == (fault is "" or "stage" ? 2 : 1), "owned outcome: " + fault);
+                    if (wanted == Veil.Shared.CefMigrationWireStatus.RecoveryRequired)
+                    {
+                        Check(key.IsRevoked, "uncertain owned lifetime not revoked");
+                        var retry = Veil.Shared.CefMigrationWireReply.Parse(request, owned.ExecuteUnderGate(
+                            request, bytes, key, anchor, blob, storage, () => true));
+                        Check(retry.Status is Veil.Shared.CefMigrationWireStatus.RecoveryRequired or
+                            Veil.Shared.CefMigrationWireStatus.Refused, "recovery permitted write");
+                    }
+                    if (wanted == Veil.Shared.CefMigrationWireStatus.Committed)
+                    {
+                        var restored = key.ReadAnchoredPayload(storage.Anchor, blob, storage.ReadNames(), storage.ReadOwnedGeneration);
+                        try { Check(restored is not null && restored.SequenceEqual(bytes), "owned candidate not preserved"); }
+                        finally { if (restored is not null) CryptographicOperations.ZeroMemory(restored); }
+                        var replay = Veil.Shared.CefMigrationWireReply.Parse(request, owned.ExecuteUnderGate(
+                            request, bytes, key, storage.Anchor, blob, storage, () => true));
+                        Check(replay.Status == Veil.Shared.CefMigrationWireStatus.Refused &&
+                            storage.Anchor.Generation == 2 && storage.StageCalls == 2, "owned stale request replay");
+                    }
+                }
+                finally { gate.Release(); }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(old);
+                CryptographicOperations.ZeroMemory(bytes);
+                CryptographicOperations.ZeroMemory(root);
+            }
+        }
+        Console.WriteLine("PASS: broker-owned anchored migration append validation and retained owner gate");
+    }
+
     internal static void Run()
     {
         RunMigrationPayload();
+        RunMigrationOwned();
         RunMigrationWire();
         RunMigrationPublication();
         foreach (string fault in new[] { "", "deny", "stage", "revoke-stage", "publish",
