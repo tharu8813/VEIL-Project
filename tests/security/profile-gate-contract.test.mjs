@@ -2684,6 +2684,7 @@ test('desktop migration client reuses service verification without broker mutati
     assert.match(native, /#if !VEIL_CEF_MIGRATION_CLIENT\s*\/\/ The crash watcher[\s\S]*?TerminateCefChildAndWait[\s\S]*?#endif\s*internal static bool IsRunning/);
     assert.match(observer, /#if !VEIL_CEF_MIGRATION_CLIENT\s*\/\/ Disconnected preparation primitive[\s\S]*?LaunchTokenLease[\s\S]*?DuplicateTokenEx[\s\S]*?#endif\s*private static SafeAccessTokenHandle OpenQueryToken/);
     assert.match(adapter, /new\(store, anchor, binding, CefMigrationLocalEndpoint.SendInstalledAsync\)/);
+    assert.match(adapter, /new\(binding, CefMigrationUrlPolicy.Allowed, observe, authorized\)/);
     assert.match(endpoint, /using var server = CefRecoveryMaintenanceServerLease.Open\(pipe\);\s*entered = true;[\s\S]*?server.RequireCurrent\(\); return true; \}, cancellation, beforeSend\)/);
     assert.match(endpoint, /if \(observed is not null\) return observed;[\s\S]*?return new\(null, entered\)/);
     assert.match(exchange, /RequireCurrent\(serverCurrent, timeout.Token\);\s*\/\/ Caller-owned UI[\s\S]*?if \(beforeSend is not null && !beforeSend\(\)\) return new\(null, false\);\s*timeout.Token.ThrowIfCancellationRequested\(\);\s*sent = true;/);
