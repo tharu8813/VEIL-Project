@@ -690,22 +690,63 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { serial.Release(); }
     }
 
-    // Dormant migration entry. A future independently authenticated transport
-    // must bind expectedGeneration and the broker-owned URL policy; neither
-    // is supplied by untrusted request bytes. No dispatch or startup caller.
+    // One operation-local endpoint, deliberately uncalled by the service
+    // lifecycle, normal command dispatcher, startup or unlock. The URL
+    // policy must be bound independently by a future trusted caller.
+    private async Task AcceptRegisteredMigrationOnceAsync(Func<string, bool> allowedUrl, CancellationToken stop)
+    {
+        ArgumentNullException.ThrowIfNull(allowedUrl);
+        if (config.Development || stop.IsCancellationRequested) return;
+        using var pipe = CefMigrationLocalEndpoint.CreateInstalled(config.UserSid);
+        using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        connect.CancelAfter(TimeSpan.FromSeconds(15));
+        await pipe.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);
+        object generation;
+        ClientIdentity owner;
+        SafeProcessHandle retained;
+        await serial.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            if (unlockOwner is not { } currentGeneration || !CandidateAuthorityCurrent(currentGeneration) ||
+                authenticatedOwner is not { } currentOwner || authenticatedOwnerHandle is not { } currentHandle)
+                return;
+            generation = currentGeneration;
+            owner = currentOwner;
+            retained = Native.OpenForWait(owner, currentHandle);
+        }
+        finally { serial.Release(); }
+        using (retained)
+        {
+            if (retained.IsInvalid || !Native.IsRunning(retained)) return;
+            using var peer = CefMigrationPeerLease.Open(pipe, owner, retained, generation);
+            // Do not observe or mutate broker state outside serial. The
+            // captured process is independently retained; the exact live
+            // generation is rechecked under serial before each mutation.
+            if (await peer.ReceiveAsync(generation, owner, retained,
+                () => !stop.IsCancellationRequested,
+                (request, payload, current, cancellation) =>
+                    CommitRegisteredMigrationAsync(generation, request, payload, allowedUrl, current, cancellation),
+                stop).ConfigureAwait(false))
+                await CefMigrationLocalEndpoint.AwaitClientCloseAsync(pipe, stop).ConfigureAwait(false);
+        }
+    }
+
+    // Private migration bridge. Only the dormant one-shot endpoint may call it.
+    // Neither the expected owner generation nor the URL policy comes from the wire.
     private async Task<byte[]> CommitRegisteredMigrationAsync(object expectedGeneration,
         Veil.Shared.CefMigrationWireRequest request, ReadOnlyMemory<byte> payload,
-        Func<string, bool> allowedUrl, CancellationToken cancellation)
+        Func<string, bool> allowedUrl, Func<bool> peerCurrent, CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(allowedUrl);
+        ArgumentNullException.ThrowIfNull(peerCurrent);
         var result = CefLibraryCommitResult.Refused;
-        if (request.MatchesPayload(payload.Span))
+        if (request.MatchesPayload(payload.Span) && peerCurrent())
         {
             try
             {
                 result = await CommitRegisteredLibraryAsync(expectedGeneration, payload, cancellation,
-                    request, allowedUrl).ConfigureAwait(false);
+                    request, allowedUrl, peerCurrent).ConfigureAwait(false);
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
                 InvalidOperationException or ArgumentException or CryptographicException or OperationCanceledException or
@@ -731,9 +772,10 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
     // Own the shared serial gate before opening any key or profile.
     private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(
         object expectedGeneration, ReadOnlyMemory<byte> payload, CancellationToken cancellation,
-        Veil.Shared.CefMigrationWireRequest? migration = null, Func<string, bool>? allowedUrl = null)
+        Veil.Shared.CefMigrationWireRequest? migration = null, Func<string, bool>? allowedUrl = null,
+        Func<bool>? peerCurrent = null)
     {
-        if (migration is not null && (allowedUrl is null || !migration.MatchesPayload(payload.Span)))
+        if (migration is not null && (allowedUrl is null || peerCurrent is null || !migration.MatchesPayload(payload.Span)))
             return CefLibraryCommitResult.Refused;
         if (payload.Length is <= 0 or > CefLibraryGenerationChain.MaximumPayloadBytes ||
             cancellation.IsCancellationRequested) return CefLibraryCommitResult.Refused;
@@ -747,7 +789,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             {
                 bool IdleOwner() => !config.Development && !diagnosticRelock.Pending &&
                     !diagnosticSession.Occupied && pendingCefChild is null && completedPreflight is null &&
-                    unresolvedCefStops.Count == 0 && CandidateAuthorityCurrent(expectedGeneration);
+                    unresolvedCefStops.Count == 0 && CandidateAuthorityCurrent(expectedGeneration) &&
+                    (migration is null || (peerCurrent!() && ReferenceEquals(unlockOwner, expectedGeneration)));
                 if (cancellation.IsCancellationRequested || !ReferenceEquals(unlockOwner, expectedGeneration) ||
                     libraryCommitCoordinator is not { } coordinator || !IdleOwner() ||
                     authenticatedOwner is not { } owner || authenticatedOwnerHandle is not { } ownerHandle)
