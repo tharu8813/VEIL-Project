@@ -25,6 +25,7 @@
   <ItemGroup>
     <Resource Include="Assets/veil.ico" />
     <Compile Include="../shared/AdminOnlyFile.cs" Link="Shared/AdminOnlyFile.cs" />
+    <Compile Include="../shared/CefMigrationWire.cs" Link="Shared/CefMigrationWire.cs" />
   </ItemGroup>
   <!-- Phase 4-0: the Rust vault bridge. Without it every download is blocked (never stored in plaintext). -->
   <ItemGroup Condition="'$(Configuration)' != 'CefRecoveryOwnerVm' And Exists('../../crates/veil-security/target/release/veil-vault.exe')">
