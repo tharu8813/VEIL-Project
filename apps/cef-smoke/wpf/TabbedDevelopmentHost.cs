@@ -390,6 +390,9 @@ internal sealed class TabbedDevelopmentHost
     private CefDevelopmentEngine engine => session.Engine;
     private readonly string? fixture;
     private readonly CefLibraryLifetime libraryLifetime;
+    private readonly CefLibraryMigrationStore fixtureMigrationDestination;
+    private readonly Guid fixtureMigrationFolder = Guid.NewGuid();
+    private Window? fixtureMigrationDialog;
     private readonly bool freshProfileProbe;
     private readonly System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
     private Tab? active;
@@ -435,6 +438,7 @@ internal sealed class TabbedDevelopmentHost
         freshProfileProbe = fixture is not null && Environment.GetEnvironmentVariable("VEIL_CEF_WPF_TABS_FRESH_PROBE") == "1";
         result = fixture is null ? 0 : 40;
         libraryLifetime = new CefLibraryLifetime(() => this.fixture is not null && !shuttingDown && engine.IsReady);
+        fixtureMigrationDestination = new CefLibraryMigrationStore(IsFixtureBookmarkUrl);
 
         tabViewport.Content = strip;
         DockPanel.SetDock(tabViewport, Dock.Top);
@@ -1846,7 +1850,13 @@ internal sealed class TabbedDevelopmentHost
         }
         bool Authorized() => CanUseFixtureLibrary(tab, url, epoch);
         if (url == "veil://bookmarks")
+        {
             RenderFixtureEntries(details, bookmarks, bookmarkList, entry => entry.Label, entry => entry.Url, Authorized);
+            var migration = new Button { Content = "데이터 이전 시험", Tag = "fixture-migration-review",
+                HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0,8,0,0) };
+            migration.Click += (_, _) => OpenFixtureMigrationDialog(Authorized);
+            details.Children.Add(migration);
+        }
         else
         {
             RenderFixtureEntries(details, visits, visitList, entry => entry.Label, entry => entry.Url, Authorized);
@@ -1861,6 +1871,43 @@ internal sealed class TabbedDevelopmentHost
                 RefreshVisibleLibrary();
             };
             details.Children.Add(clear);
+        }
+    }
+
+    private void OpenFixtureMigrationDialog(Func<bool> authorized)
+    {
+        if (fixture is null || !session.IsFixture || !authorized() ||
+            shuttingDown || windowClosed || fixtureMigrationDialog is not null) return;
+        var root = new Uri(fixture);
+        var time = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        CefLibraryProjection Source() => new(
+            [new PageEntry("시험 북마크", new Uri(root, "/tabs-first").AbsoluteUri, time, fixtureMigrationFolder)],
+            [new PageEntry("시험 방문", new Uri(root, "/tabs-second").AbsoluteUri, time)],
+            [new BookmarkFolder(fixtureMigrationFolder, "시험 폴더")]);
+        bool Current() => !shuttingDown && !windowClosed && engine.IsReady && authorized();
+        var panel = new FixtureMigrationReviewPanel(fixtureMigrationDestination, Source, Current);
+        var dialog = new Window
+        {
+            Title = "VEIL 데이터 이전 시험", Owner = window, Content = panel,
+            Width = 480, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen
+        };
+        fixtureMigrationDialog = dialog;
+        dialog.Closed += (_, _) =>
+        {
+            panel.Cancel();
+            if (ReferenceEquals(fixtureMigrationDialog, dialog)) fixtureMigrationDialog = null;
+        };
+        dialog.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { e.Handled = true; dialog.Close(); }
+        };
+        try { dialog.Show(); }
+        catch (InvalidOperationException)
+        {
+            panel.Cancel();
+            fixtureMigrationDialog = null;
         }
     }
 
@@ -2482,6 +2529,8 @@ internal sealed class TabbedDevelopmentHost
         if (shuttingDown) return;
         libraryLifetime.Revoke();
         shuttingDown = true;
+        fixtureMigrationDestination.Retire();
+        fixtureMigrationDialog?.Close();
         bookmarks.Clear();
         bookmarkList.Items.Clear();
         ClearFixtureHistory();
@@ -2805,8 +2854,49 @@ internal sealed class TabbedDevelopmentHost
         return bookmarks.SequenceEqual(originalBookmarks) && visits.SequenceEqual(originalVisits);
     }
 
+    private bool ProbeFixtureMigrationReviewPanel(string firstUrl, string secondUrl)
+    {
+        var time = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var folder = Guid.NewGuid();
+        var first = new PageEntry("Fixture bookmark", firstUrl, time, folder);
+        var entries = new List<PageEntry> { first };
+        CefLibraryProjection Source() => new(entries, [new PageEntry("Visit", secondUrl, time)],
+            [new BookmarkFolder(folder, "Fixture")]);
+        bool live = true;
+        bool Authorized() => live && fixture is not null && session.IsFixture &&
+            !shuttingDown && !windowClosed && engine.IsReady;
+        var store = new CefLibraryMigrationStore(IsFixtureBookmarkUrl);
+        var before = store.Read();
+        var canceled = new FixtureMigrationReviewPanel(store, Source, Authorized);
+        if (!canceled.ConfirmButton.IsEnabled || !canceled.Summary.Text.Contains("+1")) return false;
+        canceled.CancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        canceled.ConfirmButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (canceled.Committed || !ReferenceEquals(store.Read(), before)) return false;
+        var changed = new FixtureMigrationReviewPanel(store, Source, Authorized);
+        entries[0] = first with { Title = "Changed" };
+        changed.ConfirmButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (changed.Committed || !ReferenceEquals(store.Read(), before)) return false;
+        entries[0] = first;
+        var revoked = new FixtureMigrationReviewPanel(store, Source, Authorized);
+        live = false;
+        revoked.ConfirmButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (revoked.Committed || !ReferenceEquals(store.Read(), before)) return false;
+        live = true;
+        var accepted = new FixtureMigrationReviewPanel(store, Source, Authorized);
+        accepted.ConfirmButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var after = store.Read();
+        accepted.ConfirmButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!accepted.Committed || after.Revision != 1 || !ReferenceEquals(store.Read(), after) ||
+            after.Data.Bookmarks.Count != 1 || after.Data.History.Count != 1 || after.Data.Folders.Count != 1) return false;
+        var collision = new FixtureMigrationReviewPanel(store, Source, Authorized);
+        collision.ConfirmButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        collision.Cancel();
+        return !collision.ConfirmButton.IsEnabled && !collision.Committed && ReferenceEquals(store.Read(), after);
+    }
+
     private bool ProbeSharedLibraryMigrationStore(string firstUrl, string secondUrl)
     {
+        if (!ProbeFixtureMigrationReviewPanel(firstUrl, secondUrl)) return false;
         var root = Guid.NewGuid();
         var child = Guid.NewGuid();
         var other = Guid.NewGuid();
