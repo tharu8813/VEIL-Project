@@ -691,11 +691,10 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
     }
 
     // One operation-local endpoint, deliberately uncalled by the service
-    // lifecycle, normal command dispatcher, startup or unlock. The URL
-    // policy must be bound independently by a future trusted caller.
-    private async Task AcceptRegisteredMigrationOnceAsync(Func<string, bool> allowedUrl, CancellationToken stop)
+    // lifecycle, normal command dispatcher, startup or unlock. The Broker
+    // owns the metadata URL policy and consumes an independent approval.
+    private async Task AcceptRegisteredMigrationOnceAsync(CancellationToken stop)
     {
-        ArgumentNullException.ThrowIfNull(allowedUrl);
         if (config.Development || stop.IsCancellationRequested) return;
         using var pipe = CefMigrationLocalEndpoint.CreateInstalled(config.UserSid);
         using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -725,7 +724,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             if (await peer.ReceiveAsync(generation, owner, retained,
                 () => !stop.IsCancellationRequested,
                 (request, payload, current, cancellation) =>
-                    CommitRegisteredMigrationAsync(generation, request, payload, allowedUrl, current, cancellation),
+                    CommitRegisteredMigrationAsync(generation, request, payload, current, cancellation),
                 stop).ConfigureAwait(false))
                 await CefMigrationLocalEndpoint.AwaitClientCloseAsync(pipe, stop).ConfigureAwait(false);
         }
@@ -735,10 +734,9 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
     // Neither the expected owner generation nor the URL policy comes from the wire.
     private async Task<byte[]> CommitRegisteredMigrationAsync(object expectedGeneration,
         Veil.Shared.CefMigrationWireRequest request, ReadOnlyMemory<byte> payload,
-        Func<string, bool> allowedUrl, Func<bool> peerCurrent, CancellationToken cancellation)
+        Func<bool> peerCurrent, CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(allowedUrl);
         ArgumentNullException.ThrowIfNull(peerCurrent);
         var result = CefLibraryCommitResult.Refused;
         if (request.MatchesPayload(payload.Span) && peerCurrent())
@@ -746,7 +744,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             try
             {
                 result = await CommitRegisteredLibraryAsync(expectedGeneration, payload, cancellation,
-                    request, allowedUrl, peerCurrent).ConfigureAwait(false);
+                    request, Veil.Shared.CefMigrationUrlPolicy.Allowed, peerCurrent).ConfigureAwait(false);
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
                 InvalidOperationException or ArgumentException or CryptographicException or OperationCanceledException or
@@ -802,10 +800,33 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                     try
                     {
                         using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
+                        // The candidate is bounded, copied and independently checked before
+                        // consuming any approval. No request-supplied consent or policy.
+                        CefMigrationApprovalLease? claimed = null;
+                        if (migration is not null)
+                        {
+                            if (!current() || !migration.MatchesPayload(owned) ||
+                                !Veil.Desktop.CefLibraryMigrationPayload.TryDecode(owned, allowedUrl!, out _))
+                                return CefLibraryCommitResult.Refused;
+                            try { claimed = CefMigrationApprovalLease.ClaimInstalled(migration, owner, current); }
+                            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                                InvalidOperationException or ArgumentException or OperationCanceledException or
+                                System.ComponentModel.Win32Exception or System.Security.SecurityException)
+                            { return CefLibraryCommitResult.Refused; }
+                        }
+                        using var approval = claimed;
                         bool Current()
                         {
                             if (!current()) return false;
                             token.RequireCurrent();
+                            if (migration is not null)
+                            {
+                                if (approval is null) return false;
+                                try { approval.RequireCurrent(); }
+                                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                                    InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception or
+                                    System.Security.SecurityException) { return false; }
+                            }
                             return current();
                         }
                         using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
