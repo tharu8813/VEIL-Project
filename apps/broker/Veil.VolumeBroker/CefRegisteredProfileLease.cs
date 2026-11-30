@@ -339,6 +339,41 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         finally { retired = true; }
     }
 
+    // Dormant review export. The generation must come from the broker's
+    // retained unlock gate, never from the client. No material leaves on
+    // a failed final source, destination, registration or owner check.
+    internal byte[]? ExportMigrationReview(CefProcessTokenObserver.LaunchTokenLease token,
+        Guid generation, Veil.Shared.CefMigrationWireRequest request, ReadOnlyMemory<byte> candidate,
+        Func<bool> transactionCurrent, CancellationToken cancellation = default)
+    {
+        if (candidate.Length is <= 0 or > Veil.Shared.CefMigrationWireRequest.MaximumPayloadBytes)
+            return null;
+        byte[] owned = candidate.ToArray();
+        byte[]? package = null;
+        bool returned = false;
+        try
+        {
+            bool Current() => !cancellation.IsCancellationRequested && transactionCurrent() &&
+                !cancellation.IsCancellationRequested;
+            var owner = token.VerifiedMigrationOwner();
+            var result = WithMigrationObservations(token, Current, observe =>
+            {
+                package = CefMigrationReviewExport.Create(request, owned, owner, generation, observe, Current, cancellation);
+                return package;
+            });
+            if (!Current()) return null;
+            returned = true;
+            return result;
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(owned);
+            if (!returned && package is not null)
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(package);
+            retired = true;
+        }
+    }
+
     // Detached, read-only evidence export. The registered profile and
     // root remain operation-local; no key or registration bytes escape.
     internal CefLibraryRecoveryReviewExport? ExportLibraryRecoveryReview(
