@@ -82,8 +82,44 @@ internal static class CefMigrationReviewExportTests
             () => new(baseline, source with { Bookmarks = [] }), () => true) is null, "Wrong source exported.");
         Check(CefMigrationReviewExport.Create(request, candidate, owner, generation,
             () => new(baseline, source), () => false) is null, "Revoked export admitted.");
+        // A non-genesis export must preserve the old metadata and append
+        // exactly the independently observed source at the next revision.
+        byte[] rootKey = RandomNumberGenerator.GetBytes(32);
+        byte[] previous = CefLibraryMigrationPayload.Encode(new(7,
+            new([new PageEntry("existing", "https://example.invalid/existing", DateTimeOffset.UnixEpoch)], [], [])),
+            CefMigrationUrlPolicy.Allowed);
+        byte[]? combined = null, laterPackage = null;
+        try
+        {
+            using var libraryKey = CefLibraryKeyLease.Open(store, rootKey, () => true);
+            var encoded = libraryKey.Encode(1, anchor.CopyAnchor().Tag, previous);
+            var nextAnchor = libraryKey.ProposeAnchor(anchor, encoded);
+            var existing = CefMigrationBaseline.FromAuthenticated(store, nextAnchor.CopyRecord(), previous);
+            combined = CefLibraryMigrationPayload.Encode(new(8, new(
+                existing.Binding.Snapshot.Data.Bookmarks.Concat(source.Bookmarks).ToArray(), [], [])),
+                CefMigrationUrlPolicy.Allowed);
+            var laterRequest = CefMigrationWireRequest.Create(Guid.NewGuid(), store, 1, 7, nextAnchor.CopyRecord(), combined);
+            laterPackage = CefMigrationJointObservation.Run(() => existing, () => source, () => true,
+                observe => CefMigrationReviewExport.Create(laterRequest, combined, owner, generation, observe, () => true))
+                ?? throw new InvalidOperationException("Non-genesis review export refused.");
+            var later = new CefMigrationReviewSigner().Sign(laterPackage, owner, generation, key,
+                () => pin, () => true, review => review.Baseline.Revision == 7 && review.Candidate.Revision == 8 &&
+                review.Baseline.Data.Bookmarks.Single().Title == "existing" &&
+                review.Source.Bookmarks.Single().Title == "review" && review.Candidate.Data.Bookmarks.Count == 2);
+            Check(later is not null, "Non-genesis review signer refused.");
+            laterPackage[CefMigrationReviewExport.HeaderSize + 24] ^= 1;
+            Check(new CefMigrationReviewSigner().Sign(laterPackage, owner, generation, key,
+                () => pin, () => true, _ => true) is null, "Changed destination prefix signed.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(rootKey);
+            CryptographicOperations.ZeroMemory(previous);
+            if (combined is not null) CryptographicOperations.ZeroMemory(combined);
+            if (laterPackage is not null) CryptographicOperations.ZeroMemory(laterPackage);
+        }
         CryptographicOperations.ZeroMemory(package);
         CryptographicOperations.ZeroMemory(candidate);
-        Console.WriteLine("PASS: detached migration review export and independent signer (19 scenarios)");
+        Console.WriteLine("PASS: detached migration review export and independent signer (21 scenarios)");
     }
 }
