@@ -190,7 +190,7 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
             bool Current() { RequireCurrent(); return !cancellation.IsCancellationRequested; }
             RequireMessage();
             using var trust = CefMigrationInstalledReviewTrust.OpenBroker(Current);
-            return await SendAsync(expectedOwner, expectedGeneration, package, trust.ReadTrustedDigest, cancellation, includeContext: true)
+            return await SendAsync(expectedOwner, expectedGeneration, package, trust.ReadTrustedDigest, cancellation)
                 .ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
@@ -205,7 +205,7 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
     private
 #endif
     async Task<CefMigrationReviewSignature?> SendAsync(ClientIdentity expectedOwner, Guid expectedGeneration,
-        ReadOnlyMemory<byte> package, Func<byte[]> observePin, CancellationToken cancellation, bool includeContext = false)
+        ReadOnlyMemory<byte> package, Func<byte[]> observePin, CancellationToken cancellation)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return null;
         byte[]? owned = null;
@@ -220,28 +220,23 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
             var channel = new Channel(this);
             // Only the authenticated installed peer receives the owner
             // context, and only for an exact, currently valid proposal.
-            if (includeContext)
+            _ = CefMigrationReviewExport.Read(owned, owner, generation, DateTimeOffset.UtcNow);
+            byte[] initialPin = observePin().ToArray();
+            if (initialPin.Length != 32 || initialPin.All(b => b == 0)) return null;
+            byte[] Pinned()
             {
-                _ = CefMigrationReviewExport.Read(owned, owner, generation, DateTimeOffset.UtcNow);
-                byte[] initialPin = observePin().ToArray();
-                if (initialPin.Length != 32 || initialPin.All(b => b == 0)) return null;
-                byte[] Pinned()
-                {
-                    if (!CryptographicOperations.FixedTimeEquals(initialPin, observePin()))
-                        throw new UnauthorizedAccessException("Review trust changed during context delivery.");
-                    return initialPin.ToArray();
-                }
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-                timeout.CancelAfter(TimeSpan.FromSeconds(15));
-                _ = Pinned();
-                await CefMigrationReviewContextWire.WriteAsync(channel, hello, owner, generation, Current,
-                    timeout.Token).ConfigureAwait(false);
-                _ = Pinned();
-                return await new CefMigrationReviewExchange().SendAsync(channel,
-                    owned, owner, generation, Pinned, Current, cancellation).ConfigureAwait(false);
+                if (!CryptographicOperations.FixedTimeEquals(initialPin, observePin()))
+                    throw new UnauthorizedAccessException("Review trust changed during context delivery.");
+                return initialPin.ToArray();
             }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            _ = Pinned();
+            await CefMigrationReviewContextWire.WriteAsync(channel, hello, owner, generation, Current,
+                timeout.Token).ConfigureAwait(false);
+            _ = Pinned();
             return await new CefMigrationReviewExchange().SendAsync(channel,
-                owned, owner, generation, observePin, Current, cancellation).ConfigureAwait(false);
+                owned, owner, generation, Pinned, Current, cancellation).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             InvalidOperationException or ArgumentException or OperationCanceledException or CryptographicException or
