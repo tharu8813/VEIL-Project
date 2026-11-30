@@ -2484,7 +2484,7 @@ test('recovery maintenance admits one independently elevated administrator conne
     assert.match(bindingProject, /CefRecoveryMaintenanceAdmission\.cs/);
     assert.match(bindingProject, /CefRecoveryMaintenanceConnection\.cs/);
     assert.match(brokerProject, /VEIL_CEF_BROKER/);
-    assert.match(token, /ObserveRecoveryAdministrator\([\s\S]*?MatchesPipeClient\(pipe, process, expected\)[\s\S]*?ReadTokenSnapshot\(primary, expected, false\)[\s\S]*?IsInRole\(WindowsBuiltInRole.Administrator\)[\s\S]*?pipe.RunAsClient[\s\S]*?ReadTokenSnapshot\(caller.AccessToken, expected, false, impersonation: true\)[\s\S]*?actual.AuthenticationId != before.AuthenticationId[\s\S]*?before != after[\s\S]*?MatchesPipeClient\(pipe, process, expected\)/);
+    assert.match(token, /ObserveRecoveryAdministrator\([\s\S]*?MatchesPipeClient\(pipe, process, expected\)[\s\S]*?ReadTokenSnapshot\(primary, expected, false\)[\s\S]*?HasAdministratorGroup\(primary, enabledBuiltinOnly: true\)[\s\S]*?pipe.RunAsClient[\s\S]*?ReadTokenSnapshot\(caller.AccessToken, expected, false, impersonation: true\)[\s\S]*?actual.AuthenticationId != before.AuthenticationId[\s\S]*?before != after[\s\S]*?MatchesPipeClient\(pipe, process, expected\)/);
     const start = broker.indexOf('DispatchRecoveryMaintenanceAsync(CefRecoveryMaintenanceConnection');
     const end = broker.indexOf('private static string? LockCode', start);
     assert.ok(start >= 0 && end > start);
@@ -3048,7 +3048,7 @@ test('independent reviewer launch scope retains actual process and cancels on cu
     const token = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
     const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
-    assert.match(token, /ObserveReviewAdministratorPrimary\([\s\S]*?ObserveRuntimeToken\(process, expected\)[\s\S]*?OpenQueryToken\(process\)[\s\S]*?ReadTokenSnapshot\(primary, expected, false\)[\s\S]*?IsInRole\(WindowsBuiltInRole.Administrator\)[\s\S]*?RequireSame\(before, observed\)[\s\S]*?RequireSame\(before, ObserveRuntimeToken\(process, expected\)\)/);
+    assert.match(token, /ObserveReviewAdministratorPrimary\([\s\S]*?ObserveRuntimeToken\(process, expected\)[\s\S]*?OpenQueryToken\(process\)[\s\S]*?ReadTokenSnapshot\(primary, expected, false\)[\s\S]*?HasAdministratorGroup\(primary, enabledBuiltinOnly: true\)[\s\S]*?RequireSame\(before, observed\)[\s\S]*?var after = ReadTokenSnapshot\(primary, expected, false\);[\s\S]*?RequireSame\(before, new\(after.Token, after.AuthenticationId, after.TokenId, after.ModifiedId\)\)[\s\S]*?RequireSame\(before, ObserveRuntimeToken\(process, expected\)\)/);
     assert.match(lifetime, /AcquireInstalled\([\s\S]*?CefMigrationApprovalLease.RequireService\(\);[\s\S]*?Acquire\(launched, owner, generation, ownerCurrent, installed: true\)/);
     assert.match(lifetime, /var reviewer = Native.ObserveProcess\(launched\);[\s\S]*?reviewer.ProcessId == owner.ProcessId[\s\S]*?Native.OpenForWait\(reviewer, launched\)[\s\S]*?Native.SameLiveProcess\(launched, retained\)/);
     assert.match(lifetime, /InstalledReviewerPath[\s\S]*?ObserveReviewAdministratorPrimary\(retained, reviewer\)[\s\S]*?CefRecoveryAdministratorPolicy.Require\(administrator, owner\)[\s\S]*?administrator.TokenId != token.TokenId/);
@@ -3062,4 +3062,21 @@ test('independent reviewer launch scope retains actual process and cancels on cu
     assert.match(launch, /"Veil.MigrationReviewer.exe", "Veil.MigrationReviewer.dll",[\s\S]*?"Veil.VolumeBroker.dll", "Veil.MigrationReviewer.deps.json", "Veil.MigrationReviewer.runtimeconfig.json"[\s\S]*?AdminOnlyFile.RequireProtectedExecutable\(path\)[\s\S]*?FileMode.Open, FileAccess.Read, FileShare.Read[\s\S]*?Native.RequireCanonicalSingleLinkImage/);
     assert.doesNotMatch(lifetime + launch, /Process.Start\(|CreateProcessAsUser|LogonUser|TerminateProcess|File.Write|PublishInstalled/);
     assert.doesNotMatch(broker + protocol, /CefMigrationReviewerLifetime|CefMigrationReviewerLaunchScope/);
+});
+
+test('reviewer administrator group check uses query-only token and rejects disabled or deny-only SID', async () => {
+    const observer = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefMigrationReviewerLifetimeTests.cs', 'utf8');
+    const start = observer.indexOf('internal static CefRecoveryAdministratorObservation ObserveRecoveryAdministrator(');
+    const end = observer.indexOf('internal static void RequireMigrationPipeToken(', start);
+    assert.ok(start >= 0 && end > start);
+    const primary = observer.slice(start, end);
+    assert.equal([...primary.matchAll(/using var primary = OpenQueryToken\(process\);/g)].length, 2);
+    assert.equal([...primary.matchAll(/HasAdministratorGroup\(primary, enabledBuiltinOnly: true\)/g)].length, 2);
+    assert.doesNotMatch(primary, /new WindowsIdentity\(primary.DangerousGetHandle\(\)\)|DuplicateTokenEx|OpenQueryToken\(process,/);
+    assert.match(primary, /pipe.RunAsClient[\s\S]*?IsInRole\(WindowsBuiltInRole.Administrator\)/);
+    assert.match(observer, /ReadVariable\(token, 2\); \/\/ TokenGroups[\s\S]*?count > 4096[\s\S]*?count \* entrySize > length[\s\S]*?attributes = unchecked\(\(uint\)Marshal.ReadInt32\(buffer, entry \+ IntPtr.Size\)\)[\s\S]*?if \(enabledBuiltinOnly\)[\s\S]*?IsEnabledBuiltinAdministrator\(value, attributes\)/);
+    assert.match(observer, /IsEnabledBuiltinAdministrator\(string sid, uint attributes\) =>\s*sid == "S-1-5-32-544" && \(attributes & 0x00000004u\) != 0 &&\s*\(attributes & 0x00000010u\) == 0/);
+    assert.match(observer, /OpenQueryToken\(SafeProcessHandle process, uint access = 8\)/);
+    assert.match(fixture, /"S-1-5-32-544", 0x14, false[\s\S]*?primary.EnabledAdministrator == expectedAdministrator/);
 });
