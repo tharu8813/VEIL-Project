@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -14,6 +16,64 @@ internal sealed class TabbedDevelopmentHost
     // One application, engine and external message pump per process. Each
     // window retains its own tab/HWND tree and normal asynchronous close path.
     private sealed record ChromePreferences(bool CompactTabs = false, bool ShowZoomControls = true);
+
+    // Prospective settings payload only. Neither a filesystem writer nor
+    // a protected-store authorization, encryption or migration mechanism.
+    private static class ChromePreferencesCodec
+    {
+        internal const int MaximumBytes = 256;
+
+        internal static byte[] Encode(ChromePreferences preferences)
+        {
+            string compact = preferences.CompactTabs ? "true" : "false";
+            string zoom = preferences.ShowZoomControls ? "true" : "false";
+            return Encoding.UTF8.GetBytes(
+                $"{{\"version\":1,\"compactTabs\":{compact},\"showZoomControls\":{zoom}}}");
+        }
+
+        internal static bool TryDecode(ReadOnlyMemory<byte> payload, out ChromePreferences? preferences)
+        {
+            preferences = null;
+            if (payload.Length == 0 || payload.Length > MaximumBytes) return false;
+            try
+            {
+                using var document = JsonDocument.Parse(payload, new JsonDocumentOptions { MaxDepth = 2 });
+                if (document.RootElement.ValueKind != JsonValueKind.Object) return false;
+                bool versionSeen = false;
+                bool? compact = null, zoom = null;
+                foreach (var property in document.RootElement.EnumerateObject())
+                {
+                    switch (property.Name)
+                    {
+                        case "version":
+                            if (versionSeen || property.Value.ValueKind != JsonValueKind.Number ||
+                                property.Value.GetRawText() != "1") return false;
+                            versionSeen = true;
+                            break;
+                        case "compactTabs":
+                            if (compact.HasValue || property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                                return false;
+                            compact = property.Value.GetBoolean();
+                            break;
+                        case "showZoomControls":
+                            if (zoom.HasValue || property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                                return false;
+                            zoom = property.Value.GetBoolean();
+                            break;
+                        default:
+                            return false;
+                    }
+                }
+                if (!versionSeen || !compact.HasValue || !zoom.HasValue) return false;
+                preferences = new ChromePreferences(compact.Value, zoom.Value);
+                return true;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+    }
 
     private sealed class DevelopmentSession
     {
@@ -2420,6 +2480,56 @@ internal sealed class TabbedDevelopmentHost
         if (fixture is not null && !shuttingDown) RunFixture();
     }
 
+    private static bool ProbeFixtureChromePreferencesCodec()
+    {
+        foreach (bool compact in new[] { false, true })
+        foreach (bool zoom in new[] { false, true })
+        {
+            var expected = new ChromePreferences(compact, zoom);
+            var bytes = ChromePreferencesCodec.Encode(expected);
+            if (bytes.Length > ChromePreferencesCodec.MaximumBytes ||
+                !ChromePreferencesCodec.TryDecode(bytes, out var decoded) || decoded != expected ||
+                !bytes.SequenceEqual(ChromePreferencesCodec.Encode(expected))) return false;
+            // All proper prefixes of the emitted canonical object are invalid.
+            for (int length = 0; length < bytes.Length; length++)
+                if (ChromePreferencesCodec.TryDecode(bytes.AsMemory(0, length), out var truncated) ||
+                    truncated is not null) return false;
+        }
+
+        string[] invalid =
+        [
+            "{}",
+            "null",
+            "[]",
+            "{\"version\":2,\"compactTabs\":false,\"showZoomControls\":true}",
+            "{\"version\":1.0,\"compactTabs\":false,\"showZoomControls\":true}",
+            "{\"version\":\"1\",\"compactTabs\":false,\"showZoomControls\":true}",
+            "{\"version\":1,\"compactTabs\":false}",
+            "{\"version\":1,\"compactTabs\":0,\"showZoomControls\":true}",
+            "{\"version\":1,\"compactTabs\":null,\"showZoomControls\":true}",
+            "{\"version\":1,\"compactTabs\":false,\"showZoomControls\":\"true\"}",
+            "{\"version\":1,\"version\":1,\"compactTabs\":false,\"showZoomControls\":true}",
+            "{\"version\":1,\"compactTabs\":false,\"compactTabs\":true,\"showZoomControls\":true}",
+            "{\"version\":1,\"compactTabs\":false,\"showZoomControls\":true,\"showZoomControls\":false}",
+            "{\"version\":1,\"compactTabs\":false,\"showZoomControls\":true,\"startupEnabled\":true}",
+            "{\"version\":1,\"compactTabs\":false,\"showZoomControls\":true,\"network\":{}}",
+            "{\"version\":1,\"compactTabs\":false,\"showZoomControls\":true} {}",
+            "{\"version\":1,\"compactTabs\":false,\"showZoomControls\":true,}",
+            "{\"version\":1,\"compactTabs\":{\"nested\":true},\"showZoomControls\":true}",
+            "{\"version\":1,\"CompactTabs\":false,\"showZoomControls\":true}"
+        ];
+        foreach (string input in invalid)
+            if (ChromePreferencesCodec.TryDecode(Encoding.UTF8.GetBytes(input), out var rejected) ||
+                rejected is not null) return false;
+        if (ChromePreferencesCodec.TryDecode(new byte[ChromePreferencesCodec.MaximumBytes + 1], out var oversized) ||
+            oversized is not null) return false;
+
+        // Valid reordered properties remain supported without accepting extras.
+        return ChromePreferencesCodec.TryDecode(
+            Encoding.UTF8.GetBytes("{\"showZoomControls\":false,\"version\":1,\"compactTabs\":true}"),
+            out var reordered) && reordered == new ChromePreferences(true, false);
+    }
+
     private void RunFixture()
     {
         if (elapsed.Elapsed > TimeSpan.FromSeconds(freshProfileProbe ? 105 : 75))
@@ -2506,6 +2616,10 @@ internal sealed class TabbedDevelopmentHost
                 KeyboardTabTarget(second, Key.A) is not null || active != second)
             { Fail(); return; }
             Log("Scrollable tab layout and header keyboard targets preserved the selected native view");
+            var previousPreferences = session.Preferences;
+            if (!ProbeFixtureChromePreferencesCodec() || session.Preferences != previousPreferences)
+            { Fail(); return; }
+            Log("Appearance payload roundtripped all four combinations and rejected malformed or foreign settings without publishing");
             // Formatting helpers consume observations, not command authorization.
             if (UpdatePopupPresentation(0) || popupNotice.Text != "" ||
                 popupNotice.Visibility != Visibility.Collapsed ||
