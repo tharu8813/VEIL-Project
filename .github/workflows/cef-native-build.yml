@@ -7,6 +7,8 @@ on:
       - 'apps/desktop/Engine/**'
       - 'apps/desktop/NetworkPolicy.cs'
       - 'scripts/build-cef-smoke.ps1'
+      - 'scripts/cef-candidate-common.ps1'
+      - 'tests/install/cef-candidate.test.ps1'
       - 'scripts/package-cef-nested-smoke.ps1'
       - 'scripts/run-cef-nested-bundle.ps1'
       - 'tests/cef/CefNestedSmoke/**'
@@ -80,6 +82,15 @@ jobs:
         with:
           name: cef-nested-smoke-${{ github.sha }}
           path: ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/nested-bundle/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload unsigned candidate observation only (not release evidence)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cef-candidate-observation-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-candidate-build-observation.json
+            ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/CEF-LICENSE.txt
           if-no-files-found: error
           retention-days: 7
       - name: Record validation scope
