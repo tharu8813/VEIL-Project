@@ -43,6 +43,7 @@ internal sealed record CefLaunchTokenSnapshot(CefProcessTokenObservation Token,
     long AuthenticationId, long TokenId, long ModifiedId,
     bool AdministratorGroupPresent, bool OnlyStandardPrivileges);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
 internal static class CefLaunchTokenPolicy
 {
     internal static void RequireStandard(CefLaunchTokenSnapshot snapshot)
@@ -88,6 +89,7 @@ internal static class CefLaunchTokenPolicy
     }
 }
 
+#endif
 internal static class CefProcessTokenObserver
 {
     internal static CefProcessTokenObservation Observe(SafeProcessHandle process, ClientIdentity expected) =>
@@ -299,6 +301,7 @@ internal static class CefProcessTokenObserver
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool LookupPrivilegeValueW(string? system, string name, out long luid);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     // Disconnected preparation primitive. Borrow the authenticated owner's
     // retained process handle; the caller must keep it alive and serialize
     // access. No process creation, token adjustment, export or IPC.
@@ -589,6 +592,7 @@ internal static class CefProcessTokenObserver
     private static extern bool DuplicateTokenEx(SafeAccessTokenHandle existing, uint desiredAccess,
         IntPtr attributes, int impersonationLevel, int tokenType, out SafeAccessTokenHandle duplicate);
 
+#endif
     private static SafeAccessTokenHandle OpenQueryToken(SafeProcessHandle process, uint access = 8)
     {
         if (!OpenProcessToken(process, access, out var token))
