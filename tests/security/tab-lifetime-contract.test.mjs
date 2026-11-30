@@ -835,7 +835,7 @@ test('CEF development zoom controls clamp requests and show actual selected-view
     assert.match(cefNative, /const auto state = LookupView\(id\);\s*if \(!CefCurrentlyOn\(TID_UI\) \|\| !browser \|\| !state \|\| state->closing/);
     assert.match(cefTabbed, /tab.View.ZoomFactor = reset \? 1.0 : Math.Clamp\(factor \+ delta, 0.5, 3.0\);/);
     assert.match(cefTabbed, /double zoom = nativeLive && !shuttingDown \? active!.View.ZoomFactor : double.NaN;/);
-    assert.match(cefTabbed, /zoomLabel.Text = zoomKnown \? \$"\{Math.Round\(zoom \* 100\)\}%" : "";/);
+    assert.match(cefTabbed, /UpdateZoomPresentation\(zoomKnown \? Math.Round\(zoom \* 100\) : null\);/);
     assert.match(cefTabbed, /Zoom readback followed selected distinct-origin view and reset to 100 percent/);
 });
 
@@ -1126,7 +1126,7 @@ test('CEF host internal pages are exact local chrome routes, never CEF URLs', ()
     assert.match(cefTabbed, /private void ReturnFromInternalPage\(Tab tab\)[\s\S]*?ClearInternalTrail\(tab\);\s*ApplyInternalPage\(tab, null\);/);
     assert.match(cefTabbed, /private void RenderInternalPage\(Tab tab\)[\s\S]*?internalBody.Children.Clear\(\);[\s\S]*?AcceptTabEvent\(tab\) \|\| !ReferenceEquals\(active, tab\)[\s\S]*?internalPanel.Visibility = Visibility.Visible;/);
     assert.match(cefTabbed, /if \(tab.InternalPage is not \{ \} previous\)[\s\S]*?WithActive\(view => view.Navigate\(requested\)\);[\s\S]*?tab.InternalPage = null;\s*tab.View.Navigate\(requested\);[\s\S]*?catch \(Exception error\)[\s\S]*?tab.InternalPage = previous;\s*Select\(tab\);/);
-    assert.match(cefTabbed, /bool nativeLive = live && active!.InternalPage is null;[\s\S]*?reload.IsEnabled = !shuttingDown && \(nativeLive \|\|\s*\(active is \{ InternalPage: not null \} local && CanShowInternalPage\(local\)\)\);/);
+    assert.match(cefTabbed, /bool nativeLive = live && active!.InternalPage is null;[\s\S]*?bool canShowInternal = active is \{ \} settingsTab && CanShowInternalPage\(settingsTab\);\s*reload.IsEnabled = !shuttingDown && \(nativeLive \|\| canShowInternal\);/);
     assert.match(cefTabbed, /if \(active is \{ Closing: false, InternalPage: null \} current\)\s*\{\s*var source = current.View.Source;/);
     assert.match(cefTabbed, /if \(tab\.View\.DocumentTitle is \{ Length: > 0 \} title && !Equals\(tab\.Header\.Content, title\)\)\s*tab\.Header\.Content = title;/);
     assert.match(cefTabbed, /item.PendingNavigationId == 0 && item.InternalPage is null &&/);
@@ -1297,4 +1297,21 @@ test('CEF idle title refresh is event-dirtied with a bounded fallback and unchan
     assert.match(cefTabbed, /second.TitleRefreshPending = true;\s*if \(RefreshTabTitle\(second, titleNow\) \|\| !second.TitleRefreshPending[\s\S]*?Internal route title protected from native title refresh/);
     const titleRefresh = cefTabbed.slice(cefTabbed.indexOf('private bool RefreshTabTitle('), cefTabbed.lastIndexOf('private void Tick()'));
     assert.doesNotMatch(titleRefresh, /VeilCefPump|Dispose\(|\.Navigate\(|\.Reload\(|File\.|Directory\.|Thread\.Sleep|Task\.Delay/);
+});
+
+
+test('CEF toolbar refresh reuses only synchronous observations and skips unchanged label formatting', () => {
+    assert.match(cefTabbed, /private bool CanStepInternal\(Tab tab, int direction\)\s*\{\s*if \(direction is not \(-1 or 1\) \|\| !CanShowInternalPage\(tab\)\) return false;\s*return CanStepObservedInternalHistory\(tab, direction\);/);
+    assert.match(cefTabbed, /settingsOpen.IsEnabled = downloadsOpen.IsEnabled = canShowInternal;/);
+    assert.match(cefTabbed, /canShowInternal && CanStepObservedInternalHistory\(historyTab, -1\)/);
+    assert.match(cefTabbed, /canShowInternal && CanStepObservedInternalHistory\(forwardTab, 1\)/);
+    assert.match(cefTabbed, /string source = live \? active!.View.Source : "";\s*bookmarkAdd.IsEnabled = live && bookmarks.Count < FixtureBookmarkLimit &&\s*bookmarks.All\(entry => entry.Url != source\);/);
+    assert.match(cefTabbed, /private bool UpdateZoomPresentation\(double\? roundedPercent\)\s*\{\s*if \(displayedZoomPercent == roundedPercent\) return false;\s*displayedZoomPercent = roundedPercent;\s*zoomLabel.Text = roundedPercent is \{ \} percent \? \$"\{percent\}%" : "";/);
+    assert.match(cefTabbed, /private bool UpdatePopupPresentation\(uint blocked\)\s*\{\s*if \(displayedPopupCount == blocked\) return false;\s*displayedPopupCount = blocked;\s*popupNotice.Text/);
+    assert.match(cefTabbed, /uint blocked = nativeLive && !shuttingDown \? CefNative.VeilCefPopupsBlocked\(active!.View.NativeHandle\) : 0;\s*UpdatePopupPresentation\(blocked\);/);
+    assert.match(cefTabbed, /UpdatePopupPresentation\(0\) \|\| popupNotice.Text != ""[\s\S]*?Toolbar presentation skipped unchanged formatting and restored live observations/);
+    const toolbar = cefTabbed.slice(cefTabbed.indexOf('private void RefreshToolbar()'), cefTabbed.indexOf('private bool UpdateZoomPresentation('));
+    assert.equal((toolbar.match(/CanShowInternalPage\(/g) ?? []).length, 1);
+    const presentation = cefTabbed.slice(cefTabbed.indexOf('private bool UpdateZoomPresentation('), cefTabbed.indexOf('// The CEF pump and close checks still run every tick.'));
+    assert.doesNotMatch(presentation, /CefNative\.|\.View\.|CanShowInternalPage|CanStepInternal|\.Navigate\(|\.Reload\(|File\.|Directory\./);
 });
