@@ -1400,3 +1400,18 @@ test('CEF synthetic appearance transaction requires a restored baseline and comm
     assert.doesNotMatch(transaction, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|startupEnabled|NetworkSettings|SecuritySettings|\.Navigate\(|\.Save\(/);
     assert.equal((transaction.match(/payload = next;/g) ?? []).length, 1);
 });
+
+
+test('CEF synthetic library migration plans detached flat metadata without publication', () => {
+    assert.match(cefTabbed, /private sealed record LegacyFixtureEntry\(string Title, string Url, DateTimeOffset Visited, Guid\? FolderId = null\);/);
+    assert.match(cefTabbed, /plan = null;\s*if \(fixture is null \|\| !session.IsFixture \|\| shuttingDown \|\| windowClosed \|\| !engine.IsReady \|\|\s*sourceBookmarks.Count > FixtureBookmarkLimit \|\| sourceHistory.Count > FixtureHistoryLimit\) return false;/);
+    assert.match(cefTabbed, /entry is not null && entry.FolderId is null &&[\s\S]*?entry.Title.Length <= 120 &&[\s\S]*?entry.Url == entry.Url.Trim\(\) && IsFixtureBookmarkUrl\(entry.Url\);/);
+    assert.match(cefTabbed, /var urls = new HashSet<string>\(StringComparer.Ordinal\);\s*foreach \(var entry in sourceBookmarks\)\s*\{\s*if \(!Valid\(entry\) \|\| !urls.Add\(entry.Url\)\) return false;\s*proposedBookmarks.Add\(new FixtureBookmark\(entry.Title, entry.Url\)\);/);
+    assert.match(cefTabbed, /foreach \(var entry in sourceHistory\)\s*\{\s*if \(!Valid\(entry\)\) return false;[\s\S]*?proposedVisits.Add\(new MigratedFixtureVisit\(entry.Title, entry.Url, entry.Visited\)\);/);
+    assert.match(cefTabbed, /plan = new FixtureLibraryMigrationPlan\(proposedBookmarks.AsReadOnly\(\), proposedVisits.AsReadOnly\(\)\);\s*return true;/);
+    assert.match(cefTabbed, /if \(!ProbeFixtureLibraryMigration\(Url\("\/tabs-first"\), Url\("\/tabs-second"\)\)[\s\S]*?Synthetic library migration planned flat bookmarks and repeated visits without applying or opening data/);
+    assert.match(cefTabbed, /return bookmarks.SequenceEqual\(originalBookmarks\) && visits.SequenceEqual\(originalVisits\);/);
+    const migration = cefTabbed.slice(cefTabbed.indexOf('private bool TryPlanFixtureLibraryMigration('), cefTabbed.indexOf('private bool CanBookmark('));
+    assert.doesNotMatch(migration, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|\.Navigate\(|\.Save\(|bookmarks\.(?:Add|Clear|Remove)|visits\.(?:Add|Clear|Remove)|new FixtureVisit\(/);
+    assert.equal((migration.match(/plan = new FixtureLibraryMigrationPlan\(/g) ?? []).length, 1);
+});
