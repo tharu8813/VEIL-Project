@@ -51,5 +51,6 @@
     <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationPayload.cs" Link="Contracts/CefLibraryMigrationPayload.cs" />
     <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationPublication.cs" Link="Contracts/CefLibraryMigrationPublication.cs" />
     <Compile Include="../../../apps/shared/CefMigrationWire.cs" Link="Contracts/CefMigrationWire.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefMigrationWirePublisher.cs" Link="Contracts/CefMigrationWirePublisher.cs" />
   </ItemGroup>
 </Project>
