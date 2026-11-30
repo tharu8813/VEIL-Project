@@ -37,6 +37,17 @@ internal static class CefLegacyMigrationProjection
     private static Guid? OptionalId(Dictionary<string, JsonElement> fields, string name) =>
         !fields.TryGetValue(name, out var value) || value.ValueKind == JsonValueKind.Null ? null : value.GetGuid();
 
+    private static DateTimeOffset Timestamp(JsonElement value)
+    {
+        string text = Text(value);
+        // The legacy serializer emits an explicit offset. Never interpret
+        // a timezone-less timestamp using the broker machine's local zone.
+        if (!text.EndsWith("Z", StringComparison.Ordinal) &&
+            (text.Length < 6 || text[^6] is not ('+' or '-') || text[^3] != ':'))
+            throw new InvalidDataException("Legacy timestamp lacks offset.");
+        return value.GetDateTimeOffset();
+    }
+
     private static PageEntry[] Entries(JsonElement value, int maximum)
     {
         if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > maximum)
@@ -46,7 +57,7 @@ internal static class CefLegacyMigrationProjection
             var fields = Fields(item);
             ExactNames(fields, "Title", "Url", "Visited", "FolderId");
             return new PageEntry(Text(Required(fields, "Title")), Text(Required(fields, "Url")),
-                Required(fields, "Visited").GetDateTimeOffset(), OptionalId(fields, "FolderId"));
+                Timestamp(Required(fields, "Visited")), OptionalId(fields, "FolderId"));
         }).ToArray();
     }
 
