@@ -26,6 +26,7 @@
     <Compile Include="../../desktop/BookmarkPolicy.cs" Link="Shared/BookmarkPolicy.cs" />
     <Compile Include="../../desktop/Engine/CefLibraryMigrationProjection.cs" Link="Shared/CefLibraryMigrationProjection.cs" />
     <Compile Include="../../desktop/Engine/CefLibraryMigrationPayload.cs" Link="Shared/CefLibraryMigrationPayload.cs" />
+    <Compile Include="../../desktop/Engine/CefMigrationBaseline.cs" Link="Shared/CefMigrationBaseline.cs" />
     <!-- Same strict registration/retained file checks on both sides of the pipe. -->
     <Compile Include="../../desktop/Engine/CefRuntimeFileLease.cs" Link="Shared/CefRuntimeFileLease.cs" />
     <Compile Include="../../desktop/Engine/CefRuntimeRegistrationLease.cs" Link="Shared/CefRuntimeRegistrationLease.cs" />
