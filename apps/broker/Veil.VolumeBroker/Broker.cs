@@ -690,6 +690,40 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { serial.Release(); }
     }
 
+    // Dormant read-only baseline bridge. A future authenticated transport
+    // must bind the expected owner generation and peer; neither is a wire claim.
+    private async Task<Veil.Desktop.CefMigrationBaseline?> ReadRegisteredMigrationBaselineAsync(
+        object expectedGeneration, Func<bool> peerCurrent, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(peerCurrent);
+        try { await serial.WaitAsync(cancellation).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return null; }
+        try
+        {
+            bool Current() => !cancellation.IsCancellationRequested && !config.Development &&
+                !diagnosticRelock.Pending && !diagnosticSession.Occupied && pendingCefChild is null &&
+                completedPreflight is null && unresolvedCefStops.Count == 0 &&
+                ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration) &&
+                peerCurrent() && ReferenceEquals(unlockOwner, expectedGeneration) && !cancellation.IsCancellationRequested;
+            if (!Current() || authenticatedOwner is not { } owner || authenticatedOwnerHandle is not { } handle)
+                return null;
+            using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(handle, owner);
+            using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
+                config.PipeName, backend.Status, Current);
+            var baseline = profile.ReadMigrationBaseline(token, Current);
+            token.RequireCurrent();
+            return Current() ? baseline : null;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or CryptographicException or OperationCanceledException or
+            System.ComponentModel.Win32Exception or System.Security.SecurityException)
+        {
+            if (ReferenceEquals(unlockOwner, expectedGeneration)) ClearAuthenticatedOwner();
+            return null;
+        }
+        finally { serial.Release(); }
+    }
+
     // One operation-local endpoint, deliberately uncalled by the service
     // lifecycle, normal command dispatcher, startup or unlock. The Broker
     // owns the metadata URL policy and consumes an independent approval.
