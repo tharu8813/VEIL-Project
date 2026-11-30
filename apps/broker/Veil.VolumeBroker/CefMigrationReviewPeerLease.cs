@@ -17,6 +17,7 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
     private readonly SafeProcessHandle peer, expectedProcess;
     private readonly ClientIdentity reviewer, owner;
     private readonly Guid generation;
+    private readonly byte[] hello;
     private readonly CefRuntimeTokenSnapshot token;
     private readonly CefRecoveryAdministratorObservation? administrator;
     private readonly FileStream? image;
@@ -26,12 +27,13 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
     private CefMigrationReviewPeerLease(NamedPipeServerStream pipe, SafeProcessHandle peer,
         SafeProcessHandle expectedProcess, ClientIdentity reviewer, ClientIdentity owner, Guid generation,
         CefRuntimeTokenSnapshot token, CefRecoveryAdministratorObservation? administrator,
-        FileStream? image, Func<bool> ownerCurrent)
+        FileStream? image, Func<bool> ownerCurrent, byte[] hello)
     {
         this.pipe = pipe; this.peer = peer; this.expectedProcess = expectedProcess;
         this.reviewer = reviewer; this.owner = owner; this.generation = generation;
         this.token = token; this.administrator = administrator; this.image = image;
         this.ownerCurrent = ownerCurrent;
+        this.hello = hello.ToArray();
     }
 
     internal static string InstalledReviewerPath => Path.Combine(
@@ -112,7 +114,7 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
 #endif
             }
             var result = new CefMigrationReviewPeerLease(pipe, peer, expectedProcess, reviewer, owner,
-                generation, token, admin, image, ownerCurrent);
+                generation, token, admin, image, ownerCurrent, hello[..count]);
             result.RequireMessage();
             timeout.Token.ThrowIfCancellationRequested();
             return result;
@@ -188,7 +190,7 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
             bool Current() { RequireCurrent(); return !cancellation.IsCancellationRequested; }
             RequireMessage();
             using var trust = CefMigrationInstalledReviewTrust.OpenBroker(Current);
-            return await SendAsync(expectedOwner, expectedGeneration, package, trust.ReadTrustedDigest, cancellation)
+            return await SendAsync(expectedOwner, expectedGeneration, package, trust.ReadTrustedDigest, cancellation, includeContext: true)
                 .ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
@@ -203,7 +205,7 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
     private
 #endif
     async Task<CefMigrationReviewSignature?> SendAsync(ClientIdentity expectedOwner, Guid expectedGeneration,
-        ReadOnlyMemory<byte> package, Func<byte[]> observePin, CancellationToken cancellation)
+        ReadOnlyMemory<byte> package, Func<byte[]> observePin, CancellationToken cancellation, bool includeContext = false)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return null;
         try
@@ -211,7 +213,30 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
             if (owner != expectedOwner || generation != expectedGeneration) return null;
             bool Current() { RequireCurrent(); return true; }
             RequireMessage();
-            return await new CefMigrationReviewExchange().SendAsync(new Channel(this),
+            var channel = new Channel(this);
+            // Only the authenticated installed peer receives the owner
+            // context, and only for an exact, currently valid proposal.
+            if (includeContext)
+            {
+                _ = CefMigrationReviewExport.Read(package.Span, owner, generation, DateTimeOffset.UtcNow);
+                byte[] initialPin = observePin().ToArray();
+                if (initialPin.Length != 32 || initialPin.All(b => b == 0)) return null;
+                byte[] Pinned()
+                {
+                    if (!CryptographicOperations.FixedTimeEquals(initialPin, observePin()))
+                        throw new UnauthorizedAccessException("Review trust changed during context delivery.");
+                    return initialPin.ToArray();
+                }
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                _ = Pinned();
+                await CefMigrationReviewContextWire.WriteAsync(channel, hello, owner, generation, Current,
+                    timeout.Token).ConfigureAwait(false);
+                _ = Pinned();
+                return await new CefMigrationReviewExchange().SendAsync(channel,
+                    package, owner, generation, Pinned, Current, cancellation).ConfigureAwait(false);
+            }
+            return await new CefMigrationReviewExchange().SendAsync(channel,
                 package, owner, generation, observePin, Current, cancellation).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
