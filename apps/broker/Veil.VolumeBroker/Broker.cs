@@ -690,14 +690,16 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { serial.Release(); }
     }
 
-    // Dormant read-only baseline bridge. A future authenticated transport
-    // must bind the expected owner generation and peer; neither is a wire claim.
-    private async Task<Veil.Desktop.CefMigrationBaseline?> ReadRegisteredMigrationBaselineAsync(
-        object expectedGeneration, Func<bool> peerCurrent, CancellationToken cancellation)
+    // Dormant read-only bridge. Keep the exact owner generation serialized
+    // through bounded response delivery. Neither authority nor store comes from the wire.
+    private async Task<bool> ReadRegisteredMigrationBaselineAsync(
+        object expectedGeneration,
+        Func<Veil.Desktop.CefMigrationBaseline, Func<bool>, CancellationToken, Task<bool>> deliver,
+        Func<bool> peerCurrent, CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(peerCurrent);
         try { await serial.WaitAsync(cancellation).ConfigureAwait(false); }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return null; }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return false; }
         try
         {
             bool Current() => !cancellation.IsCancellationRequested && !config.Development &&
@@ -706,20 +708,27 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                 ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration) &&
                 peerCurrent() && ReferenceEquals(unlockOwner, expectedGeneration) && !cancellation.IsCancellationRequested;
             if (!Current() || authenticatedOwner is not { } owner || authenticatedOwnerHandle is not { } ownerHandle)
-                return null;
+                return false;
             using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
             using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
                 config.PipeName, backend.Status, Current);
             var baseline = profile.ReadMigrationBaseline(token, Current);
             token.RequireCurrent();
-            return Current() ? baseline : null;
+            if (baseline is null || !Current()) return false;
+            bool DeliveryCurrent()
+            {
+                if (!Current()) return false;
+                token.RequireCurrent();
+                return Current();
+            }
+            return await deliver(baseline, DeliveryCurrent, cancellation).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             InvalidOperationException or ArgumentException or CryptographicException or OperationCanceledException or
             System.ComponentModel.Win32Exception or System.Security.SecurityException)
         {
             if (ReferenceEquals(unlockOwner, expectedGeneration)) ClearAuthenticatedOwner();
-            return null;
+            return false;
         }
         finally { serial.Release(); }
     }
@@ -759,6 +768,44 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                 () => !stop.IsCancellationRequested,
                 (request, payload, current, cancellation) =>
                     CommitRegisteredMigrationAsync(generation, request, payload, current, cancellation),
+                stop).ConfigureAwait(false))
+                await CefMigrationLocalEndpoint.AwaitClientCloseAsync(pipe, stop).ConfigureAwait(false);
+        }
+    }
+
+    // Separate read-only endpoint, deliberately uncalled by service lifecycle.
+    private async Task AcceptRegisteredMigrationBaselineOnceAsync(CancellationToken stop)
+    {
+        if (config.Development || stop.IsCancellationRequested) return;
+        using var pipe = CefMigrationLocalEndpoint.CreateBaselineInstalled(config.UserSid);
+        using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        connect.CancelAfter(TimeSpan.FromSeconds(15));
+        await pipe.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);
+        object generation;
+        ClientIdentity owner;
+        SafeProcessHandle retained;
+        await serial.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            if (unlockOwner is not { } currentGeneration || !CandidateAuthorityCurrent(currentGeneration) ||
+                authenticatedOwner is not { } currentOwner || authenticatedOwnerHandle is not { } currentHandle)
+                return;
+            generation = currentGeneration;
+            owner = currentOwner;
+            retained = Native.OpenForWait(owner, currentHandle);
+        }
+        finally { serial.Release(); }
+        using (retained)
+        {
+            if (retained.IsInvalid || !Native.IsRunning(retained)) return;
+            using var peer = CefMigrationPeerLease.Open(pipe, owner, retained, generation);
+            // Do not observe or mutate broker state outside serial. The
+            // captured process is independently retained; the exact live
+            // generation is rechecked under serial before baseline read and delivery.
+            if (await peer.RespondBaselineAsync(generation, owner, retained,
+                () => !stop.IsCancellationRequested,
+                (deliver, current, cancellation) =>
+                    ReadRegisteredMigrationBaselineAsync(generation, deliver, current, cancellation),
                 stop).ConfigureAwait(false))
                 await CefMigrationLocalEndpoint.AwaitClientCloseAsync(pipe, stop).ConfigureAwait(false);
         }
