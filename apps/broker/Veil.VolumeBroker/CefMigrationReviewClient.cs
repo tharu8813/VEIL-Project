@@ -14,8 +14,7 @@ internal sealed class CefMigrationReviewClient
     private int attempted;
 
     internal async Task<bool> ReceiveInstalledAsync(ClientIdentity owner, Guid generation,
-        Func<byte[]> observePin, Func<bool> reviewerCurrent,
-        Func<ReadOnlyMemory<byte>, Func<bool>, CancellationToken, Task<CefMigrationReviewSignature?>> review,
+        Func<bool> reviewerCurrent, Func<CefMigrationApprovalReview, bool> review,
         CancellationToken cancellation)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return false;
@@ -40,7 +39,11 @@ internal sealed class CefMigrationReviewClient
                 server.RequireCurrent();
                 return reviewerCurrent();
             }
-            return await ReceiveBoundAsync(pipe, owner, generation, observePin, Current, review, cancellation)
+            using var trust = CefMigrationInstalledReviewTrust.OpenReviewer(owner, Current);
+            Task<CefMigrationReviewSignature?> Sign(ReadOnlyMemory<byte> package, Func<bool> live, CancellationToken stop) =>
+                Task.FromResult(CefMigrationReviewerKey.SignInstalled(package.Span, owner, generation,
+                    trust.ReadTrustedDigest, live, review, stop));
+            return await ReceiveBoundAsync(pipe, owner, generation, trust.ReadTrustedDigest, Current, Sign, cancellation)
                 .ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
