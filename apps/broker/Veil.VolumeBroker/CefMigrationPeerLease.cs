@@ -71,7 +71,25 @@ internal sealed class CefMigrationPeerLease : IDisposable
         CancellationToken cancellation) =>
         exchange.ReceiveAsync(CefMigrationPipeChannel.Open(pipe),
             () => ownerCurrent() && Current(expectedGeneration, expectedOwner, ownerProcess) && ownerCurrent(),
-            dispatch, cancellation);
+            (request, payload, current, stop) =>
+            {
+                // RunAsClient is valid only after the full message arrived.
+                // The dispatch must use this callback under the owner gate.
+                bool MessageCurrent()
+                {
+                    if (!current()) return false;
+                    try
+                    {
+                        CefProcessTokenObserver.RequireMigrationPipeToken(pipe, peer, owner, token);
+                        return current();
+                    }
+                    catch (Exception error) when (error is not OutOfMemoryException) { return false; }
+                }
+                if (!MessageCurrent())
+                    return Task.FromResult(new CefMigrationWireReply(CefMigrationWireStatus.Refused,
+                        request.Generation).Encode(request));
+                return dispatch(request, payload, MessageCurrent, stop);
+            }, cancellation);
 
     public void Dispose()
     {
