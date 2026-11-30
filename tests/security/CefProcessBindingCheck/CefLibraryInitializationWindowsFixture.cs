@@ -203,23 +203,65 @@ internal static class CefLibraryInitializationWindowsFixture
                             catch (UnauthorizedAccessException) { retired = true; }
                             Check(retired, "Recovery evidence root lifetime remained usable.");
                         }
+                        bool Allowed(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+                            uri.Scheme == "https" && uri.Host == "example.invalid" && uri.UserInfo.Length == 0;
+                        var fixtureTime = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.FromHours(9));
+                        var entries = Enumerable.Range(1, 3).Select(i =>
+                            new PageEntry("Fixture " + i, "https://example.invalid/" + i, fixtureTime.AddMinutes(i))).ToArray();
+                        byte[] Candidate(int generation, bool destructive = false) =>
+                            CefLibraryMigrationPayload.Encode(new((ulong)generation,
+                                new(destructive ? [entries[1]] : entries.Take(generation).ToArray(), [], [])), Allowed);
+                        CefLibraryCommitResult Migrate(CefLibraryProtectedRootLease bound, int generation,
+                            bool destructive = false, bool interrupt = false)
+                        {
+                            var anchor = bound.ReadAnchor();
+                            var payload = Candidate(generation, destructive);
+                            try
+                            {
+                                var request = Veil.Shared.CefMigrationWireRequest.Create(Guid.NewGuid(), store,
+                                    anchor.Generation, (ulong)anchor.Generation, anchor.CopyRecord(), payload);
+                                using var append = profile.AuthorizeLibraryAppend(identity.AccessToken, anchor);
+                                return bound.CommitMigrationFixture(append, request, payload, Allowed, () => true,
+                                    fixture, sid.Value, interruptJournalAfterWrite: interrupt);
+                            }
+                            finally { CryptographicOperations.ZeroMemory(payload); }
+                        }
                         using (var bound = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
                             bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
                         {
                             for (int generation = 1; generation <= 2; generation++)
                             {
-                                using var append = profile.AuthorizeLibraryAppend(identity.AccessToken, bound.ReadAnchor());
-                                Check(bound.CommitFixture(append, "journal bound payload"u8, () => true, fixture, sid.Value,
-                                    withJournal: true) == CefLibraryCommitResult.Committed, "Journal bound commit failed.");
+                                if (generation == 2)
+                                {
+                                    var prior = bound.ReadAnchor();
+                                    Check(Migrate(bound, generation, destructive: true) == CefLibraryCommitResult.Refused &&
+                                        prior.Matches(bound.ReadAnchor()) &&
+                                        Directory.GetFileSystemEntries(layout.LibraryGenerationRoot).Length == 1,
+                                        "Bound migration accepted destructive append.");
+                                }
+                                Check(Migrate(bound, generation) == CefLibraryCommitResult.Committed,
+                                    "Journal bound migration commit failed.");
                                 using var clean = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture,
                                     sid.Value, store, beforeRoot!, () => true);
                                 var record = CefLibraryRecoveryJournalRecord.Parse(clean.ReadRecord()!);
                                 Check(!record.Armed && record.Anchor.Generation == generation &&
                                     record.Anchor.Matches(bound.ReadAnchor()), "Journal successor mismatch.");
                             }
-                            using var interrupted = profile.AuthorizeLibraryAppend(identity.AccessToken, bound.ReadAnchor());
-                            Check(bound.CommitFixture(interrupted, "interrupted journal payload"u8, () => true, fixture, sid.Value,
-                                withJournal: true, interruptJournalAfterWrite: true) == CefLibraryCommitResult.RecoveryRequired,
+                            // Independent authenticated readback of the actual fixture generations.
+                            var lastAnchor = bound.ReadAnchor();
+                            byte[]? read = bound.Key.ReadAnchoredPayload(lastAnchor, beforeRoot!,
+                                Directory.EnumerateFileSystemEntries(layout.LibraryGenerationRoot).Select(path => Path.GetFileName(path)!),
+                                generation => File.ReadAllBytes(Path.Combine(layout.LibraryGenerationRoot,
+                                    CefLibraryGenerationCatalog.Name(generation))));
+                            try
+                            {
+                                Check(read is not null && CefLibraryMigrationPayload.TryDecode(read, Allowed, out var decoded) &&
+                                    decoded is not null && decoded.Revision == 2 &&
+                                    decoded.Data.Bookmarks.SequenceEqual(entries.Take(2)),
+                                    "Bound migration authenticated readback mismatch.");
+                            }
+                            finally { if (read is not null) CryptographicOperations.ZeroMemory(read); }
+                            Check(Migrate(bound, 3, interrupt: true) == CefLibraryCommitResult.RecoveryRequired,
                                 "Journal interruption did not require recovery.");
                         }
                         using var reopened = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
@@ -231,9 +273,8 @@ internal static class CefLibraryInitializationWindowsFixture
                             var armed = CefLibraryRecoveryJournalRecord.Parse(interruptedJournal.ReadRecord()!);
                             Check(armed.Armed && armed.Anchor.Matches(last) && last.Generation == 2, "Interrupted bound journal evidence lost.");
                         }
-                        using (var append = profile.AuthorizeLibraryAppend(identity.AccessToken, last))
-                            Check(reopened.CommitFixture(append, "must not write"u8, () => true, fixture, sid.Value,
-                                withJournal: true) == CefLibraryCommitResult.RecoveryRequired, "Fresh bound commit bypassed journal quarantine.");
+                        Check(Migrate(reopened, 3) == CefLibraryCommitResult.RecoveryRequired,
+                            "Fresh bound migration bypassed journal quarantine.");
                         Check(Directory.GetFileSystemEntries(layout.LibraryGenerationRoot).Length == 2,
                             "Quarantined bound commit modified generation namespace.");
                         reopened.Dispose();
