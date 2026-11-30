@@ -185,6 +185,25 @@ internal static class CefProcessTokenObserver
             before.Token.Restricted, before.Token.AppContainer, administrator);
     }
 
+    // Initial and live launch-custody checks are independent of the
+    // pipe. Message impersonation remains mandatory at peer admission.
+    internal static CefRecoveryAdministratorObservation ObserveReviewAdministratorPrimary(
+        SafeProcessHandle process, ClientIdentity expected)
+    {
+        var before = ObserveRuntimeToken(process, expected);
+        using var primary = OpenQueryToken(process);
+        var inspected = ReadTokenSnapshot(primary, expected, false);
+        using var identity = new WindowsIdentity(primary.DangerousGetHandle());
+        bool administrator = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        var observed = new CefRuntimeTokenSnapshot(inspected.Token, inspected.AuthenticationId,
+            inspected.TokenId, inspected.ModifiedId);
+        CefRuntimeTokenSnapshot.RequireSame(before, observed);
+        CefRuntimeTokenSnapshot.RequireSame(before, ObserveRuntimeToken(process, expected));
+        return new(expected, before.AuthenticationId, before.TokenId, before.ModifiedId,
+            before.Token.IntegrityRid, before.Token.Elevated, before.Token.ElevationType,
+            before.Token.Restricted, before.Token.AppContainer, administrator);
+    }
+
     // Only after a complete message has been read: Windows impersonates
     // the security context of the last message, not a claimed PID or SID.
     internal static void RequireMigrationPipeToken(System.IO.Pipes.NamedPipeServerStream pipe,
