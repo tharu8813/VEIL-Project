@@ -13,6 +13,8 @@ on:
       - 'tests/install/cef-security-update.test.mjs'
       - 'scripts/cef-package-maintenance-plan.mjs'
       - 'tests/install/cef-package-maintenance-plan.test.mjs'
+      - 'scripts/cef-package-removal-plan.mjs'
+      - 'tests/install/cef-package-removal-plan.test.mjs'
       - 'tests/install/cef-candidate-sbom.test.mjs'
       - 'tests/install/cef-candidate.test.ps1'
       - 'scripts/package-cef-nested-smoke.ps1'
@@ -42,7 +44,7 @@ jobs:
         with:
           node-version: '22'
       - name: Synthetic CEF packaging and maintenance contract tests
-        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs
+        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs tests/install/cef-package-removal-plan.test.mjs
       - name: Build pinned CEF smoke hosts
         shell: pwsh
         run: |
