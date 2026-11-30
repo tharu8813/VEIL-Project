@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using System.ComponentModel;
+using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -16,6 +17,7 @@ internal static class CefMigrationLocalEndpoint
     internal const string PipeName = "VEIL.VolumeBroker.LibraryMigration.v1";
     private const uint DataAccess = 0x0012019b;
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     internal static NamedPipeServerStream CreateInstalled(string registeredSid)
     {
         using var impersonated = WindowsIdentity.GetCurrent(true);
@@ -53,6 +55,8 @@ internal static class CefMigrationLocalEndpoint
         finally { LocalFree(security); }
     }
 
+#endif
+
     private static NamedPipeClientStream Connect(string name)
     {
         // Exact data rights; overlapped and SECURITY_SQOS_PRESENT |
@@ -73,10 +77,10 @@ internal static class CefMigrationLocalEndpoint
         catch { handle.Dispose(); throw; }
     }
 
-    // Reuse the retained SCM/service process/image verification. This is
-    // a dormant broker-assembly client; desktop integration is separate.
+    // Reuse the retained SCM/service process/image verification in both
+    // assemblies. The desktop compilation excludes server creation.
     internal static async Task<CefMigrationExchangeResult> SendInstalledAsync(CefMigrationWireRequest request,
-        ReadOnlyMemory<byte> payload, CancellationToken cancellation)
+        ReadOnlyMemory<byte> payload, CancellationToken cancellation, Func<bool>? beforeSend = null)
     {
         using var impersonated = WindowsIdentity.GetCurrent(true);
         using var identity = WindowsIdentity.GetCurrent();
@@ -87,9 +91,10 @@ internal static class CefMigrationLocalEndpoint
         using var pipe = Connect(PipeName);
         using var server = CefRecoveryMaintenanceServerLease.Open(pipe);
         return await new CefMigrationMessageExchange().SendAsync(CefMigrationPipeChannel.Open(pipe),
-            request, payload, () => { server.RequireCurrent(); return true; }, cancellation).ConfigureAwait(false);
+            request, payload, () => { server.RequireCurrent(); return true; }, cancellation, beforeSend).ConfigureAwait(false);
     }
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     // Keep the connected server object alive while the client authenticates
     // the reply. Discard a second message, never dispatch it.
     internal static async Task AwaitClientCloseAsync(NamedPipeServerStream pipe, CancellationToken stop)
@@ -125,9 +130,13 @@ internal static class CefMigrationLocalEndpoint
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern SafePipeHandle CreateNamedPipeW(string name, uint access, uint mode,
         uint instances, uint output, uint input, uint timeout, ref SecurityAttributes security);
+#endif
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern SafePipeHandle CreateFileW(string path, uint access, uint share, IntPtr security,
         uint disposition, uint flags, IntPtr template);
+#if !VEIL_CEF_MIGRATION_CLIENT
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr memory);
+#endif
 }
