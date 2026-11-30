@@ -2595,7 +2595,7 @@ test('registered migration stays dormant and reuses the exact retained journal a
     const end = broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(', start);
     assert.ok(start >= 0 && end > start);
     const bridge = broker.slice(start, end);
-    assert.match(bridge, /request.MatchesPayload\(payload.Span\) && peerCurrent\(\)[\s\S]*?CommitRegisteredLibraryAsync\(expectedGeneration, payload, cancellation,\s*request, allowedUrl, peerCurrent\)/);
+    assert.match(bridge, /request.MatchesPayload\(payload.Span\) && peerCurrent\(\)[\s\S]*?CommitRegisteredLibraryAsync\(expectedGeneration, payload, cancellation,\s*request, Veil.Shared.CefMigrationUrlPolicy.Allowed, peerCurrent\)/);
     assert.match(bridge, /CefLibraryCommitResult.CommittedRecoveryRequired => new Veil.Shared.CefMigrationWireReply\(\s*Veil.Shared.CefMigrationWireStatus.CommittedRecoveryRequired/);
     assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 2);
     assert.equal([...broker.matchAll(/\bAcceptRegisteredMigrationOnceAsync\(/g)].length, 1);
@@ -2656,7 +2656,7 @@ test('migration local endpoint shares the retained owner gate and remains uncall
     assert.match(peer, /bool MessageCurrent\(\)[\s\S]*?RequireMigrationPipeToken\(pipe, peer, owner, token\)[\s\S]*?if \(!MessageCurrent\(\)\)[\s\S]*?dispatch\(request, payload, MessageCurrent, stop\)/);
     assert.equal([...broker.matchAll(/\bAcceptRegisteredMigrationOnceAsync\(/g)].length, 1);
     assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 2);
-    assert.match(broker, /AcceptRegisteredMigrationOnceAsync\([\s\S]*?CreateInstalled\(config.UserSid\)[\s\S]*?WaitForConnectionAsync\(connect.Token\)[\s\S]*?await serial.WaitAsync\(stop\)[\s\S]*?CandidateAuthorityCurrent\(currentGeneration\)[\s\S]*?Native.OpenForWait\(owner, currentHandle\)[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?CefMigrationPeerLease.Open\(pipe, owner, retained, generation\)[\s\S]*?CommitRegisteredMigrationAsync\(generation, request, payload, allowedUrl, current, cancellation\)[\s\S]*?AwaitClientCloseAsync\(pipe, stop\)/);
+    assert.match(broker, /AcceptRegisteredMigrationOnceAsync\([\s\S]*?CreateInstalled\(config.UserSid\)[\s\S]*?WaitForConnectionAsync\(connect.Token\)[\s\S]*?await serial.WaitAsync\(stop\)[\s\S]*?CandidateAuthorityCurrent\(currentGeneration\)[\s\S]*?Native.OpenForWait\(owner, currentHandle\)[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?CefMigrationPeerLease.Open\(pipe, owner, retained, generation\)[\s\S]*?CommitRegisteredMigrationAsync\(generation, request, payload, current, cancellation\)[\s\S]*?AwaitClientCloseAsync\(pipe, stop\)/);
     assert.match(broker, /migration is not null && \(allowedUrl is null \|\| peerCurrent is null \|\| !migration.MatchesPayload\(payload.Span\)\)/);
     assert.match(broker, /CandidateAuthorityCurrent\(expectedGeneration\) &&\s*\(migration is null \|\| \(peerCurrent!\(\) && ReferenceEquals\(unlockOwner, expectedGeneration\)\)\)[\s\S]*?coordinator.CommitOwnedUnderGate\(IdleOwner, current =>/);
     assert.doesNotMatch(protocol, /AcceptRegisteredMigration|CefMigrationLocalEndpoint|CommitRegisteredMigration/);
@@ -2691,4 +2691,36 @@ test('desktop migration client reuses service verification without broker mutati
     assert.match(publisher, /ReferenceEquals\(binding, expected\)[\s\S]*?Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?await transport\(request, payload, cancellation, BeforeSend\)[\s\S]*?result.RequestAttempted \? Uncertain\(\) : Refused\(\)/);
     assert.match(fixture, /Source observed outside owner thread[\s\S]*?Async migration blocked or completed before receipt[\s\S]*?Concurrent confirmation admitted[\s\S]*?Async candidate was not cleared[\s\S]*?Consumed async preview retried/);
     assert.match(program, /await CefMigrationAsyncPublisherTests.RunAsync\(\);/);
+});
+
+
+test('registered migration requires independent exact approval and fixed metadata URL policy before protected writes', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const generation = await readFile('apps/broker/Veil.VolumeBroker/CefSessionObservationPolicy.cs', 'utf8');
+    const approval = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApproval.cs', 'utf8');
+    const lease = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApprovalLease.cs', 'utf8');
+    const policy = await readFile('apps/shared/CefMigrationUrlPolicy.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const desktop = await readFile('apps/desktop/Veil.Desktop.csproj', 'utf8');
+    const windows = await readFile('tests/security/CefProcessBindingCheck/CefMigrationApprovalWindowsTests.cs', 'utf8');
+    const portable = await readFile('tests/security/NetworkPolicyCheck/CefMigrationApprovalPolicyTests.cs', 'utf8');
+    assert.match(generation, /class CefAuthenticatedGeneration[\s\S]*?MigrationApprovalGeneration \{ get; \} = Guid.NewGuid\(\)/);
+    assert.match(approval, /OwnerDigest\(ClientIdentity owner, Guid generation\)[\s\S]*?hash.AppendData\(generation.ToByteArray\(\)\)/);
+    assert.match(approval, /SHA256.HashData\(request.CopyRecord\(\).AsSpan\(24\)\)/);
+    assert.match(approval, /Expiry > now.UtcTicks && Expiry - now.UtcTicks <= TimeSpan.FromMinutes\(5\).Ticks[\s\S]*?FixedTimeEquals\(bytes.AsSpan\(24, 32\), CandidateDigest\(request\)\)[\s\S]*?FixedTimeEquals\(bytes.AsSpan\(56, 32\), OwnerDigest\(owner, generation\)\)/);
+    assert.match(lease, /ClaimInstalled\([\s\S]*?RequireService\(\);[\s\S]*?ClaimCore\(Path.Combine\(Environment.GetFolderPath\(Environment.SpecialFolder.CommonApplicationData\),\s*"VEIL"\)/);
+    assert.match(lease, /FileMode.Open, FileAccess.Read, FileShare.Read[\s\S]*?CefMigrationApproval.Parse\(exact\)[\s\S]*?record.Matches\(request, owner, generation, DateTimeOffset.UtcNow\)[\s\S]*?record.Id.ToString\("N"\)[\s\S]*?FileMode.CreateNew[\s\S]*?claim.Write\(claimed\);\s*claim.Flush\(flushToDisk: true\);[\s\S]*?lease.RequireCurrent\(\)/);
+    assert.match(lease, /Native.RequireCanonicalSingleLinkImage[\s\S]*?DiscretionaryAclProtected[\s\S]*?common.AccessMask != 0x1f01ff/);
+    assert.match(lease, /internal void RequireCurrent\(\)[\s\S]*?record.Matches\(request, owner, generation, DateTimeOffset.UtcNow\)[\s\S]*?ReadExact\(approval, approvalPath[\s\S]*?ReadExact\(claim, claimPath[\s\S]*?catch \{ retired = true; throw; \}/);
+    assert.doesNotMatch(lease, /File.Delete|FileMode.OpenOrCreate|FileMode.Create,|Directory.CreateDirectory/);
+    assert.match(policy, /authority.IndexOfAny\('@', '%'\) >= 0[\s\S]*?value < 32 \|\| value == 127[\s\S]*?uri.IsWellFormedOriginalString\(\)[\s\S]*?uri.UserInfo.Length == 0/);
+    assert.doesNotMatch(policy, /Dns\.|HttpClient|Socket|File\.|Navigate\(/);
+    assert.match(broker, /AcceptRegisteredMigrationOnceAsync\(CancellationToken stop\)/);
+    assert.match(broker, /request, Veil.Shared.CefMigrationUrlPolicy.Allowed, peerCurrent\)/);
+    assert.match(broker, /coordinator.CommitOwnedUnderGate\(IdleOwner, current =>[\s\S]*?migration.MatchesPayload\(owned\)[\s\S]*?CefLibraryMigrationPayload.TryDecode\(owned, allowedUrl!, out _\)[\s\S]*?CefMigrationApprovalLease.ClaimInstalled\(migration, owner,\s*authority.MigrationApprovalGeneration, current\)[\s\S]*?using var approval = claimed;[\s\S]*?approval.RequireCurrent\(\)[\s\S]*?CefRegisteredProfileLease.OpenInstalled[\s\S]*?profile.CommitMigration\(token, migration, owned, allowedUrl!, Current\)/);
+    assert.equal([...broker.matchAll(/CefMigrationApprovalLease.ClaimInstalled\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/\bAcceptRegisteredMigrationOnceAsync\(/g)].length, 1);
+    assert.doesNotMatch(protocol + desktop, /CefMigrationApprovalLease|CefMigrationApproval.cs|MigrationApprovalGeneration/);
+    assert.match(windows, /partial[\s\S]*?revoked[\s\S]*?Consumed migration claim overwritten/);
+    assert.match(portable, /New unlock reused old approval[\s\S]*?Expired approval accepted[\s\S]*?Tampered candidate approved/);
 });
