@@ -120,7 +120,7 @@ function Read-VeilPreflightPackageEvidence([string]$Root,[string]$CefEvidence,[s
     if ($cms.SignerInfos.Count -ne 1 -or $cms.SignerInfos[0].DigestAlgorithm.Value -ne '2.16.840.1.101.3.4.2.1') { throw 'Invalid package CMS signer.' }
     $cms.CheckSignature($false)
     if ($cms.SignerInfos[0].Certificate.Thumbprint -ne $Thumbprint) { throw 'Package signer mismatch.' }
-    $manifest = [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json
+    $manifest = ConvertFrom-VeilCefSignedJson $bytes
     $kind = if ($Diagnostic) { 'cef-diagnostic-vm-package' } else { 'cef-preflight-vm-package' }
     $configuration = if ($Diagnostic) { 'CefDiagnostic' } else { 'CefPreflight' }
     Assert-VeilCefExactObjectFields $manifest @('kind','format','architecture','configuration','sourceCommit','installable','startupEnabled','files')
