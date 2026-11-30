@@ -306,6 +306,39 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         finally { retired = true; }
     }
 
+    // Read-only joint review preparation; both registrations, owner token,
+    // protected profile and journal are retained for the synchronous scope.
+    internal T WithMigrationObservations<T>(CefProcessTokenObserver.LaunchTokenLease token,
+        Func<bool> transactionCurrent, Func<Func<CefMigrationObservedPair>, T> inspect)
+    {
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                token.RequireCurrent();
+                return transactionCurrent();
+            }
+            if (!Current()) throw new UnauthorizedAccessException("Joint migration authority unavailable.");
+            using var library = CefLibraryRegistrationLease.OpenInstalled(volumeId, volumeGuid, registeredRoot, Current);
+            using var root = library.OpenExistingRoot();
+            return token.WithLibraryRecoveryToken<T>((access, checkToken) =>
+            {
+                bool Bound()
+                {
+                    if (!Current() || !checkToken()) return false;
+                    library.RequireCurrent();
+                    return Current() && checkToken();
+                }
+                var result = root.WithMigrationObservationsInstalled(profile, access, Bound, inspect);
+                if (!Bound()) throw new UnauthorizedAccessException("Joint migration authority changed.");
+                return result;
+            });
+        }
+        finally { retired = true; }
+    }
+
     // Detached, read-only evidence export. The registered profile and
     // root remain operation-local; no key or registration bytes escape.
     internal CefLibraryRecoveryReviewExport? ExportLibraryRecoveryReview(
