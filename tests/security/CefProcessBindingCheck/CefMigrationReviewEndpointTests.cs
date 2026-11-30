@@ -94,7 +94,7 @@ internal static class CefMigrationReviewEndpointTests
                 using var peer = await open;
                 if (mode == "revoked") live = false;
                 var send = peer.SendAsync(owner, mode == "wrong-generation" ? Guid.NewGuid() : generation,
-                    package, () => trusted, deadline.Token, includeContext: true);
+                    package, () => trusted, deadline.Token);
                 // Close promptly on refusal to unblock the other role.
                 var completed = await Task.WhenAny(send, receive);
                 if (completed == receive && !await receive) client.Dispose();
