@@ -23,9 +23,17 @@ internal sealed class TabbedDevelopmentHost
         internal readonly CefDevelopmentEngine Engine = new();
         internal bool IsFixture { get; }
         internal ChromePreferences Preferences { get; private set; } = new();
-        internal bool CanAddView => hosts.Sum(host => host.tabs.Count + host.retired.Count) < CefNative.VeilCefViewLimit() &&
-            CefNative.VeilCefLiveViewCount() < CefNative.VeilCefViewLimit();
-        internal bool CanOpenWindow => hosts.Count < WindowLimit && CanAddView;
+        internal bool CanAddView
+        {
+            get
+            {
+                var limit = CefNative.VeilCefViewLimit();
+                return hosts.Sum(host => host.tabs.Count + host.retired.Count) < limit &&
+                    CefNative.VeilCefLiveViewCount() < limit;
+            }
+        }
+        internal bool HasWindowSlot => hosts.Count < WindowLimit;
+        internal bool CanOpenWindow => HasWindowSlot && CanAddView;
         private readonly TabbedDevelopmentHost root;
 
         internal DevelopmentSession(string? fixture)
@@ -106,6 +114,8 @@ internal sealed class TabbedDevelopmentHost
         internal string InternalAnchorSource = "";
         internal ulong InternalAnchorNavigation;
         internal string LastSource = "";
+        internal bool TitleRefreshPending = true;
+        internal long NextTitleRefresh;
         internal string Status = "";
         internal NavigationDiagnostic? NetworkDiagnostic;
         internal ulong PendingNavigationId;
@@ -467,6 +477,10 @@ internal sealed class TabbedDevelopmentHost
         {
             if (CurrentTabOwner(tab) is { } owner && ReferenceEquals(owner.active, tab))
                 owner.InvalidateFindUi();
+        };
+        view.TitleChanged += (_, _) =>
+        {
+            if (CurrentTabOwner(tab) is not null) tab.TitleRefreshPending = true;
         };
         view.ProcessFailed += (_, failure) => CurrentTabOwner(tab)?.OnTabProcessFailed(tab, failure);
     }
@@ -1373,6 +1387,7 @@ internal sealed class TabbedDevelopmentHost
         tab.View.InvalidateFixtureLoginContext();
         ShowFindBar(false);
         tab.InternalPage = url;
+        tab.TitleRefreshPending = true;
         tab.Header.Content = url is not null ? InternalTitle(url) :
             tab.View.DocumentTitle is { Length: > 0 } title ? title : "New tab";
         Select(tab);
@@ -2094,6 +2109,7 @@ internal sealed class TabbedDevelopmentHost
             tab.View.Navigate(requested);
             ClearInternalTrail(tab);
             tab.Header.Content = "New tab";
+            tab.TitleRefreshPending = true;
             Select(tab);
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException)
@@ -2173,8 +2189,11 @@ internal sealed class TabbedDevelopmentHost
         fullscreenToggle.IsEnabled = !shuttingDown;
         RefreshBookmarkControls();
         RefreshHistoryControls();
-        add.IsEnabled = !shuttingDown && session.CanAddView;
-        newWindow.IsEnabled = CanUseWindowShortcut && session.CanOpenWindow;
+        // One current capacity observation for both buttons; commands still
+        // recheck the authoritative live capacity when invoked.
+        bool canAddView = !shuttingDown && session.CanAddView;
+        add.IsEnabled = canAddView;
+        newWindow.IsEnabled = CanUseWindowShortcut && session.HasWindowSlot && canAddView;
         // Read the selected live view only. A denial is informational, not
         // a deferred popup request or a permission to replay the target URL.
         uint blocked = nativeLive && !shuttingDown ? CefNative.VeilCefPopupsBlocked(active!.View.NativeHandle) : 0;
@@ -2185,8 +2204,25 @@ internal sealed class TabbedDevelopmentHost
         networkNotice.Visibility = networkNotice.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    // The CEF pump and close checks still run every tick. Title callbacks
+    // only mark the tab dirty, with a bounded fallback for missed callbacks
+    // (including those occurring before the HWND is initialized).
+    private static readonly long TitleRefreshInterval = Math.Max(1L, System.Diagnostics.Stopwatch.Frequency / 4);
+
+    private bool RefreshTabTitle(Tab tab, long now)
+    {
+        if (!AcceptTabEvent(tab) || tab.InternalPage is not null || tab.View.NativeHandle == 0 ||
+            (!tab.TitleRefreshPending && now < tab.NextTitleRefresh)) return false;
+        tab.TitleRefreshPending = false;
+        tab.NextTitleRefresh = now + TitleRefreshInterval;
+        if (tab.View.DocumentTitle is { Length: > 0 } title && !Equals(tab.Header.Content, title))
+            tab.Header.Content = title;
+        return true;
+    }
+
     private void Tick()
     {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
         foreach (var tab in tabs.ToArray())
         {
             if (tab.Closing && CefNative.VeilCefReadyToClose(tab.ClosingId) != 0)
@@ -2211,8 +2247,7 @@ internal sealed class TabbedDevelopmentHost
                 }
                 continue;
             }
-            if (!tab.Closing && tab.InternalPage is null && tab.View.DocumentTitle is { Length: > 0 } title)
-                tab.Header.Content = title;
+            RefreshTabTitle(tab, now);
         }
         retired.RemoveAll(id => CefNative.VeilCefClosed(id) != 0);
         if (shuttingDown && tabs.Count == 0 && retired.Count == 0)
@@ -2300,6 +2335,18 @@ internal sealed class TabbedDevelopmentHost
                 popupNotice.Visibility != Visibility.Collapsed ||
                 CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
             Log("Tab selection preserved both native identities and active address");
+            // Deterministic scheduling probe, not a CPU benchmark.
+            long titleNow = System.Diagnostics.Stopwatch.GetTimestamp();
+            first.TitleRefreshPending = true;
+            if (!RefreshTabTitle(first, titleNow) || RefreshTabTitle(first, titleNow) ||
+                RefreshTabTitle(first, titleNow + TitleRefreshInterval - 1) ||
+                !RefreshTabTitle(first, titleNow + TitleRefreshInterval) ||
+                !Equals(first.Header.Content, "TAB_FIRST"))
+            { Fail(); return; }
+            first.TitleRefreshPending = true;
+            if (!RefreshTabTitle(first, titleNow) || !Equals(first.Header.Content, "TAB_FIRST"))
+            { Fail(); return; }
+            Log("Idle title refresh skipped unchanged intervals and retained dirty and fallback reads");
             address.Text = "veil://settings";
             NavigateAddress();
             if (second.InternalPage != "veil://settings" || internalPanel.Visibility != Visibility.Visible ||
@@ -2307,6 +2354,11 @@ internal sealed class TabbedDevelopmentHost
                 !reload.IsEnabled || !back.IsEnabled || forward.IsEnabled || CanBookmark(second) ||
                 second.View.NativeHandle != secondId || second.View.Source != Url("/tabs-second"))
             { Fail(); return; }
+            second.TitleRefreshPending = true;
+            if (RefreshTabTitle(second, titleNow) || !second.TitleRefreshPending ||
+                !Equals(second.Header.Content, "Settings"))
+            { Fail(); return; }
+            Log("Internal route title protected from native title refresh");
             address.Text = "veil://settings?unexpected=1";
             NavigateAddress();
             if (second.InternalPage != "veil://settings" || InternalTitle("VEIL://settings") is not null ||
