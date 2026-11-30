@@ -6,7 +6,6 @@ namespace Veil.Desktop;
 
 // Detached publication rehearsal only. An installed adapter must independently
 // authenticate the anchor, snapshot, owner and exact successor under its broker gate.
-internal sealed record CefMigrationDestinationBinding(int Generation, CefLibraryMigrationSnapshot Snapshot);
 internal enum CefMigrationPublicationResult { Refused, Committed, RecoveryRequired, CommittedRecoveryRequired }
 internal sealed record CefMigrationPublicationReceipt(CefMigrationDestinationBinding Expected,
     int Generation, CefMigrationPublicationResult Result);
