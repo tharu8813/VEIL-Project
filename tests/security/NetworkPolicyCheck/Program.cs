@@ -1350,6 +1350,7 @@ Console.WriteLine("PASS: exact-volume preflight cleanup, command refusal and det
 }
 
 CefLibraryMigrationProjectionTests.Run();
+CefLibraryMigrationStoreTests.Run();
 CefLibraryCommitTests.Run();
 CefLibraryRecoveryEvidenceTests.Run();
 CefLibraryRecoveryClaimTests.Run();
