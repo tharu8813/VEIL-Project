@@ -334,6 +334,20 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
             check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check));
     }
 
+    // Dormant registered migration path: same pinned root, append access,
+    // independently protected journal and machine writer exclusion as CommitInstalled.
+    internal CefLibraryCommitResult CommitMigrationInstalled(CefProtectedProfileLease.LibraryAppendAccess access,
+        Veil.Shared.CefMigrationWireRequest request, ReadOnlySpan<byte> payload,
+        Func<string, bool> allowedUrl, Func<bool> transactionCurrent)
+    {
+        RequireServiceIdentity();
+        return CommitBound(access, payload, transactionCurrent,
+            (expected, published, check) => CefLibraryAnchorRegistryReader.AdvanceExisting(expected, blob,
+                Key, published, check) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check),
+            request, allowedUrl);
+    }
+
 #if VEIL_CEF_PROFILE_ACCESS_TEST
     internal CefLibraryCommitResult CommitFixture(CefProtectedProfileLease.LibraryAppendAccess access,
         ReadOnlySpan<byte> payload, Func<bool> transactionCurrent, Guid fixture, string sid,
@@ -353,7 +367,8 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
 
     private CefLibraryCommitResult CommitBound(CefProtectedProfileLease.LibraryAppendAccess access,
         ReadOnlySpan<byte> payload, Func<bool> transactionCurrent, AdvanceBoundAnchor advance,
-        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease>? openJournal)
+        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease>? openJournal,
+        Veil.Shared.CefMigrationWireRequest? migration = null, Func<string, bool>? allowedUrl = null)
     {
         ArgumentNullException.ThrowIfNull(access);
         ArgumentNullException.ThrowIfNull(transactionCurrent);
@@ -381,6 +396,18 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
             using var journal = openJournal(Current);
             var expected = ReadAnchor();
             using var storage = new BoundCommitStorage(this, access, expected, Current, advance);
+            if (migration is not null)
+            {
+                if (allowedUrl is null) throw new InvalidOperationException("Missing broker migration URL policy.");
+                receipt = CefMigrationOwnedCommit.CommitBound(migration, payload, Key, expected, blob,
+                    storage, journal, allowedUrl, Current);
+                if (receipt is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired)
+                {
+                    retired = true;
+                    key?.Revoke();
+                }
+                return receipt;
+            }
             receipt = new CefLibraryJournalCommit().Run(Key, expected, blob, payload, storage, journal, Current) switch
             {
                 CefLibraryJournalCommitResult.Refused => CefLibraryCommitResult.Refused,
