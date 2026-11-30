@@ -315,6 +315,33 @@ internal sealed class CefProtectedDirectoryLease : IDisposable
             RequireSameIdentity(handle, observed);
         }
 
+        // Read-only data handle, under the caller's verified user token.
+        // No write/delete sharing, no link following, exact retained identity.
+        internal FileStream OpenReadOnly()
+        {
+            var source = CreateFileW(path, 0x80000000, FileShare.Read, IntPtr.Zero,
+                FileMode.Open, 0x00200000, IntPtr.Zero);
+            if (source.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                source.Dispose();
+                throw new Win32Exception(error, "Legacy state read refused.");
+            }
+            try
+            {
+                RequireRegularFile(source, path, volume);
+                RequireSameIdentity(handle, source);
+                return new FileStream(source, FileAccess.Read);
+            }
+            catch { source.Dispose(); throw; }
+        }
+
+        internal void RequireReadHandle(FileStream source)
+        {
+            RequireRegularFile(source.SafeFileHandle, path, volume);
+            RequireSameIdentity(handle, source.SafeFileHandle);
+        }
+
         public void Dispose() => handle.Dispose();
     }
 
