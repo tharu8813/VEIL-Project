@@ -312,7 +312,7 @@ internal static class CefLibraryCommitTests
         bool Allowed(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
             uri.Scheme == "http" && uri.Host == "localhost" && uri.Port == 12345 && uri.UserInfo.Length == 0;
         foreach (string fault in new[] { "", "cancel", "changed", "foreign", "denied", "retired",
-            "stage", "anchor-refuse", "late-source", "lost-receipt", "wrong-receipt",
+            "stage", "anchor-refuse", "late-source", "lost-receipt", "wrong-receipt", "wrong-generation",
             "committed-recovery", "retire-committed", "clean-refusal", "forged-preview" })
         {
             var storeId = Guid.NewGuid();
@@ -359,6 +359,7 @@ internal static class CefLibraryCommitTests
                         _ => Veil.Desktop.CefMigrationPublicationResult.RecoveryRequired
                     };
                     if (fault == "wrong-receipt") return new(expected with { }, storage.Anchor.Generation, mapped);
+                    if (fault == "wrong-generation") return new(expected, 0, mapped);
                     if (fault == "committed-recovery" && mapped == Veil.Desktop.CefMigrationPublicationResult.Committed)
                         mapped = Veil.Desktop.CefMigrationPublicationResult.CommittedRecoveryRequired;
                     return new(expected, storage.Anchor.Generation, mapped);
@@ -372,13 +373,13 @@ internal static class CefLibraryCommitTests
                 {
                     "" or "retire-committed" or "forged-preview" => Veil.Desktop.CefMigrationPublicationResult.Committed,
                     "committed-recovery" => Veil.Desktop.CefMigrationPublicationResult.CommittedRecoveryRequired,
-                    "stage" or "anchor-refuse" or "late-source" or "lost-receipt" or "wrong-receipt" =>
+                    "stage" or "anchor-refuse" or "late-source" or "lost-receipt" or "wrong-receipt" or "wrong-generation" =>
                         Veil.Desktop.CefMigrationPublicationResult.RecoveryRequired,
                     _ => Veil.Desktop.CefMigrationPublicationResult.Refused
                 };
                 bool noWriter = fault is "cancel" or "changed" or "foreign" or "denied" or "retired";
                 bool anchored = fault is "" or "retire-committed" or "forged-preview" or "committed-recovery" or
-                    "lost-receipt" or "wrong-receipt";
+                    "lost-receipt" or "wrong-receipt" or "wrong-generation";
                 Check(result == expected && calls == (noWriter ? 0 : 1) &&
                     storage.Anchor.Generation == (anchored ? 1 : 0), "publication result: " + fault);
                 Check(boundary.Confirm(preview!, () => source, Publish) ==
@@ -398,6 +399,57 @@ internal static class CefLibraryCommitTests
                 }
             }
             finally { CryptographicOperations.ZeroMemory(root); }
+        }
+        // A nonempty anchored destination must survive the next append, including revision.
+        var existing = new Veil.Desktop.PageEntry("existing", "http://localhost:12345/existing", time.AddDays(-1));
+        var originalBaseline = new Veil.Desktop.CefLibraryMigrationSnapshot(7, new([existing], [], []));
+        byte[] initialPayload = Veil.Desktop.CefLibraryMigrationPayload.Encode(originalBaseline, Allowed);
+        byte[] initialRoot = RandomNumberGenerator.GetBytes(32);
+        byte[] initialBlob = "migration-nonempty-fixture-root"u8.ToArray();
+        var initialStoreId = Guid.NewGuid();
+        try
+        {
+            var genesis = CefLibraryAnchorState.CreateGenesis(initialStoreId, initialBlob);
+            using var key = CefLibraryKeyLease.Open(initialStoreId, initialRoot, () => true);
+            var storage = new Storage(genesis, key);
+            Check(new CefLibraryCommitTransaction().Commit(key, genesis, initialBlob, initialPayload, storage,
+                () => true) == CefLibraryCommitResult.Committed, "baseline commit failed");
+            var anchor = storage.Anchor;
+            var firstRecord = key.Decode(1, genesis.CopyAnchor().Tag, storage.Files[1]);
+            try
+            {
+                Check(Veil.Desktop.CefLibraryMigrationPayload.TryDecode(firstRecord.Payload, Allowed, out var decoded)
+                    && decoded is not null, "baseline decode failed");
+                var binding = new Veil.Desktop.CefMigrationDestinationBinding(1, decoded!);
+                var boundary = new Veil.Desktop.CefLibraryMigrationPublication(binding, Allowed,
+                    () => anchor.Matches(storage.Anchor) ? binding : null, () => true);
+                Check(boundary.Preview(original, out var preview) == Veil.Desktop.CefMigrationPreviewStatus.Ready &&
+                    preview is { DestinationRevision: 7, ResultBookmarks: 2 }, "nonempty preview mismatch");
+                var result = boundary.Confirm(preview!, () => original, (expected, bytes, current) =>
+                {
+                    Check(new CefLibraryCommitTransaction().Commit(key, anchor, initialBlob, bytes, storage, current)
+                        == CefLibraryCommitResult.Committed, "second generation commit failed");
+                    return new(expected, storage.Anchor.Generation, Veil.Desktop.CefMigrationPublicationResult.Committed);
+                });
+                Check(result == Veil.Desktop.CefMigrationPublicationResult.Committed &&
+                    storage.Anchor.Generation == 2, "successor receipt mismatch");
+                var secondRecord = key.Decode(2, anchor.CopyAnchor().Tag, storage.Files[2]);
+                try
+                {
+                    Check(Veil.Desktop.CefLibraryMigrationPayload.TryDecode(secondRecord.Payload, Allowed, out var merged)
+                        && merged is not null && merged.Revision == 8 &&
+                        merged.Data.Bookmarks.SequenceEqual(new[] { existing, entry }) &&
+                        merged.Data.History.SequenceEqual(original.History) &&
+                        merged.Data.Folders.SequenceEqual(original.Folders), "existing data lost");
+                }
+                finally { CryptographicOperations.ZeroMemory(secondRecord.Payload); }
+            }
+            finally { CryptographicOperations.ZeroMemory(firstRecord.Payload); }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(initialRoot);
+            CryptographicOperations.ZeroMemory(initialPayload);
         }
         Console.WriteLine("PASS: migration publication binds preview, destination and durable receipt");
     }
