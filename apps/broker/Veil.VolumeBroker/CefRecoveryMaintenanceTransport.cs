@@ -12,6 +12,7 @@ namespace Veil.VolumeBroker;
 internal static class CefRecoveryMaintenanceTransport
 {
     internal const string PipeName = "VEIL.VolumeBroker.RecoveryMaintenance.v1";
+    internal const string ReviewPipeName = "VEIL.VolumeBroker.LibraryMigrationReview.v1";
     // Administrator data access excludes FILE_CREATE_PIPE_INSTANCE (0x4).
     private const string Descriptor = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;BA)";
     private const uint Duplex = 3, First = 0x00080000, Overlapped = 0x40000000;
@@ -30,7 +31,32 @@ internal static class CefRecoveryMaintenanceTransport
         return Create(PipeName, Descriptor);
     }
 
+    // Separate administrator-only endpoint; no normal owner SID grant.
+    internal static NamedPipeServerStream CreateReviewInstalled()
+    {
+        using var impersonated = WindowsIdentity.GetCurrent(true);
+        using var identity = WindowsIdentity.GetCurrent();
+        string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "VEIL", "Broker", "Veil.VolumeBroker.exe");
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != Architecture.X64 ||
+            RuntimeInformation.ProcessArchitecture != Architecture.X64 || impersonated is not null ||
+            !identity.IsSystem || !string.Equals(Environment.ProcessPath, installed, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Installed review service identity required.");
+        return Create(ReviewPipeName, Descriptor);
+    }
+
 #if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal static string ReviewFixtureName(Guid fixture) => fixture != Guid.Empty
+        ? "VEIL.LibraryMigrationReview.Fixture." + fixture.ToString("N")
+        : throw new ArgumentException("Invalid review fixture.");
+
+    internal static NamedPipeServerStream CreateReviewFixture(Guid fixture)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return Create(ReviewFixtureName(fixture),
+            Descriptor + "(A;;0x0012019b;;;" + identity.User!.Value + ")");
+    }
+
     internal static NamedPipeServerStream CreateFixture(Guid fixture)
     {
         if (fixture == Guid.Empty) throw new ArgumentException("Invalid maintenance pipe fixture.");
