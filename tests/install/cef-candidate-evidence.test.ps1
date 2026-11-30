@@ -106,24 +106,31 @@ try {
         # Use raw signed bytes: JSON object serialization would erase duplicates.
         $raw = [Text.Encoding]::UTF8.GetString($original)
         $rawCases = @(
-            $raw.Insert($raw.IndexOf('{') + 1,'"startupEnabled":true,'),
-            $raw.Insert($raw.IndexOf('{') + 1,'"StartupEnabled":true,'),
-            $raw.Insert($raw.IndexOf('{') + 1,'"\u0073tartupEnabled":true,'),
-            $raw.Insert($raw.IndexOf('{') + 1,'"installable":false,'),
-            $raw.Insert($raw.IndexOf('{',$raw.IndexOf('"files"')) + 1,'"bytes":1,'),
-            $raw.Replace('"startupEnabled"','"startup\u0045nabled"'),
-            ([regex]::Replace($raw,'("format"\s*:\s*)1','${1}1.0')),
-            ([regex]::Replace($raw,'("format"\s*:\s*)1','${1}01')),
-            ([regex]::Replace($raw,'("format"\s*:\s*)1','${1}1e0')),
-            ('/* comment */'+$raw),
-            $raw.Insert($raw.LastIndexOf('}'),','),
-            ($raw+'{}'),
-            ([string][char]0xfeff+$raw),
-            ('['+$raw+']')
+            @{ name='duplicate-startup'; text=($raw.Insert($raw.IndexOf('{') + 1,'"startupEnabled":true,')) },
+            @{ name='case-variant-startup'; text=($raw.Insert($raw.IndexOf('{') + 1,'"StartupEnabled":true,')) },
+            @{ name='escaped-duplicate-startup'; text=($raw.Insert($raw.IndexOf('{') + 1,'"\u0073tartupEnabled":true,')) },
+            @{ name='duplicate-installable'; text=($raw.Insert($raw.IndexOf('{') + 1,'"installable":false,')) },
+            @{ name='nested-duplicate-bytes'; text=($raw.Insert($raw.IndexOf('{',$raw.IndexOf('"files"')) + 1,'"bytes":1,')) },
+            @{ name='escaped-key'; text=($raw.Replace('"startupEnabled"','"startup\u0045nabled"')) },
+            @{ name='fractional-number'; text=(([regex]::Replace($raw,'("format"\s*:\s*)1','${1}1.0'))) },
+            @{ name='leading-zero'; text=(([regex]::Replace($raw,'("format"\s*:\s*)1','${1}01'))) },
+            @{ name='exponent-number'; text=(([regex]::Replace($raw,'("format"\s*:\s*)1','${1}1e0'))) },
+            @{ name='comment'; text=(('/* comment */'+$raw)) },
+            @{ name='trailing-comma'; text=($raw.Insert($raw.LastIndexOf('}'),',')) },
+            @{ name='concatenated-object'; text=(($raw+'{}')) },
+            @{ name='utf8-bom'; text=(([string][char]0xfeff+$raw)) },
+            @{ name='array-root'; text=(('['+$raw+']')) }
         )
-        foreach ($badJson in $rawCases) {
-            if ($badJson -ceq $raw) { throw 'Raw JSON mutation did not change input.' }
-            Write-SyntheticSignedBytes ([Text.UTF8Encoding]::new($false).GetBytes($badJson))
+        $originalBytesId = [Convert]::ToBase64String($original)
+        foreach ($case in $rawCases) {
+            $badBytes = [Text.UTF8Encoding]::new($false,$true).GetBytes([string]$case.text)
+            # PowerShell string comparison is culture-sensitive even with -ceq.
+            # Compare exact bytes, including the otherwise ignorable BOM.
+            if ([string]::Equals([Convert]::ToBase64String($badBytes),$originalBytesId,[StringComparison]::Ordinal)) {
+                throw ('Raw JSON mutation did not change bytes: ' + $case.name)
+            }
+            Write-Host ('Testing raw signed JSON rejection: ' + $case.name)
+            Write-SyntheticSignedBytes $badBytes
             Reject { Verify }
             Reject { Plan }
         }
