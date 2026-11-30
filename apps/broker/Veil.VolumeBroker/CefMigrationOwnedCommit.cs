@@ -92,51 +92,50 @@ internal sealed class CefMigrationOwnedCommit(CefLibraryCommitCoordinator coordi
         try
         {
             if (!current() || key.IsRevoked) return CefLibraryCommitResult.Refused;
-        // Compare against independent broker observations before
-        // decoding any baseline or requesting a write.
-        if (!expected.Matches(storage.ReadAnchor()))
-            return CefLibraryCommitResult.RecoveryRequired;
-        // A missing, armed or foreign journal is never a clean baseline.
-        var journalBytes = journal.ReadRecord();
-        if (journalBytes is null) return CefLibraryCommitResult.RecoveryRequired;
-        var clean = CefLibraryRecoveryJournalRecord.Parse(journalBytes);
-        if (clean.Armed || !expected.Matches(clean.Anchor))
-            return CefLibraryCommitResult.RecoveryRequired;
-        if (!current()) return CefLibraryCommitResult.Refused;
-        payload = key.ReadAnchoredPayload(expected, protectedRoot,
-            storage.ReadNames(), storage.ReadOwnedGeneration);
-        CefLibraryMigrationSnapshot baseline;
-        if (expected.Generation == 0)
-        {
-            if (payload is not null) return CefLibraryCommitResult.RecoveryRequired;
-            baseline = new(0, new([], [], []));
-        }
-        else
-        {
-            if (payload is null ||
-                !CefLibraryMigrationPayload.TryDecode(payload, allowedUrl, out var decoded) ||
-                decoded is null) return CefLibraryCommitResult.RecoveryRequired;
-            baseline = decoded;
-        }
-        if (!expected.Matches(storage.ReadAnchor()))
-            return CefLibraryCommitResult.RecoveryRequired;
-        if (!current()) return CefLibraryCommitResult.Refused;
-        var replyBytes = new CefMigrationWireCommit().ExecuteJournaled(request, candidate, key,
-            expected, baseline.Revision, protectedRoot, storage, journal,
-            (bytes, revision) => revision == baseline.Revision &&
-                CefMigrationCandidatePolicy.IsAppend(baseline, bytes, allowedUrl), current);
-        return CefMigrationWireReply.Parse(request, replyBytes).Status switch
-        {
-            CefMigrationWireStatus.Refused => CefLibraryCommitResult.Refused,
-            CefMigrationWireStatus.Committed => CefLibraryCommitResult.Committed,
-            CefMigrationWireStatus.CommittedRecoveryRequired => CefLibraryCommitResult.CommittedRecoveryRequired,
-            _ => CefLibraryCommitResult.RecoveryRequired
-        };
+            // Compare against independent broker observations before
+            // decoding any baseline or requesting a write.
+            if (!expected.Matches(storage.ReadAnchor()))
+                return CefLibraryCommitResult.RecoveryRequired;
+            // A missing, armed or foreign journal is never a clean baseline.
+            var journalBytes = journal.ReadRecord();
+            if (journalBytes is null) return CefLibraryCommitResult.RecoveryRequired;
+            var clean = CefLibraryRecoveryJournalRecord.Parse(journalBytes);
+            if (clean.Armed || !expected.Matches(clean.Anchor))
+                return CefLibraryCommitResult.RecoveryRequired;
+            if (!current()) return CefLibraryCommitResult.Refused;
+            payload = key.ReadAnchoredPayload(expected, protectedRoot,
+                storage.ReadNames(), storage.ReadOwnedGeneration);
+            CefLibraryMigrationSnapshot baseline;
+            if (expected.Generation == 0)
+            {
+                if (payload is not null) return CefLibraryCommitResult.RecoveryRequired;
+                baseline = new(0, new([], [], []));
+            }
+            else
+            {
+                if (payload is null ||
+                    !CefLibraryMigrationPayload.TryDecode(payload, allowedUrl, out var decoded) ||
+                    decoded is null) return CefLibraryCommitResult.RecoveryRequired;
+                baseline = decoded;
+            }
+            if (!expected.Matches(storage.ReadAnchor()))
+                return CefLibraryCommitResult.RecoveryRequired;
+            if (!current()) return CefLibraryCommitResult.Refused;
+            var replyBytes = new CefMigrationWireCommit().ExecuteJournaled(request, candidate, key,
+                expected, baseline.Revision, protectedRoot, storage, journal,
+                (bytes, revision) => revision == baseline.Revision &&
+                    CefMigrationCandidatePolicy.IsAppend(baseline, bytes, allowedUrl), current);
+            return CefMigrationWireReply.Parse(request, replyBytes).Status switch
+            {
+                CefMigrationWireStatus.Refused => CefLibraryCommitResult.Refused,
+                CefMigrationWireStatus.Committed => CefLibraryCommitResult.Committed,
+                CefMigrationWireStatus.CommittedRecoveryRequired => CefLibraryCommitResult.CommittedRecoveryRequired,
+                _ => CefLibraryCommitResult.RecoveryRequired
+            };
         }
         finally
         {
             if (payload is not null) CryptographicOperations.ZeroMemory(payload);
         }
     }
-
 }
