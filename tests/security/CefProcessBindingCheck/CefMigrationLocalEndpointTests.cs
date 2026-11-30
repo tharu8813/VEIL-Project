@@ -116,6 +116,85 @@ internal static class CefMigrationLocalEndpointTests
                 CryptographicOperations.ZeroMemory(frame);
             }
         }
+        await RunBaselineAsync();
         Console.WriteLine("PASS: native isolated migration endpoint, exact peer and one-message dispatch");
+    }
+    private static async Task RunBaselineAsync()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        using var process = Process.GetCurrentProcess();
+        var owner = Native.ObserveProcess(process.SafeHandle);
+        var generation = new object();
+        var store = Guid.NewGuid();
+        var anchor = CefLibraryAnchorState.CreateGenesis(store, "native-baseline-fixture"u8.ToArray());
+        var baseline = Veil.Desktop.CefMigrationBaseline.FromAuthenticated(store, anchor.CopyRecord(), null);
+        foreach (string mode in new[] { "valid", "foreign-generation", "revoked", "malformed",
+            "wrong-protocol", "server-denied", "revoked-under-custody" })
+        {
+            Guid fixture = Guid.NewGuid();
+            using var server = CefMigrationLocalEndpoint.CreateBaselineFixture(fixture, identity.User!.Value);
+            using var separate = CefMigrationLocalEndpoint.CreateFixture(fixture, identity.User.Value);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            var wait = server.WaitForConnectionAsync(deadline.Token);
+            using var client = CefMigrationLocalEndpoint.ConnectBaselineFixture(fixture);
+            await wait;
+            using var peer = CefMigrationPeerLease.Open(server, owner, process.SafeHandle, generation);
+            bool live = mode != "revoked";
+            int reads = 0;
+            bool inside = false;
+            async Task<bool> Dispatch(Func<Veil.Desktop.CefMigrationBaseline, Func<bool>, CancellationToken, Task<bool>> deliver,
+                Func<bool> current, CancellationToken stop)
+            {
+                reads++;
+                Check(current(), "Baseline entered with invalid owner.");
+                inside = true;
+                try
+                {
+                    if (mode == "revoked-under-custody") live = false;
+                    bool result = await deliver(baseline, () => inside && current(), stop);
+                    Check(!await deliver(baseline, () => inside && current(), stop), "Baseline delivery replay.");
+                    return result;
+                }
+                finally { inside = false; }
+            }
+            var receive = peer.RespondBaselineAsync(mode == "foreign-generation" ? new object() : generation,
+                owner, process.SafeHandle, () => live, Dispatch, deadline.Token);
+            if (mode == "valid" || mode == "revoked-under-custody")
+            {
+                var send = new Veil.Desktop.CefMigrationBaselineExchange().RequestAsync(
+                    CefMigrationPipeChannel.Open(client), () => server.IsConnected, deadline.Token);
+                bool sent = await receive;
+                Check(sent == (mode == "valid"), "Baseline native response mismatch.");
+                if (!sent) server.Dispose();
+                var result = await send;
+                Check((result is not null) == sent && reads == 1 && !inside, "Baseline native custody mismatch.");
+                if (result is not null) Check(result.StoreId == store &&
+                    result.CopyAnchor().SequenceEqual(anchor.CopyRecord()), "Baseline native identity mismatch.");
+            }
+            else
+            {
+                if (mode is "malformed" or "wrong-protocol")
+                {
+                    byte[] request = Veil.Desktop.CefMigrationBaselineWire.CreateRequest(Guid.NewGuid());
+                    if (mode == "malformed") request[0] ^= 1;
+                    else "VEILMIG1"u8.CopyTo(request);
+                    await client.WriteAsync(request, deadline.Token);
+                }
+                else if (mode == "server-denied")
+                {
+                    var denied = await new Veil.Desktop.CefMigrationBaselineExchange().RequestAsync(
+                        CefMigrationPipeChannel.Open(client), () => false, deadline.Token);
+                    Check(denied is null, "Denied server returned baseline.");
+                    client.Dispose();
+                }
+                Check(!await receive && reads == 0, "Invalid baseline reached dispatch: " + mode);
+            }
+            Check(!await peer.RespondBaselineAsync(generation, owner, process.SafeHandle,
+                () => true, Dispatch, deadline.Token), "Native baseline peer replay.");
+            Check(!await peer.ReceiveAsync(generation, owner, process.SafeHandle, () => true,
+                (request, payload, current, stop) => throw new InvalidOperationException("Cross-protocol dispatch."),
+                deadline.Token), "Baseline peer reused for writes.");
+        }
+        Console.WriteLine("PASS: native isolated baseline endpoint (7 scenarios)");
     }
 }
