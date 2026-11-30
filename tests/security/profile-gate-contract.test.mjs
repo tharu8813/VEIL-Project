@@ -2904,3 +2904,24 @@ test('installed journal allowlist refuses additional writers and read-only mode 
     assert.throws(() => requireInstalledJournalRoutes(root.replace(
         'WithMigrationObservationsInstalled<T>', 'UnlistedMigrationObservationsInstalled<T>')), { code: 'ERR_ASSERTION' });
 });
+
+test('detached migration review export and signer remain separate from installed dispatch', async () => {
+    const material = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewExport.cs', 'utf8');
+    const signer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewSigner.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const token = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(material, /HeaderSize = 328;[\s\S]*?MaximumBytes = HeaderSize \+ 3 \* CefMigrationWireRequest.MaximumPayloadBytes/);
+    assert.match(material, /CefMigrationApprovalIssuer\(owner, generation, Current,[\s\S]*?observe\(\).Baseline,[\s\S]*?observe\(\).Source[\s\S]*?issuer.Issue\(request, owned/);
+    assert.match(material, /approval.Matches\(request, owner, generation, now\)[\s\S]*?FromMinutes\(2\)[\s\S]*?request.MatchesDestination[\s\S]*?request.MatchesPayload\(candidate\)/);
+    assert.match(material, /CefMigrationCandidatePolicy.IsAppend[\s\S]*?incoming.Revision != 0[\s\S]*?FixedTimeEquals\(source, expectedSource\)/);
+    assert.match(material, /if \(!returned && package is not null\) CryptographicOperations.ZeroMemory\(package\)/);
+    assert.match(signer, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?package.ToArray\(\)/);
+    assert.match(signer, /FixedTimeEquals\(pin, observePin\(\)\)[\s\S]*?!review\(material.Review\) \|\| !Trusted\(\)[\s\S]*?CefMigrationReviewExport.Read\(owned, owner, generation, DateTimeOffset.UtcNow\)[\s\S]*?if \(!Trusted\(\)\) return null;[\s\S]*?signer.SignData\(CefMigrationSignedReview.SigningMessage\(record\)/);
+    assert.match(signer, /new CefMigrationSignedReview\(record, signature, key, observePin\)[\s\S]*?signed.Require\(verified.Request, owner, generation\)[\s\S]*?return Trusted\(\)/);
+    assert.match(token, /VerifiedMigrationOwner\(\)\s*\{\s*RequireCurrent\(\);\s*return sourceSnapshot.Token.Identity;/);
+    assert.match(registered, /ExportMigrationReview\([\s\S]*?token.VerifiedMigrationOwner\(\)[\s\S]*?WithMigrationObservations\(token, Current, observe =>[\s\S]*?CefMigrationReviewExport.Create\(request, owned, owner, generation, observe, Current, cancellation\)[\s\S]*?if \(!returned && package is not null\)[\s\S]*?ZeroMemory\(package\)/);
+    assert.doesNotMatch(material + signer, /File\.|Registry\.|PublishInstalled|ExportECPrivateKey|ExportPkcs8PrivateKey|ECDsa.Create\(/);
+    assert.doesNotMatch(broker + protocol, /ExportMigrationReview|CefMigrationReviewSigner|CefMigrationReviewExport/);
+});
