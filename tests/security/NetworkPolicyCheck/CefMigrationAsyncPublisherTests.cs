@@ -33,10 +33,15 @@ internal static class CefMigrationAsyncPublisherTests
             {
                 calls++;
                 retained = payload;
-                Check(Environment.CurrentManagedThreadId == ownerThread &&
-                    request.Generation == 0 && request.Revision == 0 && request.MatchesPayload(payload.Span) &&
-                    CefLibraryMigrationPayload.TryDecode(payload.Span, Allowed, out var snapshot) &&
-                    snapshot is not null && snapshot.Revision == 1, "Async migration candidate mismatch.");
+                byte[] copy = payload.ToArray();
+                try
+                {
+                    Check(Environment.CurrentManagedThreadId == ownerThread &&
+                        request.Generation == 0 && request.Revision == 0 && request.MatchesPayload(payload.Span) &&
+                        CefLibraryMigrationPayload.TryDecode(copy, Allowed, out var snapshot) &&
+                        snapshot is not null && snapshot.Revision == 1, "Async migration candidate mismatch.");
+                }
+                finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(copy); }
                 if (mode == "before-send") live = false;
                 if (mode == "source-changed") sourceChanged = true;
                 bool ready = beforeSend();
