@@ -1350,3 +1350,19 @@ test('CEF development chrome exposes distinct accessible names and current tab m
     const accessibility = cefTabbed.slice(cefTabbed.indexOf('private void ConfigureChromeAccessibility()'), cefTabbed.indexOf('private Tab? AddTab()'));
     assert.doesNotMatch(accessibility, /CefNative\.|\.View\.|\.Navigate\(|\.Reload\(|\.Click\s*\+=|File\.|Directory\./);
 });
+
+
+test('CEF scrollable tab layout and header keyboard navigation preserve host command boundaries', () => {
+    assert.match(cefTabbed, /private readonly ScrollViewer tabViewport = new\(\)[\s\S]*?HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,[\s\S]*?VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,[\s\S]*?CanContentScroll = false, Focusable = false/);
+    assert.match(cefTabbed, /tabViewport.Content = strip;\s*DockPanel.SetDock\(tabViewport, Dock.Top\);\s*layout.Children.Add\(tabViewport\);/);
+    assert.match(cefTabbed, /private readonly WrapPanel toolbar = new\(\)[\s\S]*?private readonly DockPanel addressRow = new\(\)/);
+    assert.match(cefTabbed, /DockPanel.SetDock\(addressRow, Dock.Top\);\s*DockPanel.SetDock\(go, Dock.Right\);\s*addressRow.Children.Add\(go\);\s*addressRow.Children.Add\(address\);\s*layout.Children.Add\(addressRow\);/);
+    assert.match(cefTabbed, /tab.Header.PreviewKeyDown \+= \(_, e\) =>\s*\{\s*if \(Keyboard.Modifiers != ModifierKeys.None \|\| !tab.Header.IsKeyboardFocused \|\|[\s\S]*?CurrentTabOwner\(tab\) is not \{ \} owner \|\| !owner.window.IsActive\) return;[\s\S]*?owner.KeyboardTabTarget\(tab, e.Key\) is not \{ \} target \|\| !target.Header.Focus\(\)\) return;\s*if \(CurrentTabOwner\(target\) == owner\) owner.Select\(target\);/);
+    assert.match(cefTabbed, /private Tab\? KeyboardTabTarget\(Tab tab, Key key\)[\s\S]*?if \(!AcceptTabEvent\(tab\) \|\| key is not \(Key.Left or Key.Right or Key.Home or Key.End\)\) return null;[\s\S]*?if \(AcceptTabEvent\(tabs\[i\]\)\) return tabs\[i\];\s*return null;/);
+    assert.match(cefTabbed, /if \(point.X < tabViewport.HorizontalOffset \|\|\s*point.X >= tabViewport.HorizontalOffset \+ tabViewport.ViewportWidth \|\|\s*point.Y >= tabViewport.ViewportHeight\) return null;/);
+    assert.match(cefTabbed, /if \(!browserFullscreen\) tab.Header.BringIntoView\(\);/);
+    assert.match(cefTabbed, /tabViewport.Visibility = addressRow.Visibility = strip.Visibility = toolbar.Visibility =\s*enabled \? Visibility.Collapsed : Visibility.Visible;/);
+    assert.match(cefTabbed, /KeyboardTabTarget\(second, Key.Left\) != first[\s\S]*?Scrollable tab layout and header keyboard targets preserved the selected native view/);
+    const keyboardTarget = cefTabbed.slice(cefTabbed.indexOf('private Tab? KeyboardTabTarget('), cefTabbed.indexOf('private bool CanMoveTab('));
+    assert.doesNotMatch(keyboardTarget, /CefNative\.|\.View\.|\.Navigate\(|\.Focus\(|\.Dispose\(|File\.|Directory\./);
+});
