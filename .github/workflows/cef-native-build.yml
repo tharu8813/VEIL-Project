@@ -23,6 +23,8 @@ on:
       - 'scripts/cef-package-removal-plan.mjs'
       - 'tests/install/cef-package-removal-plan.test.mjs'
       - 'scripts/cef-release-readiness.mjs'
+      - 'scripts/cef-package-identity.mjs'
+      - 'tests/install/cef-package-identity.test.mjs'
       - 'tests/install/cef-release-readiness.test.mjs'
       - 'tests/install/cef-candidate-sbom.test.mjs'
       - 'tests/install/cef-candidate.test.ps1'
@@ -53,7 +55,7 @@ jobs:
         with:
           node-version: '22'
       - name: Synthetic CEF packaging and maintenance contract tests
-        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs tests/install/cef-package-removal-plan.test.mjs tests/install/cef-release-readiness.test.mjs tests/install/cef-pin-consistency.test.mjs
+        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs tests/install/cef-package-removal-plan.test.mjs tests/install/cef-release-readiness.test.mjs tests/install/cef-pin-consistency.test.mjs tests/install/cef-package-identity.test.mjs
       - name: Build pinned CEF smoke hosts
         shell: pwsh
         run: |
@@ -120,6 +122,12 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP "veil-cef-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           node scripts/cef-release-readiness.mjs (Join-Path $work 'cef-candidate-build-observation.json') (Join-Path $work 'CEF-LICENSE.txt') (Join-Path $work 'cef-candidate-partial.cdx.json') (Join-Path $work 'cef-release-readiness.json') $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Correlate unsigned candidate package identity
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP "veil-cef-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          node scripts/cef-package-identity.mjs (Join-Path $work 'cef-candidate-build-observation.json') (Join-Path $work 'CEF-LICENSE.txt') (Join-Path $work 'cef-candidate-partial.cdx.json') (Join-Path $work 'cef-package-identity.json') $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload unsigned candidate observation only (not release evidence)
         uses: actions/upload-artifact@v4
         with:
@@ -129,6 +137,7 @@ jobs:
             ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/CEF-LICENSE.txt
             ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-candidate-partial.cdx.json
             ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-release-readiness.json
+            ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-package-identity.json
           if-no-files-found: error
           retention-days: 7
       - name: Record validation scope
