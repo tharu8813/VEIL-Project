@@ -597,7 +597,9 @@ internal static class CefLibraryCommitTests
             uri.Scheme == "http" && uri.Host == "localhost" && uri.Port == 12345 && uri.UserInfo.Length == 0;
         foreach (string fault in new[] { "", "delete", "rename", "offset", "folder-rename", "cross-folder",
             "empty-append", "revision", "request-revision", "owner-denied", "cancelled", "tampered-baseline",
-            "pending", "foreign-payload", "stage" })
+            "pending", "foreign-payload", "stage", "missing-journal", "malformed-journal", "armed-journal",
+            "foreign-journal", "stale-journal", "arm-before", "false-arm", "arm-after", "publish", "anchor-interrupt",
+            "clean-before", "clean-after", "revoke-committed" })
         {
             var storeId = Guid.NewGuid();
             byte[] root = RandomNumberGenerator.GetBytes(32);
@@ -621,15 +623,35 @@ internal static class CefLibraryCommitTests
                 var genesis = CefLibraryAnchorState.CreateGenesis(storeId, blob);
                 using var key = CefLibraryKeyLease.Open(storeId, root, () => true);
                 var storage = new Storage(genesis, key);
-                Check(new CefLibraryCommitTransaction().Commit(key, genesis, blob, old, storage, () => true) ==
-                    CefLibraryCommitResult.Committed, "owned baseline initialization");
+                var initialJournal = CefLibraryRecoveryJournalRecord.CleanGenesis(genesis);
+                var journal = new Journal(initialJournal.CopyRecord());
+                Check(new CefLibraryJournalCommit().Run(key, genesis, blob, old, storage, journal, () => true) ==
+                    CefLibraryJournalCommitResult.Committed, "owned baseline initialization");
+                journal.Writes = 0;
                 var anchor = storage.Anchor;
                 var read = key.ReadAnchoredPayload(anchor, blob, storage.ReadNames(), storage.ReadOwnedGeneration);
                 try { Check(read is not null && read.SequenceEqual(old), "anchored payload mismatch"); }
                 finally { if (read is not null) CryptographicOperations.ZeroMemory(read); }
                 if (fault == "tampered-baseline") storage.Files[1][0] ^= 1;
                 if (fault == "pending") { storage.Stage = [1]; storage.StageGeneration = 2; }
-                if (fault == "stage") storage.Fault = "stage";
+                if (fault is "stage" or "publish" or "anchor-interrupt" or "revoke-committed") storage.Fault = fault;
+                if (fault is "arm-before" or "false-arm" or "arm-after" or "clean-before" or "clean-after") journal.Fault = fault;
+                var cleanBytes = journal.Bytes!.ToArray();
+                var clean = CefLibraryRecoveryJournalRecord.Parse(cleanBytes);
+                journal.Bytes = fault switch
+                {
+                    "missing-journal" => null,
+                    "malformed-journal" => [1],
+                    "armed-journal" => clean.Arm().CopyRecord(),
+                    "foreign-journal" => CefLibraryRecoveryJournalRecord.CleanGenesis(
+                        CefLibraryAnchorState.CreateGenesis(Guid.NewGuid(), blob)).CopyRecord(),
+                    "stale-journal" => initialJournal.CopyRecord(),
+                    _ => journal.Bytes
+                };
+                var beforeJournal = journal.Bytes?.ToArray();
+                storage.OnStage = () => Check(journal.Bytes is not null &&
+                    clean.Arm().Matches(CefLibraryRecoveryJournalRecord.Parse(journal.Bytes)),
+                    "migration staged before journal arm");
                 var request = Veil.Shared.CefMigrationWireRequest.Create(Guid.NewGuid(), storeId, 1,
                     fault == "request-revision" ? 6UL : 7UL, anchor.CopyRecord(), bytes);
                 var gate = new CefBrokerOperationGate();
@@ -642,32 +664,53 @@ internal static class CefLibraryCommitTests
                 try
                 {
                     var reply = Veil.Shared.CefMigrationWireReply.Parse(request, owned.ExecuteUnderGate(
-                        request, bytes, key, anchor, blob, storage, () => true, cancelled.Token));
+                        request, bytes, key, anchor, blob, storage, journal, () => storage.Current, cancelled.Token));
                     var wanted = fault switch
                     {
                         "" => Veil.Shared.CefMigrationWireStatus.Committed,
-                        "tampered-baseline" or "pending" or "stage" => Veil.Shared.CefMigrationWireStatus.RecoveryRequired,
+                        "clean-before" or "clean-after" or "revoke-committed" => Veil.Shared.CefMigrationWireStatus.CommittedRecoveryRequired,
+                        "tampered-baseline" or "pending" or "stage" or "missing-journal" or "malformed-journal" or
+                        "armed-journal" or "foreign-journal" or "stale-journal" or "arm-before" or "false-arm" or
+                        "arm-after" or "publish" or "anchor-interrupt" => Veil.Shared.CefMigrationWireStatus.RecoveryRequired,
                         _ => Veil.Shared.CefMigrationWireStatus.Refused
                     };
-                    Check(reply.Status == wanted && storage.Anchor.Generation == (fault == "" ? 2 : 1) &&
-                        storage.StageCalls == (fault is "" or "stage" ? 2 : 1), "owned outcome: " + fault);
-                    if (wanted == Veil.Shared.CefMigrationWireStatus.RecoveryRequired)
+                    bool anchored = fault is "" or "anchor-interrupt" or "clean-before" or "clean-after" or "revoke-committed";
+                    bool staged = anchored || fault is "stage" or "publish";
+                    int writes = fault switch
+                    {
+                        "" or "clean-before" or "clean-after" => 2,
+                        "arm-before" or "false-arm" or "arm-after" or "stage" or "publish" or
+                            "anchor-interrupt" or "revoke-committed" => 1,
+                        _ => 0
+                    };
+                    Check(reply.Status == wanted && storage.Anchor.Generation == (anchored ? 2 : 1) &&
+                        storage.StageCalls == (staged ? 2 : 1) && journal.Writes == writes, "owned outcome: " + fault);
+                    if (writes == 0)
+                        Check(beforeJournal is null ? journal.Bytes is null : journal.Bytes is not null &&
+                            beforeJournal.SequenceEqual(journal.Bytes), "refusal changed journal");
+                    if (fault is "arm-after" or "stage" or "publish" or "anchor-interrupt" or "clean-before" or "revoke-committed")
+                        Check(journal.Bytes is not null && clean.Arm().Matches(CefLibraryRecoveryJournalRecord.Parse(journal.Bytes)),
+                            "interruption lost armed journal");
+                    if (wanted is Veil.Shared.CefMigrationWireStatus.RecoveryRequired or Veil.Shared.CefMigrationWireStatus.CommittedRecoveryRequired)
                     {
                         Check(key.IsRevoked, "uncertain owned lifetime not revoked");
                         var retry = Veil.Shared.CefMigrationWireReply.Parse(request, owned.ExecuteUnderGate(
-                            request, bytes, key, anchor, blob, storage, () => true));
+                            request, bytes, key, anchor, blob, storage, journal, () => true));
                         Check(retry.Status is Veil.Shared.CefMigrationWireStatus.RecoveryRequired or
                             Veil.Shared.CefMigrationWireStatus.Refused, "recovery permitted write");
+                        Check(journal.Writes == writes && storage.StageCalls == (staged ? 2 : 1), "quarantine attempted a write");
                     }
                     if (wanted == Veil.Shared.CefMigrationWireStatus.Committed)
                     {
+                        Check(journal.Bytes is not null && clean.Arm().Complete(storage.Anchor).Matches(
+                            CefLibraryRecoveryJournalRecord.Parse(journal.Bytes)), "committed journal not clean");
                         var restored = key.ReadAnchoredPayload(storage.Anchor, blob, storage.ReadNames(), storage.ReadOwnedGeneration);
                         try { Check(restored is not null && restored.SequenceEqual(bytes), "owned candidate not preserved"); }
                         finally { if (restored is not null) CryptographicOperations.ZeroMemory(restored); }
                         var replay = Veil.Shared.CefMigrationWireReply.Parse(request, owned.ExecuteUnderGate(
-                            request, bytes, key, storage.Anchor, blob, storage, () => true));
+                            request, bytes, key, storage.Anchor, blob, storage, journal, () => true));
                         Check(replay.Status == Veil.Shared.CefMigrationWireStatus.Refused &&
-                            storage.Anchor.Generation == 2 && storage.StageCalls == 2, "owned stale request replay");
+                            storage.Anchor.Generation == 2 && storage.StageCalls == 2 && journal.Writes == 2, "owned stale request replay");
                     }
                 }
                 finally { gate.Release(); }
