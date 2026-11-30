@@ -25,6 +25,7 @@ on:
       - 'scripts/cef-release-readiness.mjs'
       - 'scripts/cef-package-identity.mjs'
       - 'tests/install/cef-package-identity.test.mjs'
+      - 'tests/install/cef-maintenance-rehearsal.test.mjs'
       - 'tests/install/cef-release-readiness.test.mjs'
       - 'tests/install/cef-candidate-sbom.test.mjs'
       - 'tests/install/cef-candidate.test.ps1'
@@ -55,7 +56,7 @@ jobs:
         with:
           node-version: '22'
       - name: Synthetic CEF packaging and maintenance contract tests
-        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs tests/install/cef-package-removal-plan.test.mjs tests/install/cef-release-readiness.test.mjs tests/install/cef-pin-consistency.test.mjs tests/install/cef-package-identity.test.mjs
+        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs tests/install/cef-package-removal-plan.test.mjs tests/install/cef-release-readiness.test.mjs tests/install/cef-pin-consistency.test.mjs tests/install/cef-package-identity.test.mjs tests/install/cef-maintenance-rehearsal.test.mjs
       - name: Build pinned CEF smoke hosts
         shell: pwsh
         run: |
