@@ -20,6 +20,8 @@ internal sealed class TabbedDevelopmentHost
         private readonly Application app = new() { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         private readonly DispatcherTimer pump = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
         private readonly List<TabbedDevelopmentHost> hosts = new();
+        private readonly List<TabbedDevelopmentHost> tickHosts = new(WindowLimit);
+        private bool ticking;
         internal readonly CefDevelopmentEngine Engine = new();
         internal bool IsFixture { get; }
         internal ChromePreferences Preferences { get; private set; } = new();
@@ -28,8 +30,9 @@ internal sealed class TabbedDevelopmentHost
             get
             {
                 var limit = CefNative.VeilCefViewLimit();
-                return hosts.Sum(host => host.tabs.Count + host.retired.Count) < limit &&
-                    CefNative.VeilCefLiveViewCount() < limit;
+                int reserved = 0;
+                foreach (var host in hosts) reserved += host.tabs.Count + host.retired.Count;
+                return reserved < limit && CefNative.VeilCefLiveViewCount() < limit;
             }
         }
         internal bool HasWindowSlot => hosts.Count < WindowLimit;
@@ -90,14 +93,29 @@ internal sealed class TabbedDevelopmentHost
 
         private void Tick()
         {
-            CefNative.VeilCefPump();
-            foreach (var host in hosts.ToArray())
-                if (!host.windowClosed) host.Tick();
-            hosts.RemoveAll(host => host.windowClosed);
-            if (hosts.Count != 0 || CefNative.VeilCefLiveViewCount() != 0) return;
-            root.Log("Tabbed host registry drained");
-            pump.Stop();
-            app.Shutdown();
+            // A nested dispatcher frame must not reuse an in-flight snapshot
+            // or enter the external CEF pump recursively.
+            if (ticking) return;
+            ticking = true;
+            try
+            {
+                CefNative.VeilCefPump();
+                tickHosts.AddRange(hosts);
+                foreach (var host in tickHosts)
+                    if (!host.windowClosed) host.Tick();
+                hosts.RemoveAll(static host => host.windowClosed);
+                Engine.ReapReleasedViews();
+                if (hosts.Count != 0 || CefNative.VeilCefLiveViewCount() != 0) return;
+                root.Log("Tabbed host registry drained");
+                pump.Stop();
+                app.Shutdown();
+            }
+            finally
+            {
+                // Clear references even after an early return or failure.
+                tickHosts.Clear();
+                ticking = false;
+            }
         }
     }
 
@@ -207,6 +225,7 @@ internal sealed class TabbedDevelopmentHost
     private double? displayedZoomPercent;
     private uint? displayedPopupCount;
     private readonly List<Tab> tabs = new();
+    private readonly List<Tab> tickTabs = new();
     private readonly List<ulong> retired = new();
     private CefDevelopmentEngine engine => session.Engine;
     private readonly string? fixture;
@@ -2255,33 +2274,41 @@ internal sealed class TabbedDevelopmentHost
     private void Tick()
     {
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        foreach (var tab in tabs.ToArray())
+        // The session serializes ticks. Keep a stable snapshot while closing
+        // views, but release the references before running any fixture action.
+        tickTabs.AddRange(tabs);
+        try
         {
-            if (tab.Closing && CefNative.VeilCefReadyToClose(tab.ClosingId) != 0)
+            foreach (var tab in tickTabs)
             {
-                tab.View.Dispose();
-                pages.Children.Remove(tab.View.Element);
-                strip.Children.Remove(tab.Header);
-                int removedIndex = tabs.IndexOf(tab);
-                tabs.RemoveAt(removedIndex);
-                tab.Owner = null;
-                if (tab.ClosingId != 0) retired.Add(tab.ClosingId);
-                if (ReferenceEquals(active, tab))
+                if (!ReferenceEquals(tab.Owner, this)) continue;
+                if (tab.Closing && CefNative.VeilCefReadyToClose(tab.ClosingId) != 0)
                 {
-                    active = null;
-                    var next = AdjacentTab(removedIndex);
-                    if (next is not null && !shuttingDown) Select(next);
-                    else
+                    tab.View.Dispose();
+                    pages.Children.Remove(tab.View.Element);
+                    strip.Children.Remove(tab.Header);
+                    int removedIndex = tabs.IndexOf(tab);
+                    tabs.RemoveAt(removedIndex);
+                    tab.Owner = null;
+                    if (tab.ClosingId != 0) retired.Add(tab.ClosingId);
+                    if (ReferenceEquals(active, tab))
                     {
-                        address.Clear();
-                        status.Text = "";
+                        active = null;
+                        var next = AdjacentTab(removedIndex);
+                        if (next is not null && !shuttingDown) Select(next);
+                        else
+                        {
+                            address.Clear();
+                            status.Text = "";
+                        }
                     }
+                    continue;
                 }
-                continue;
+                RefreshTabTitle(tab, now);
             }
-            RefreshTabTitle(tab, now);
         }
-        retired.RemoveAll(id => CefNative.VeilCefClosed(id) != 0);
+        finally { tickTabs.Clear(); }
+        retired.RemoveAll(static id => CefNative.VeilCefClosed(id) != 0);
         if (shuttingDown && tabs.Count == 0 && retired.Count == 0)
         {
             allowWindowClose = true;
@@ -3073,7 +3100,11 @@ internal sealed class TabbedDevelopmentHost
                 first!.View.NativeHandle != firstId || first.View.Source != Url("/tabs-after-close") ||
                 address.Text != Url("/tabs-after-close") || CefNative.VeilCefLiveViewCount() != 1)
             { Fail(); return; }
+            if (tickTabs.Count != 0 || closedChild.tickTabs.Count != 0 ||
+                engine.TrackedViewCount != 1 || !ReferenceEquals(active, first))
+            { Fail(); return; }
             fixtureChild = null;
+            Log("Released view reservations reaped and reusable tab snapshots cleared after window close");
             Log("Closing a second window drained its native view and preserved the first window");
             address.Text = Url("/tabs-preserved");
             NavigateAddress();
