@@ -1367,6 +1367,7 @@ await CefLibraryCommitTests.RunSerializedAsync();
 await CefMigrationMessageTests.RunAsync();
 await CefMigrationAsyncPublisherTests.RunAsync();
 CefMigrationApprovalPolicyTests.Run();
+CefMigrationApprovalIssuerTests.Run();
 await CefLibraryEnrollmentCoordinatorTests.RunAsync();
 
 file sealed class SyntheticRetainedResource : IDisposable
