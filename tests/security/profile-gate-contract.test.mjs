@@ -2961,9 +2961,9 @@ test('independent review endpoint authenticates exact reviewer before disclosure
     assert.match(peer, /private void RequireCurrent\(\)[\s\S]*?Native.MatchesPipeClient[\s\S]*?Native.SameLiveProcess[\s\S]*?RequireSame\(token, CefProcessTokenObserver.ObserveRuntimeToken\(peer, reviewer\)\)[\s\S]*?RequireCanonicalSingleLinkImage/);
     assert.match(peer, /count > 0 && lease.pipe.IsMessageComplete\) lease.RequireMessage\(\)/);
     assert.match(peer, /WriteAsync\(ReadOnlyMemory<byte> buffer, CancellationToken cancellation\)\s*\{\s*lease.RequireMessage\(\);\s*return lease.pipe.WriteAsync/);
-    assert.match(peer, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?owner != expectedOwner \|\| generation != expectedGeneration[\s\S]*?RequireMessage\(\);[\s\S]*?CefMigrationReviewExchange\(\).SendAsync[\s\S]*?finally \{ Interlocked.Exchange\(ref retired, 1\); \}/);
-    assert.match(client, /ConnectReviewInstalled\(\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?server.RequireCurrent\(\)[\s\S]*?ReceiveBoundAsync/);
-    assert.match(client, /!current\(\)\) return false;[\s\S]*?channel.WriteAsync\(CefMigrationReviewPeerLease.Hello\(\), timeout.Token\)[\s\S]*?if \(!current\(\)\) return false;[\s\S]*?CefMigrationReviewExchange\(\).ReceiveAsync/);
+    assert.match(peer, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?owner != expectedOwner \|\| generation != expectedGeneration[\s\S]*?RequireMessage\(\);[\s\S]*?CefMigrationReviewExchange\(\).SendAsync[\s\S]*?finally\s*\{\s*if \(owned is not null\) CryptographicOperations.ZeroMemory\(owned\);\s*Interlocked.Exchange\(ref retired, 1\);/);
+    assert.match(client, /ConnectReviewInstalled\(\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?server.RequireCurrent\(\)[\s\S]*?ReceiveContextAsync/);
+    assert.match(client, /!current\(\)\) return false;[\s\S]*?channel.WriteAsync\(hello, admission.Token\)[\s\S]*?CefMigrationReviewContextWire.ReadAsync\(channel, hello, current,[\s\S]*?if \(!current\(\)\) return false;[\s\S]*?receive\(context, channel, operation.Token\)/);
     assert.doesNotMatch(broker + protocol, /CreateReviewInstalled|CefMigrationReviewPeerLease|CefMigrationReviewClient/);
 });
 
@@ -2984,9 +2984,30 @@ test('installed independent review reobserves protected pin across awaits and op
     assert.match(session, /public void Dispose\(\)\s*\{\s*lock \(gate\) \{ retired = true; \}/);
     assert.match(peer, /SendInstalledAsync\([\s\S]*?Interlocked.Exchange\(ref installedAttempted, 1\)[\s\S]*?administrator is null \|\| image is null[\s\S]*?RequireMessage\(\);[\s\S]*?using var trust = CefMigrationInstalledReviewTrust.OpenBroker\(Current\);[\s\S]*?SendAsync\(expectedOwner, expectedGeneration, package, trust.ReadTrustedDigest, cancellation\)/);
     assert.match(peer, /#if VEIL_CEF_PROFILE_ACCESS_TEST\s+internal\s+#else\s+private\s+#endif\s+async Task<CefMigrationReviewSignature\?> SendAsync/);
-    assert.match(client, /using var trust = CefMigrationInstalledReviewTrust.OpenReviewer\(owner, Current\);[\s\S]*?CefMigrationReviewerKey.SignInstalled\(package.Span, owner, generation,[\s\S]*?trust.ReadTrustedDigest, live, review, stop\)[\s\S]*?ReceiveBoundAsync\(pipe, owner, generation, trust.ReadTrustedDigest, Current, Sign, cancellation\)/);
+    assert.match(client, /using var trust = CefMigrationInstalledReviewTrust.OpenReviewer\(owner, Current\);[\s\S]*?CefMigrationReviewerKey.SignInstalled\(package.Span, owner, generation,[\s\S]*?trust.ReadTrustedDigest, live, review, token\)[\s\S]*?CefMigrationReviewExchange\(\).ReceiveAsync\(channel, owner, generation,\s*trust.ReadTrustedDigest, Current, Sign, stop\)/);
     assert.match(key, /SignInstalled\([\s\S]*?InstalledReviewerPath[\s\S]*?SignCore\(KeyName,/);
     assert.match(key, /CngKey.Open\(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.None\)[\s\S]*?key.IsMachineKey \|\| key.IsEphemeral[\s\S]*?CngAlgorithm.ECDsaP256[\s\S]*?key.ExportPolicy != CngExportPolicies.None \|\| key.KeyUsage != CngKeyUsages.Signing[\s\S]*?new ECDsaCng\(key\)[\s\S]*?CefMigrationReviewSigner\(\).Sign/);
     assert.doesNotMatch(key, /CngKey.Create\(|CngKey.Import\(|\.Delete\(|ExportECPrivateKey|ExportPkcs8PrivateKey/);
     assert.doesNotMatch(broker + protocol, /CefMigrationInstalledReviewTrust|CefMigrationReviewerKey|CefMigrationReviewTrustSession/);
+});
+
+test('review context comes only from authenticated broker and binds the exact hello before review', async () => {
+    const wire = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewContextWire.cs', 'utf8');
+    const peer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewPeerLease.cs', 'utf8');
+    const client = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewClient.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(wire, /HeaderSize = 64;[\s\S]*?MaximumSidBytes = 184;[\s\S]*?MaximumPathBytes = 4096;[\s\S]*?StrictUtf8 = new\(false, true\)/);
+    assert.match(wire, /VEILMRC1[\s\S]*?hello\[8..\].CopyTo[\s\S]*?generation.TryWriteBytes/);
+    assert.match(wire, /FixedTimeEquals\(hello\[8..\], frame.Slice\(8, 16\)\)[\s\S]*?frame.Length != HeaderSize \+ sidLength \+ pathLength[\s\S]*?RequireFields\(owner, generation\)/);
+    assert.match(wire, /WriteAsync\(ICefMigrationMessageChannel[\s\S]*?RequireCurrent\(current, cancellation\);[\s\S]*?await channel.WriteAsync\(frame, cancellation\)[\s\S]*?RequireCurrent\(current, cancellation\);[\s\S]*?ZeroMemory\(frame\)/);
+    assert.match(wire, /new byte\[MaximumBytes \+ 1\][\s\S]*?if \(!channel.IsMessageComplete\) continue;[\s\S]*?Decode\(hello.Span, frame.AsSpan\(0, offset\)\)[\s\S]*?RequireCurrent\(current, cancellation\);[\s\S]*?ZeroMemory\(frame\)/);
+    assert.match(peer, /hello\[..count\][\s\S]*?result.RequireMessage\(\)/);
+    assert.match(peer, /owned = package.ToArray\(\);[\s\S]*?RequireMessage\(\);[\s\S]*?CefMigrationReviewExport.Read\(owned, owner, generation, DateTimeOffset.UtcNow\)[\s\S]*?CefMigrationReviewContextWire.WriteAsync\(channel, hello, owner, generation, Current,[\s\S]*?CefMigrationReviewExchange\(\).SendAsync\(channel,\s*owned, owner, generation, Pinned, Current, cancellation\)/);
+    assert.match(peer, /FixedTimeEquals\(initialPin, observePin\(\)\)[\s\S]*?_ = Pinned\(\);[\s\S]*?CefMigrationReviewContextWire.WriteAsync[\s\S]*?_ = Pinned\(\);/);
+    assert.match(client, /ReceiveInstalledAsync\(Func<bool> reviewerCurrent, Func<CefMigrationApprovalReview, bool> review/);
+    assert.match(client, /CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?ReceiveContextAsync\(pipe, Current, async \(context, channel, stop\) =>[\s\S]*?var owner = context.Owner;\s*var generation = context.Generation;[\s\S]*?OpenReviewer\(owner, Current\)/);
+    assert.match(client, /await channel.WriteAsync\(hello, admission.Token\)[\s\S]*?CefMigrationReviewContextWire.ReadAsync\(channel, hello, current,[\s\S]*?receive\(context, channel, operation.Token\)/);
+    assert.doesNotMatch(client, /ReceiveInstalledAsync\(ClientIdentity|Environment.GetCommandLineArgs|ReceiveBoundAsync/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationReviewContextWire|ReceiveContextAsync/);
 });
