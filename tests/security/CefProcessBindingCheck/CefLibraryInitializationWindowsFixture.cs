@@ -249,18 +249,20 @@ internal static class CefLibraryInitializationWindowsFixture
                             }
                             // Independent authenticated readback of the actual fixture generations.
                             var lastAnchor = bound.ReadAnchor();
-                            byte[]? read = bound.Key.ReadAnchoredPayload(lastAnchor, beforeRoot!,
-                                Directory.EnumerateFileSystemEntries(layout.LibraryGenerationRoot).Select(path => Path.GetFileName(path)!),
-                                generation => File.ReadAllBytes(Path.Combine(layout.LibraryGenerationRoot,
-                                    CefLibraryGenerationCatalog.Name(generation))));
-                            try
+                            using (var readAccess = profile.AuthorizeLibraryAppend(identity.AccessToken, lastAnchor))
                             {
-                                Check(read is not null && CefLibraryMigrationPayload.TryDecode(read, Allowed, out var decoded) &&
-                                    decoded is not null && decoded.Revision == 2 &&
-                                    decoded.Data.Bookmarks.SequenceEqual(entries.Take(2)),
-                                    "Bound migration authenticated readback mismatch.");
+                                byte[]? read = bound.Key.ReadAnchoredPayload(lastAnchor, beforeRoot!,
+                                    readAccess.Observe(lastAnchor.Generation, 0), readAccess.ReadPrefix);
+                                try
+                                {
+                                    Check(read is not null && CefLibraryMigrationPayload.TryDecode(read, Allowed, out var decoded) &&
+                                        decoded is not null && decoded.Revision == 2 &&
+                                        decoded.Data.Bookmarks.SequenceEqual(entries.Take(2)) &&
+                                        lastAnchor.Matches(bound.ReadAnchor()) && readAccess.RequireCurrent(),
+                                        "Bound migration authenticated readback mismatch.");
+                                }
+                                finally { if (read is not null) CryptographicOperations.ZeroMemory(read); }
                             }
-                            finally { if (read is not null) CryptographicOperations.ZeroMemory(read); }
                             Check(Migrate(bound, 3, interrupt: true) == CefLibraryCommitResult.RecoveryRequired,
                                 "Journal interruption did not require recovery.");
                         }
