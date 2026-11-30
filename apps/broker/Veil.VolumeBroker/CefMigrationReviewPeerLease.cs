@@ -208,9 +208,13 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
         ReadOnlyMemory<byte> package, Func<byte[]> observePin, CancellationToken cancellation, bool includeContext = false)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return null;
+        byte[]? owned = null;
         try
         {
-            if (owner != expectedOwner || generation != expectedGeneration) return null;
+            if (owner != expectedOwner || generation != expectedGeneration ||
+                package.Length is < CefMigrationReviewExport.HeaderSize or > CefMigrationReviewExport.MaximumBytes)
+                return null;
+            owned = package.ToArray();
             bool Current() { RequireCurrent(); return true; }
             RequireMessage();
             var channel = new Channel(this);
@@ -218,7 +222,7 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
             // context, and only for an exact, currently valid proposal.
             if (includeContext)
             {
-                _ = CefMigrationReviewExport.Read(package.Span, owner, generation, DateTimeOffset.UtcNow);
+                _ = CefMigrationReviewExport.Read(owned, owner, generation, DateTimeOffset.UtcNow);
                 byte[] initialPin = observePin().ToArray();
                 if (initialPin.Length != 32 || initialPin.All(b => b == 0)) return null;
                 byte[] Pinned()
@@ -234,16 +238,20 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
                     timeout.Token).ConfigureAwait(false);
                 _ = Pinned();
                 return await new CefMigrationReviewExchange().SendAsync(channel,
-                    package, owner, generation, Pinned, Current, cancellation).ConfigureAwait(false);
+                    owned, owner, generation, Pinned, Current, cancellation).ConfigureAwait(false);
             }
             return await new CefMigrationReviewExchange().SendAsync(channel,
-                package, owner, generation, observePin, Current, cancellation).ConfigureAwait(false);
+                owned, owner, generation, observePin, Current, cancellation).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             InvalidOperationException or ArgumentException or OperationCanceledException or CryptographicException or
             System.ComponentModel.Win32Exception or System.Security.SecurityException)
         { return null; }
-        finally { Interlocked.Exchange(ref retired, 1); }
+        finally
+        {
+            if (owned is not null) CryptographicOperations.ZeroMemory(owned);
+            Interlocked.Exchange(ref retired, 1);
+        }
     }
 
     public void Dispose()
