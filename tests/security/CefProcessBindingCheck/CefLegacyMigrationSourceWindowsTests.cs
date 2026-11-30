@@ -40,10 +40,27 @@ internal static class CefLegacyMigrationSourceWindowsTests
                 else if (mode != "missing") File.WriteAllBytes(path,
                     mode == "invalid-json" ? Encoding.UTF8.GetBytes("{}") : original);
                 if (mode == "pending") File.WriteAllBytes(pending, [1]);
-                using var writer = mode == "busy" ? new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite) : null;
                 CefLegacyMigrationSource Open() => CefLegacyMigrationSource.Open(root, volume, () => status,
                     user.AccessToken, () => live);
-                if (mode is "valid" or "pending-after-open")
+                if (mode == "busy")
+                {
+                    // Hold the competing writer only during the refusal check.
+                    // Windows sharing is symmetric: File.ReadAllBytes also
+                    // denies write sharing, so verify bytes after disposal.
+                    using (var writer = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                    {
+                        bool sharingDenied = false;
+                        try { using var ignored = Open(); }
+                        catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 32)
+                        { sharingDenied = true; }
+                        Check(sharingDenied, "Busy source did not fail with a sharing violation.");
+                    }
+                    // A fresh read after the writer closes must succeed;
+                    // failed acquisition must not leak a file pin or handle.
+                    using (var reopened = Open())
+                        Check(reopened.Observe().Bookmarks.Single().Title == "fixture", "Legacy source did not reopen.");
+                }
+                else if (mode is "valid" or "pending-after-open")
                 {
                     using var source = Open();
                     Check(source.Observe().Bookmarks.Single().Title == "fixture", "Legacy source metadata lost.");
