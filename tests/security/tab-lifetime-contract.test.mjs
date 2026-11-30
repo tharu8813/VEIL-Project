@@ -1457,3 +1457,22 @@ test('CEF synthetic library migration appends both collections as one detached r
     assert.match(cefTabbed, /if \(!ProbeFixtureLibraryMigrationTransaction\(Url\("\/tabs-first"\), Url\("\/tabs-second"\)\)[\s\S]*?Synthetic library transaction committed both detached collections and refused collisions and stale authority/);
     assert.match(cefTabbed, /retiring.TryAppend\(retiringBaseline, initial, Authorized\)\) return false;\s*return bookmarks.SequenceEqual\(beforeBookmarks\) && visits.SequenceEqual\(beforeVisits\);/);
 });
+
+
+test('shared CEF migration store publishes all three detached collections together', async () => {
+    const store = await readFile('apps/desktop/Engine/CefLibraryMigrationStore.cs', 'utf8');
+    assert.match(store, /internal sealed record CefLibraryMigrationSnapshot\(ulong Revision, CefLibraryProjection Data\)/);
+    assert.match(store, /Environment.CurrentManagedThreadId != ownerThread \|\| editing \|\|[\s\S]*?!Current\(expected\) \|\| expected.Revision == ulong.MaxValue/);
+    assert.match(store, /lock \(publication\) retired = true;/);
+    assert.match(store, /!authorized\(\) \|\| !Current\(expected\)/);
+    assert.match(store, /CefLibraryMigrationProjection.TryPlan\(incoming.Bookmarks, incoming.History, incoming.Folders,[\s\S]*?detached.Folders.Count > CefLibraryMigrationProjection.MaximumFolders - old.Folders.Count/);
+    assert.match(store, /CefLibraryMigrationProjection.TryPlan\(old.Bookmarks.Concat\(detached.Bookmarks\).ToArray\(\),\s*old.History.Concat\(detached.History\).ToArray\(\),\s*old.Folders.Concat\(detached.Folders\).ToArray\(\)/);
+    assert.match(store, /var candidate = new CefLibraryMigrationSnapshot\(expected.Revision \+ 1, combined\);\s*if \(!authorized\(\)\) return false;\s*lock \(publication\)\s*\{\s*if \(retired \|\| !ReferenceEquals\(current, expected\)\) return false;\s*current = candidate;/);
+    assert.equal((store.match(/current = candidate;/g) ?? []).length, 1);
+    assert.match(store, /catch \(Exception error\) when \(RecoverableFailure.Is\(error\)\) \{ return false; \}\s*finally \{ editing = false; \}/);
+    assert.doesNotMatch(store, /File\.|Directory\.|Path\.|Registry\.|CefNative\.|BrowserData|BrowserSession|\.Navigate\(|\.Save\(/);
+    const probe = cefTabbed.slice(cefTabbed.indexOf('private bool ProbeSharedLibraryMigrationStore('), cefTabbed.indexOf('private bool ProbeFixtureLibraryMigrationTransaction('));
+    assert.match(probe, /new CefLibraryMigrationStore\(IsFixtureBookmarkUrl\)/);
+    assert.match(probe, /store.TryAppend\(saved, collision, Authorized\) \|\| !ReferenceEquals\(store.Read\(\), saved\)/);
+    assert.match(cefTabbed, /private bool ProbeFixtureLibraryMigrationTransaction\([^\n]+\)\s*\{\s*if \(!ProbeSharedLibraryMigrationStore\(firstUrl, secondUrl\)\) return false;/);
+});
