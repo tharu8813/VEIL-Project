@@ -1319,6 +1319,54 @@ internal sealed class TabbedDevelopmentHost
             source.Length <= 2048;
     }
 
+    // Detached, synchronous fixture transaction. Both collections become
+    // visible together through one snapshot reference; never touch live lists.
+    private sealed record FixtureMigrationSnapshot(ulong Revision,
+        IReadOnlyList<FixtureBookmark> Bookmarks, IReadOnlyList<MigratedFixtureVisit> Visits);
+
+    private sealed class FixtureMigrationStore
+    {
+        private FixtureMigrationSnapshot current = new(0, Array.Empty<FixtureBookmark>(),
+            Array.Empty<MigratedFixtureVisit>());
+        private bool busy;
+        private bool retired;
+
+        internal FixtureMigrationSnapshot Read() => current;
+        internal void Retire() => retired = true;
+
+        // Only called with detached, validated plans from the fixture planner.
+        // Exact bookmark collisions reject the entire append; history repeats
+        // are intentionally retained without creating native identities.
+        internal bool TryAppend(FixtureMigrationSnapshot expected, FixtureLibraryMigrationPlan incoming,
+            Func<bool> authorized, bool rejectWrite = false)
+        {
+            if (busy || retired || !ReferenceEquals(current, expected) ||
+                expected.Revision == ulong.MaxValue ||
+                (incoming.Bookmarks.Count == 0 && incoming.Visits.Count == 0) ||
+                incoming.Bookmarks.Count > FixtureBookmarkLimit - expected.Bookmarks.Count ||
+                incoming.Visits.Count > FixtureHistoryLimit - expected.Visits.Count) return false;
+            busy = true;
+            try
+            {
+                if (!authorized()) return false;
+                var mergedBookmarks = expected.Bookmarks.Concat(incoming.Bookmarks).ToList();
+                if (mergedBookmarks.Select(item => item.Url).Distinct(StringComparer.Ordinal).Count() !=
+                    mergedBookmarks.Count) return false;
+                var mergedVisits = expected.Visits.Concat(incoming.Visits).ToList();
+                var candidate = new FixtureMigrationSnapshot(expected.Revision + 1,
+                    mergedBookmarks.AsReadOnly(), mergedVisits.AsReadOnly());
+                if (!authorized() || retired || !ReferenceEquals(current, expected) || rejectWrite) return false;
+                current = candidate;
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+            finally { busy = false; }
+        }
+    }
+
     // Detached synthetic projection of legacy PageEntry metadata. No
     // BrowserData reader, profile path, native history ID or write authority.
     private sealed record LegacyFixtureEntry(string Title, string Url, DateTimeOffset Visited, Guid? FolderId = null);
@@ -2774,6 +2822,83 @@ internal sealed class TabbedDevelopmentHost
         return bookmarks.SequenceEqual(originalBookmarks) && visits.SequenceEqual(originalVisits);
     }
 
+    private bool ProbeFixtureLibraryMigrationTransaction(string firstUrl, string secondUrl)
+    {
+        var instant = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var first = new LegacyFixtureEntry("First bookmark", firstUrl, instant);
+        var second = new LegacyFixtureEntry("Second bookmark", secondUrl, instant.AddMinutes(1));
+        var repeated = first with { Visited = instant.AddMinutes(2) };
+        var beforeBookmarks = bookmarks.ToArray();
+        var beforeVisits = visits.ToArray();
+        bool Authorized() => fixture is not null && session.IsFixture && !shuttingDown &&
+            !windowClosed && engine.IsReady;
+        if (!TryPlanFixtureLibraryMigration(new[] { first }, new[] { first }, out var initial) ||
+            initial is null ||
+            !TryPlanFixtureLibraryMigration(new[] { second }, new[] { repeated, second }, out var addition) ||
+            addition is null ||
+            !TryPlanFixtureLibraryMigration(Array.Empty<LegacyFixtureEntry>(),
+                Array.Empty<LegacyFixtureEntry>(), out var empty) || empty is null) return false;
+
+        var store = new FixtureMigrationStore();
+        var baseline = store.Read();
+        if (store.TryAppend(baseline, empty, Authorized) || !ReferenceEquals(store.Read(), baseline) ||
+            !store.TryAppend(baseline, initial, Authorized)) return false;
+        var saved = store.Read();
+        if (saved.Revision != 1 || saved.Bookmarks.Count != 1 || saved.Visits.Count != 1 ||
+            baseline.Bookmarks.Count != 0 || baseline.Visits.Count != 0) return false;
+        bool Unchanged() => ReferenceEquals(store.Read(), saved);
+        int authorityCalls = 0;
+        if (store.TryAppend(baseline, addition, Authorized) || !Unchanged() ||
+            store.TryAppend(saved, initial, Authorized) || !Unchanged() ||
+            store.TryAppend(saved, addition, static () => false) || !Unchanged() ||
+            store.TryAppend(saved, addition, () => ++authorityCalls == 1 && Authorized()) || !Unchanged() ||
+            authorityCalls != 2 ||
+            store.TryAppend(saved, addition, Authorized, rejectWrite: true) || !Unchanged() ||
+            store.TryAppend(saved, addition, static () => throw new InvalidOperationException()) ||
+            !Unchanged()) return false;
+        bool reentryRejected = false;
+        if (!store.TryAppend(saved, addition, () =>
+            {
+                reentryRejected = !store.TryAppend(saved, addition, Authorized);
+                return reentryRejected && Authorized();
+            }) || !reentryRejected) return false;
+        var committed = store.Read();
+        if (committed.Revision != 2 ||
+            !committed.Bookmarks.SequenceEqual(initial.Bookmarks.Concat(addition.Bookmarks)) ||
+            !committed.Visits.SequenceEqual(initial.Visits.Concat(addition.Visits)) ||
+            committed.Visits[0].Visited != instant || committed.Visits[1].Visited != repeated.Visited ||
+            committed.Visits[0].Url != committed.Visits[1].Url ||
+            saved.Bookmarks.Count != 1 || saved.Visits.Count != 1) return false;
+
+        // Capacity failure in either collection must not publish the other.
+        var fullBookmarkRows = Enumerable.Range(0, FixtureBookmarkLimit)
+            .Select(index => first with { Url = firstUrl + "?migration=" + index }).ToArray();
+        if (!TryPlanFixtureLibraryMigration(fullBookmarkRows, Array.Empty<LegacyFixtureEntry>(),
+                out var fullBookmarks) || fullBookmarks is null ||
+            !TryPlanFixtureLibraryMigration(Array.Empty<LegacyFixtureEntry>(),
+                Enumerable.Repeat(first, FixtureHistoryLimit).ToArray(), out var fullHistory) ||
+            fullHistory is null) return false;
+        foreach (var full in new[] { fullBookmarks, fullHistory })
+        {
+            var bounded = new FixtureMigrationStore();
+            if (!bounded.TryAppend(bounded.Read(), full, Authorized)) return false;
+            var limit = bounded.Read();
+            if (bounded.TryAppend(limit, addition, Authorized) ||
+                !ReferenceEquals(bounded.Read(), limit)) return false;
+        }
+
+        var retiring = new FixtureMigrationStore();
+        var retiringBaseline = retiring.Read();
+        int retireCalls = 0;
+        if (retiring.TryAppend(retiringBaseline, initial, () =>
+            {
+                if (++retireCalls == 2) retiring.Retire();
+                return Authorized();
+            }) || retireCalls != 2 || !ReferenceEquals(retiring.Read(), retiringBaseline) ||
+            retiring.TryAppend(retiringBaseline, initial, Authorized)) return false;
+        return bookmarks.SequenceEqual(beforeBookmarks) && visits.SequenceEqual(beforeVisits);
+    }
+
     private void RunFixture()
     {
         if (elapsed.Elapsed > TimeSpan.FromSeconds(freshProfileProbe ? 105 : 75))
@@ -2872,6 +2997,11 @@ internal sealed class TabbedDevelopmentHost
                 second.View.NativeHandle != secondId)
             { Fail(); return; }
             Log("Synthetic library migration planned flat bookmarks and repeated visits without applying or opening data");
+            if (!ProbeFixtureLibraryMigrationTransaction(Url("/tabs-first"), Url("/tabs-second")) ||
+                session.Preferences != previousPreferences || active != second ||
+                second.View.NativeHandle != secondId)
+            { Fail(); return; }
+            Log("Synthetic library transaction committed both detached collections and refused collisions and stale authority");
             // Formatting helpers consume observations, not command authorization.
             if (UpdatePopupPresentation(0) || popupNotice.Text != "" ||
                 popupNotice.Visibility != Visibility.Collapsed ||
