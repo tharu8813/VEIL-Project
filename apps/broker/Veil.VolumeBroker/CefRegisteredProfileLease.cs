@@ -237,9 +237,10 @@ internal sealed class CefRegisteredProfileLease : IDisposable
             {
                 append = owned;
                 tokenCurrent = checkToken;
-                receipt = migration is null
-                    ? root.CommitInstalled(owned, payload.Span, Current)
-                    : root.CommitMigrationInstalled(owned, migration, payload.Span, allowedUrl!, Current);
+                if (migration is null)
+                    receipt = root.CommitInstalled(owned, payload.Span, Current);
+                else
+                    receipt = root.CommitMigrationInstalled(owned, migration, payload.Span, allowedUrl!, Current);
                 return receipt;
             });
         }
