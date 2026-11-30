@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using System.ComponentModel;
+using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
