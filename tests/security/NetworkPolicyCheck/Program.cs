@@ -1369,6 +1369,7 @@ await CefMigrationAsyncPublisherTests.RunAsync();
 CefMigrationApprovalPolicyTests.Run();
 CefMigrationApprovalIssuerTests.Run();
 CefMigrationSignedReviewTests.Run();
+CefLegacyMigrationProjectionTests.Run();
 await CefLibraryEnrollmentCoordinatorTests.RunAsync();
 
 file sealed class SyntheticRetainedResource : IDisposable
