@@ -171,6 +171,10 @@ internal static class CefMigrationLocalEndpoint
         : throw new ArgumentException("Invalid migration fixture.");
     internal static NamedPipeServerStream CreateFixture(Guid fixture, string sid) => Create(FixtureName(fixture), sid);
     internal static NamedPipeClientStream ConnectFixture(Guid fixture) => Connect(FixtureName(fixture));
+    internal static NamedPipeServerStream CreateBaselineFixture(Guid fixture, string sid) =>
+        Create(FixtureName(fixture) + ".Read", sid);
+    internal static NamedPipeClientStream ConnectBaselineFixture(Guid fixture) =>
+        Connect(FixtureName(fixture) + ".Read");
 #endif
 
     [StructLayout(LayoutKind.Sequential)]
