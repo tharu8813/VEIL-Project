@@ -27,6 +27,7 @@
     <Resource Include="Assets/veil.ico" />
     <Compile Include="../shared/AdminOnlyFile.cs" Link="Shared/AdminOnlyFile.cs" />
     <Compile Include="../shared/CefMigrationWire.cs" Link="Shared/CefMigrationWire.cs" />
+    <Compile Include="../shared/CefMigrationUrlPolicy.cs" Link="Shared/CefMigrationUrlPolicy.cs" />
     <Compile Include="../shared/CefMigrationMessageExchange.cs" Link="Shared/CefMigrationMessageExchange.cs" />
     <Compile Include="../broker/Veil.VolumeBroker/CefMigrationLocalEndpoint.cs" Link="Shared/MigrationClient/CefMigrationLocalEndpoint.cs" />
     <Compile Include="../broker/Veil.VolumeBroker/CefRecoveryMaintenanceServerLease.cs" Link="Shared/MigrationClient/CefRecoveryMaintenanceServerLease.cs" />
