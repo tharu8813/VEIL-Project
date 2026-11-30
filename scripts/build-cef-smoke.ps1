@@ -93,5 +93,17 @@ if ($BuildProductCandidate) {
     }
     # Inventory only; not a signed package or installable manifest.
     & (Join-Path $repo 'scripts/check-cef-candidate.ps1') -CandidateRoot $candidate -InventoryPath (Join-Path $work 'cef-candidate-inventory.json')
+    . (Join-Path $PSScriptRoot 'cef-candidate-common.ps1')
+    $observation = Get-VeilCefCandidateBuildObservation $candidate $cef
+    $observation['cefArchiveName'] = "$name.tar.bz2"
+    $observation['cefArchiveSha256'] = $actual.ToLowerInvariant()
+    $licenseCopy = Join-Path $work 'CEF-LICENSE.txt'
+    [IO.File]::Copy((Join-Path $cef 'LICENSE.txt'), $licenseCopy, $false)
+    if ((Get-FileHash -LiteralPath $licenseCopy -Algorithm SHA256).Hash -ne $observation.license.sha256) {
+        throw 'Detached CEF license copy differs from observation.'
+    }
+    [IO.File]::WriteAllText((Join-Path $work 'cef-candidate-build-observation.json'),
+        ($observation | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+    Write-Host "PASS: unsigned candidate build observation ($($observation.fileCount) files, $($observation.payloadBytes) bytes). License review and complete SBOM NOT RUN."
     Write-Host 'PASS: isolated product-named CEF candidate compiled; startup intentionally denied.'
 }
