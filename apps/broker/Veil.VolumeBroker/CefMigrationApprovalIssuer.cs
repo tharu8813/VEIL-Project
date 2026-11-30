@@ -37,7 +37,16 @@ internal sealed class CefMigrationApprovalIssuer(ClientIdentity owner, Guid gene
     }
 
     internal CefMigrationApproval? Issue(CefMigrationWireRequest request, ReadOnlySpan<byte> candidate,
-        Func<CefMigrationApprovalReview, bool> review, CancellationToken cancellation = default)
+        Func<CefMigrationApprovalReview, bool> review, CancellationToken cancellation = default) =>
+        IssueCore(request, candidate, review, null, cancellation);
+
+    internal CefMigrationApproval? IssueSigned(CefMigrationWireRequest request, ReadOnlySpan<byte> candidate,
+        CefMigrationSignedReview signed, CancellationToken cancellation = default) =>
+        IssueCore(request, candidate, ignored => { _ = signed.Require(request, owner, generation); return true; },
+            signed, cancellation);
+
+    private CefMigrationApproval? IssueCore(CefMigrationWireRequest request, ReadOnlySpan<byte> candidate,
+        Func<CefMigrationApprovalReview, bool> review, CefMigrationSignedReview? signed, CancellationToken cancellation)
     {
         // Refusal, exception, cancellation and success all consume this issuer.
         if (Interlocked.Exchange(ref consumed, 1) != 0) return null;
@@ -85,8 +94,9 @@ internal sealed class CefMigrationApprovalIssuer(ClientIdentity owner, Guid gene
                 old, source, decoded, owner)) || !StillExact()) return null;
             // The independent issuer chooses the ID and short expiry. The
             // client nonce is excluded by the existing approval contract.
-            var approval = CefMigrationApproval.Create(Guid.NewGuid(), request, owner, generation,
-                DateTimeOffset.UtcNow.AddMinutes(2));
+            var approval = signed is null
+                ? CefMigrationApproval.Create(Guid.NewGuid(), request, owner, generation, DateTimeOffset.UtcNow.AddMinutes(2))
+                : signed.Require(request, owner, generation);
             return Current() ? approval : null;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
