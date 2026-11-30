@@ -5,6 +5,8 @@ on:
     paths:
       - 'apps/cef-smoke/**'
       - 'apps/desktop/Engine/**'
+      - 'apps/desktop/PageEntry.cs'
+      - 'apps/desktop/BookmarkPolicy.cs'
       - 'apps/desktop/NetworkPolicy.cs'
       - 'scripts/build-cef-smoke.ps1'
       - 'scripts/cef-candidate-common.ps1'
