@@ -18,5 +18,6 @@
     <Compile Include="../../desktop/PageEntry.cs" Link="Contracts/PageEntry.cs" />
     <Compile Include="../../desktop/BookmarkPolicy.cs" Link="Contracts/BookmarkPolicy.cs" />
     <Compile Include="../../desktop/Engine/CefLibraryMigrationProjection.cs" Link="Contracts/CefLibraryMigrationProjection.cs" />
+    <Compile Include="../../desktop/Engine/CefLibraryMigrationStore.cs" Link="Contracts/CefLibraryMigrationStore.cs" />
   </ItemGroup>
 </Project>
