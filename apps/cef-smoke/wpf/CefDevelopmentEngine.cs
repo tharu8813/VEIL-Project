@@ -30,12 +30,27 @@ internal sealed class CefDevelopmentEngine : IBrowserEngine
         return Task.CompletedTask;
     }
 
+    internal int TrackedViewCount
+    {
+        get
+        {
+            dispatcher.VerifyAccess();
+            return views.Count;
+        }
+    }
+
+    internal void ReapReleasedViews()
+    {
+        dispatcher.VerifyAccess();
+        // Keep native callback delegates rooted until OnBeforeClose. An
+        // unattached view occupies a reservation until explicitly disposed.
+        views.RemoveAll(static view => view.IsSlotReleased);
+    }
+
     public IBrowserEngineView CreateView(string? privateProfileName = null)
     {
         dispatcher.VerifyAccess();
-        // Disposed reservations are reusable only after native OnBeforeClose.
-        // Unattached views also occupy a slot until explicitly disposed.
-        views.RemoveAll(view => view.IsSlotReleased);
+        ReapReleasedViews();
         if (!IsReady || privateProfileName is not null || views.Count >= CefNative.VeilCefViewLimit() ||
             CefNative.VeilCefLiveViewCount() >= CefNative.VeilCefViewLimit())
             throw new InvalidOperationException("The CEF development view limit or profile restriction was reached.");
