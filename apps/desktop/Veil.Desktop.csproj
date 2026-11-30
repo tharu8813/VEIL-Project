@@ -7,6 +7,7 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <OutputPath>bin\$(Configuration)\net10.0-windows\</OutputPath>
     <UseWPF>true</UseWPF>
+    <DefineConstants>$(DefineConstants);VEIL_CEF_MIGRATION_CLIENT</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PlatformTarget>x64</PlatformTarget>
@@ -27,6 +28,11 @@
     <Compile Include="../shared/AdminOnlyFile.cs" Link="Shared/AdminOnlyFile.cs" />
     <Compile Include="../shared/CefMigrationWire.cs" Link="Shared/CefMigrationWire.cs" />
     <Compile Include="../shared/CefMigrationMessageExchange.cs" Link="Shared/CefMigrationMessageExchange.cs" />
+    <Compile Include="../broker/Veil.VolumeBroker/CefMigrationLocalEndpoint.cs" Link="Shared/MigrationClient/CefMigrationLocalEndpoint.cs" />
+    <Compile Include="../broker/Veil.VolumeBroker/CefRecoveryMaintenanceServerLease.cs" Link="Shared/MigrationClient/CefRecoveryMaintenanceServerLease.cs" />
+    <Compile Include="../broker/Veil.VolumeBroker/Native.cs" Link="Shared/MigrationClient/Native.cs" />
+    <Compile Include="../broker/Veil.VolumeBroker/ClientIdentity.cs" Link="Shared/MigrationClient/ClientIdentity.cs" />
+    <Compile Include="../broker/Veil.VolumeBroker/CefProcessTokenObserver.cs" Link="Shared/MigrationClient/CefProcessTokenObserver.cs" />
   </ItemGroup>
   <!-- Phase 4-0: the Rust vault bridge. Without it every download is blocked (never stored in plaintext). -->
   <ItemGroup Condition="'$(Configuration)' != 'CefRecoveryOwnerVm' And Exists('../../crates/veil-security/target/release/veil-vault.exe')">
