@@ -1172,7 +1172,7 @@ test('CEF fixture library pages share bounded in-memory collections and reject s
     assert.match(cefTabbed, /if \(IsLibraryRoute\(url\)\) RenderFixtureLibrary\(details, tab, url, epoch\);/);
     assert.match(cefTabbed, /removeBookmark.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*staleOpen.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*staleRemove.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Fixture bookmark page removed exact entry and refused stale open and remove controls/);
     assert.match(cefTabbed, /removeVisit.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?clearHistory.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Fixture history page removed exact visit and cleared the shared fixture list/);
-    const library = cefTabbed.slice(cefTabbed.indexOf('private static bool IsLibraryRoute'), cefTabbed.indexOf('// Read denial callbacks, not unique downloads.'));
+    const library = cefTabbed.slice(cefTabbed.indexOf('private static bool IsLibraryRoute'), cefTabbed.indexOf('// Native OnLoadEnd reports HTTP status'));
     assert.doesNotMatch(library, /CefNative\.|\.Navigate\(|ShowInternalHtml\(|File\.|Directory\./);
 });
 
@@ -1213,4 +1213,19 @@ test('CEF tabbed host numeric WPF Thickness literals use supported constructor a
     for (const match of margins) {
         assert.ok([1, 4].includes(match[1].split(',').length), 'invalid WPF Thickness constructor: ' + match[0]);
     }
+});
+
+
+test('CEF network diagnostics distinguish native completion domains and retain only tab-local status', () => {
+    assert.match(cefTabbed, /internal NavigationDiagnostic\? NetworkDiagnostic;/);
+    assert.match(cefTabbed, /tab.NetworkDiagnostic = new NavigationDiagnostic\("Loading", "Waiting for the current local HTTP navigation.", false\);/);
+    assert.match(cefTabbed, /tab.PendingNavigationId != completed.NavigationId\) return;\s*tab.PendingNavigationId = 0;\s*tab.NetworkDiagnostic = DescribeNavigation\(completed\);/);
+    assert.match(cefTabbed, /private static NavigationDiagnostic DescribeNavigation\(EngineNavigationCompletedEventArgs completed\)[\s\S]*?if \(completed.IsCanceled\)[\s\S]*?completed.NativeResult.Domain != EngineErrorDomain.Cef[\s\S]*?int code = completed.NativeErrorCode;[\s\S]*?if \(completed.IsSuccess\)[\s\S]*?>= 400 and <= 599[\s\S]*?-102 => "CEF connection refused."/);
+    assert.match(cefTabbed, /tab.NetworkDiagnostic = new NavigationDiagnostic\("Process failure",\s*"A browser child process failed. This is not a network diagnosis.", true\);/);
+    assert.match(cefTabbed, /var diagnostic = nativeLive && !shuttingDown \? active!.NetworkDiagnostic : null;\s*networkNotice.Text = diagnostic is \{ ShowNotice: true \} \? diagnostic.Detail : "";/);
+    assert.match(cefTabbed, /if \(IsCurrentInternalRender\(tab, "veil:\/\/settings\/network", epoch\) && CanShowInternalPage\(tab\)\)\s*RenderInternalPage\(tab\);/);
+    assert.match(cefTabbed, /if \(url == "veil:\/\/settings\/network"\) RenderNetworkDiagnostic\(details, tab, epoch\);/);
+    assert.match(cefTabbed, /!failed.Detail.StartsWith\("HTTP 404:", StringComparison.Ordinal\)[\s\S]*?OnTabNavigationCompleted\(first, new EngineNavigationCompletedEventArgs\(first.LastNavigationId,[\s\S]*?!ReferenceEquals\(first.NetworkDiagnostic, failed\)[\s\S]*?Network diagnostics distinguished HTTP failure, cancellation and foreign codes without stale publication/);
+    const networkDiagnostic = cefTabbed.slice(cefTabbed.indexOf('// Native OnLoadEnd reports HTTP status'), cefTabbed.indexOf('// Read denial callbacks, not unique downloads.'));
+    assert.doesNotMatch(networkDiagnostic, /CefNative\.|\.Navigate\(|\.Reload\(|\.Source|DocumentTitle|File\.|Directory\.|NetworkSettings|\.Name\b/);
 });
