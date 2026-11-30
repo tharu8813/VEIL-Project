@@ -20,9 +20,9 @@ internal sealed class CefMigrationApproval
     private long Expiry => BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(88, 8));
     internal byte[] CopyRecord() => bytes.ToArray();
 
-    private static byte[] OwnerDigest(ClientIdentity owner)
+    private static byte[] OwnerDigest(ClientIdentity owner, Guid generation)
     {
-        if (owner.ProcessId <= 0 || owner.SessionId <= 0 || owner.CreatedFileTime <= 0 ||
+        if (generation == Guid.Empty || owner.ProcessId <= 0 || owner.SessionId <= 0 || owner.CreatedFileTime <= 0 ||
             string.IsNullOrWhiteSpace(owner.UserSid) || string.IsNullOrWhiteSpace(owner.ImagePath))
             throw new InvalidDataException("Invalid migration approval owner.");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -31,6 +31,7 @@ internal sealed class CefMigrationApproval
         BinaryPrimitives.WriteInt32LittleEndian(fixedFields[4..], owner.SessionId);
         BinaryPrimitives.WriteInt64LittleEndian(fixedFields[8..], owner.CreatedFileTime);
         hash.AppendData(fixedFields);
+        hash.AppendData(generation.ToByteArray());
         foreach (string text in new[] { owner.UserSid, owner.ImagePath })
         {
             byte[] encoded = Encoding.UTF8.GetBytes(text);
@@ -45,13 +46,13 @@ internal sealed class CefMigrationApproval
         SHA256.HashData(request.CopyRecord().AsSpan(24));
 
     internal static CefMigrationApproval Create(Guid id, CefMigrationWireRequest request,
-        ClientIdentity owner, DateTimeOffset expires)
+        ClientIdentity owner, Guid generation, DateTimeOffset expires)
     {
         byte[] record = new byte[Size];
         "VEILMAP1"u8.CopyTo(record);
         id.TryWriteBytes(record.AsSpan(8, 16));
         CandidateDigest(request).CopyTo(record, 24);
-        OwnerDigest(owner).CopyTo(record, 56);
+        OwnerDigest(owner, generation).CopyTo(record, 56);
         BinaryPrimitives.WriteInt64LittleEndian(record.AsSpan(88, 8), expires.UtcTicks);
         return Parse(record);
     }
@@ -67,10 +68,10 @@ internal sealed class CefMigrationApproval
         return approval;
     }
 
-    internal bool Matches(CefMigrationWireRequest request, ClientIdentity owner, DateTimeOffset now) =>
+    internal bool Matches(CefMigrationWireRequest request, ClientIdentity owner, Guid generation, DateTimeOffset now) =>
         Expiry > now.UtcTicks && Expiry - now.UtcTicks <= TimeSpan.FromMinutes(5).Ticks &&
         CryptographicOperations.FixedTimeEquals(bytes.AsSpan(24, 32), CandidateDigest(request)) &&
-        CryptographicOperations.FixedTimeEquals(bytes.AsSpan(56, 32), OwnerDigest(owner));
+        CryptographicOperations.FixedTimeEquals(bytes.AsSpan(56, 32), OwnerDigest(owner, generation));
 
     internal byte[] ClaimRecord() => SHA256.HashData(bytes);
 }
