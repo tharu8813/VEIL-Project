@@ -1636,6 +1636,56 @@ internal sealed class TabbedDevelopmentHost
         details.Children.Add(refresh);
     }
 
+    // Permission prompt callbacks and media access callbacks are separate
+    // observations, not a permission database or a count of distinct origins.
+    private sealed record PermissionDenials(int TabNumber, bool Selected, uint Prompts, uint Media);
+
+    private PermissionDenials[] ReadPermissionDenials()
+    {
+        if (shuttingDown || windowClosed || !engine.IsReady) return [];
+        var rows = new List<PermissionDenials>();
+        for (int i = 0; i < tabs.Count; i++)
+        {
+            var tab = tabs[i];
+            if (!AcceptTabEvent(tab)) continue;
+            ulong id = tab.View.NativeHandle;
+            if (id == 0 || CefNative.VeilCefClosed(id) != 0) continue;
+            uint prompts = CefNative.VeilCefPermissionsDenied(id);
+            uint media = CefNative.VeilCefMediaPermissionsDenied(id);
+            rows.Add(new PermissionDenials(i + 1, ReferenceEquals(active, tab), prompts, media));
+        }
+        return rows.ToArray();
+    }
+
+    private void RenderPermissionDenials(StackPanel details, Tab tab, object epoch)
+    {
+        details.Children.Add(new TextBlock
+        {
+            Text = "Observed denial callbacks for live tabs in this window. Zero does not establish permission availability. Closed tabs are excluded on refresh.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
+        });
+        var snapshot = ReadPermissionDenials();
+        if (snapshot.Length == 0)
+            details.Children.Add(new TextBlock { Text = "No live tab counters available." });
+        foreach (var row in snapshot)
+        {
+            details.Children.Add(new TextBlock
+            {
+                Tag = row,
+                Text = $"Tab {row.TabNumber}{(row.Selected ? " (current)" : "")}: {row.Prompts} denied prompts; {row.Media} denied media requests",
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
+            });
+        }
+        var refresh = new Button { Content = "Refresh permission counts", Tag = "refresh-permission-counts",
+            HorizontalAlignment = HorizontalAlignment.Left };
+        refresh.Click += (_, _) =>
+        {
+            if (IsCurrentInternalRender(tab, "veil://settings/permissions", epoch) && CanShowInternalPage(tab))
+                RenderInternalPage(tab);
+        };
+        details.Children.Add(refresh);
+    }
+
     // Static descriptions of implemented development boundaries, not
     // live product policy readback or editable protected settings.
     private static (string Label, string Value)[] InternalRows(string url) => url switch
@@ -1747,6 +1797,7 @@ internal sealed class TabbedDevelopmentHost
         if (IsLibraryRoute(url)) RenderFixtureLibrary(details, tab, url, epoch);
         if (url == "veil://downloads") RenderDownloadDenials(details, tab, epoch);
         if (url == "veil://settings/network") RenderNetworkDiagnostic(details, tab, epoch);
+        if (url == "veil://settings/permissions") RenderPermissionDenials(details, tab, epoch);
         Grid.SetColumn(details, 1);
         columns.Children.Add(navigation);
         columns.Children.Add(details);
@@ -2064,10 +2115,34 @@ internal sealed class TabbedDevelopmentHost
             if (!ReferenceEquals(refreshedEpoch, internalRenderEpoch) || !DisplayedDenials().SequenceEqual(rows) ||
                 second.View.NativeHandle != secondId || second.View.Source != Url("/tabs-second"))
             { Fail(); return; }
+            Log("Download diagnostics read current-window denial counters and refused stale refresh");
             StepActiveHistory(1);
+            if (second.InternalPage != "veil://settings/permissions") { Fail(); return; }
+            StackPanel? PermissionDetails() => internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                .OfType<StackPanel>().LastOrDefault();
+            PermissionDenials[] DisplayedPermissions() => PermissionDetails()?.Children.OfType<TextBlock>()
+                .Select(block => block.Tag).OfType<PermissionDenials>().ToArray() ?? [];
+            var permissions = DisplayedPermissions();
+            if (permissions.Length != 2 || permissions[0] != new PermissionDenials(1, false,
+                    CefNative.VeilCefPermissionsDenied(firstId), CefNative.VeilCefMediaPermissionsDenied(firstId)) ||
+                permissions[1] != new PermissionDenials(2, true,
+                    CefNative.VeilCefPermissionsDenied(secondId), CefNative.VeilCefMediaPermissionsDenied(secondId)))
+            { Fail(); return; }
+            var refreshPermissions = PermissionDetails()?.Children.OfType<Button>()
+                .SingleOrDefault(button => Equals(button.Tag, "refresh-permission-counts"));
+            if (refreshPermissions is null) { Fail(); return; }
+            refreshPermissions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var permissionEpoch = internalRenderEpoch;
+            refreshPermissions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!ReferenceEquals(permissionEpoch, internalRenderEpoch) ||
+                !DisplayedPermissions().SequenceEqual(permissions) || second.View.NativeHandle != secondId ||
+                second.View.Source != Url("/tabs-second"))
+            { Fail(); return; }
             StepActiveHistory(1);
             if (second.InternalPage != "veil://about") { Fail(); return; }
-            Log("Download diagnostics read current-window denial counters and refused stale refresh");
+            refreshPermissions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (second.InternalPage != "veil://about") { Fail(); return; }
+            Log("Permission diagnostics read both live tabs and rejected stale refresh controls");
             ulong historyNavigation = second.LastNavigationId;
             int historyCount = second.InternalTrail.Count;
             if (historyCount != InternalRoutes.Length || !back.IsEnabled || forward.IsEnabled ||
@@ -2434,6 +2509,15 @@ internal sealed class TabbedDevelopmentHost
                 shuttingDown || fixtureChild.shuttingDown || CefNative.VeilCefLiveViewCount() != 2)
             { Fail(); return; }
             Log("Interactive window shortcuts refused in both fixture windows");
+            var rootPermissions = ReadPermissionDenials();
+            var childPermissions = fixtureChild.ReadPermissionDenials();
+            if (rootPermissions.Length != 1 || childPermissions.Length != 1 ||
+                rootPermissions[0] != new PermissionDenials(1, true, CefNative.VeilCefPermissionsDenied(firstId),
+                    CefNative.VeilCefMediaPermissionsDenied(firstId)) ||
+                childPermissions[0] != new PermissionDenials(1, true, CefNative.VeilCefPermissionsDenied(fixtureChildId),
+                    CefNative.VeilCefMediaPermissionsDenied(fixtureChildId)))
+            { Fail(); return; }
+            Log("Permission diagnostics excluded closed tabs and other windows");
             if (!TryShowInternalPage(first, "veil://settings")) { Fail(); return; }
             Button? PreferenceButton(string key) =>
                 internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children.OfType<StackPanel>()
