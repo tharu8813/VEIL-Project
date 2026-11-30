@@ -2663,3 +2663,32 @@ test('migration local endpoint shares the retained owner gate and remains uncall
     assert.match(fixture, /Migration duplicate endpoint admitted[\s\S]*?Foreign migration owner admitted[\s\S]*?Foreign migration generation admitted[\s\S]*?Native migration receipt or dispatch mismatch[\s\S]*?Second migration message reached dispatch[\s\S]*?Unauthenticated migration server received bytes/);
     assert.match(program, /await CefMigrationLocalEndpointTests.Run\(\);/);
 });
+
+
+test('desktop migration client reuses service verification without broker mutation entry points', async () => {
+    const project = await readFile('apps/desktop/Veil.Desktop.csproj', 'utf8');
+    const endpoint = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationLocalEndpoint.cs', 'utf8');
+    const observer = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
+    const native = await readFile('apps/broker/Veil.VolumeBroker/Native.cs', 'utf8');
+    const adapter = await readFile('apps/desktop/Engine/CefMigrationDesktopClient.cs', 'utf8');
+    const publisher = await readFile('apps/desktop/Engine/CefMigrationAsyncPublisher.cs', 'utf8');
+    const publication = await readFile('apps/desktop/Engine/CefLibraryMigrationPublication.cs', 'utf8');
+    const exchange = await readFile('apps/shared/CefMigrationMessageExchange.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationAsyncPublisherTests.cs', 'utf8');
+    const program = await readFile('tests/security/NetworkPolicyCheck/Program.cs', 'utf8');
+    assert.match(project, /DefineConstants>\$\(DefineConstants\);VEIL_CEF_MIGRATION_CLIENT/);
+    for (const file of ['CefMigrationLocalEndpoint.cs', 'CefRecoveryMaintenanceServerLease.cs', 'Native.cs', 'ClientIdentity.cs', 'CefProcessTokenObserver.cs'])
+        assert.ok(project.includes('../broker/Veil.VolumeBroker/' + file));
+    assert.doesNotMatch(project, /broker\/Veil.VolumeBroker\/(?:Broker.cs|BrokerService.cs|Protocol.cs|CefMigrationPeerLease.cs|CefRegisteredProfileLease.cs)/);
+    assert.match(endpoint, /#if !VEIL_CEF_MIGRATION_CLIENT\s*internal static NamedPipeServerStream CreateInstalled\([\s\S]*?#endif\s*private static NamedPipeClientStream Connect/);
+    assert.match(native, /#if !VEIL_CEF_MIGRATION_CLIENT\s*\/\/ The crash watcher[\s\S]*?TerminateCefChildAndWait[\s\S]*?#endif\s*internal static bool IsRunning/);
+    assert.match(observer, /#if !VEIL_CEF_MIGRATION_CLIENT\s*\/\/ Disconnected preparation primitive[\s\S]*?LaunchTokenLease[\s\S]*?DuplicateTokenEx[\s\S]*?#endif\s*private static SafeAccessTokenHandle OpenQueryToken/);
+    assert.match(adapter, /new\(store, anchor, binding, CefMigrationLocalEndpoint.SendInstalledAsync\)/);
+    assert.match(endpoint, /using var server = CefRecoveryMaintenanceServerLease.Open\(pipe\);\s*entered = true;[\s\S]*?server.RequireCurrent\(\); return true; \}, cancellation, beforeSend\)/);
+    assert.match(endpoint, /if \(observed is not null\) return observed;[\s\S]*?return new\(null, entered\)/);
+    assert.match(exchange, /RequireCurrent\(serverCurrent, timeout.Token\);\s*\/\/ Caller-owned UI[\s\S]*?if \(beforeSend is not null && !beforeSend\(\)\) return new\(null, false\);\s*timeout.Token.ThrowIfCancellationRequested\(\);\s*sent = true;/);
+    assert.match(publication, /internal async Task<CefMigrationPublicationResult> ConfirmAsync[\s\S]*?if \(!Current\(\) \|\| !scratch.Confirm[\s\S]*?enteredWriter = true;\s*var receipt = await publish\(binding, payload, Current, cancellation\);[\s\S]*?CryptographicOperations.ZeroMemory\(payload\)[\s\S]*?Retire\(\)/);
+    assert.match(publisher, /ReferenceEquals\(binding, expected\)[\s\S]*?Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?await transport\(request, payload, cancellation, BeforeSend\)[\s\S]*?result.RequestAttempted \? Uncertain\(\) : Refused\(\)/);
+    assert.match(fixture, /Source observed outside owner thread[\s\S]*?Async migration blocked or completed before receipt[\s\S]*?Concurrent confirmation admitted[\s\S]*?Async candidate was not cleared[\s\S]*?Consumed async preview retried/);
+    assert.match(program, /await CefMigrationAsyncPublisherTests.RunAsync\(\);/);
+});
