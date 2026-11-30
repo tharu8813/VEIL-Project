@@ -11,6 +11,8 @@ on:
       - 'scripts/cef-candidate-sbom.mjs'
       - 'scripts/cef-security-update.mjs'
       - 'tests/install/cef-security-update.test.mjs'
+      - 'scripts/cef-package-maintenance-plan.mjs'
+      - 'tests/install/cef-package-maintenance-plan.test.mjs'
       - 'tests/install/cef-candidate-sbom.test.mjs'
       - 'tests/install/cef-candidate.test.ps1'
       - 'scripts/package-cef-nested-smoke.ps1'
@@ -39,8 +41,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Synthetic partial CEF SBOM contract tests
-        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs
+      - name: Synthetic CEF packaging and maintenance contract tests
+        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs
       - name: Build pinned CEF smoke hosts
         shell: pwsh
         run: |
