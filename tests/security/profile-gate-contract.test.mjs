@@ -2802,3 +2802,22 @@ test('dormant protected migration approval publisher never replaces or activates
     assert.doesNotMatch(broker + protocol + desktop, /CefMigrationApprovalPublisher|PublishFixture\(/);
     assert.match(fixture, /RunPublisher\(sid, owner\)[\s\S]*?Published record did not match reviewed request[\s\S]*?Existing approval overwritten[\s\S]*?Publisher replay admitted/);
 });
+
+test('installed migration publication requires separate protected reviewer trust and exact signed approval', async () => {
+    const signed = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationSignedReview.cs', 'utf8');
+    const trust = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryReviewerTrust.cs', 'utf8');
+    const issuer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApprovalIssuer.cs', 'utf8');
+    const publisher = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApprovalPublisher.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const desktop = await readFile('apps/desktop/Veil.Desktop.csproj', 'utf8');
+    assert.match(trust, /OpenMigrationInstalled\([\s\S]*?RequireSystem\(\);[\s\S]*?OpenCore\(RegistryHive.LocalMachine, "VEIL.CefLibraryMigrationTrust"/);
+    assert.match(signed, /VEIL-CEF-MIGRATION-REVIEW-SIGNATURE-v1/);
+    assert.match(signed, /FixedTimeEquals\(pin, observePin\(\)\)[\s\S]*?FixedTimeEquals\(pin, SHA256.HashData\(publicKey\)\)/);
+    assert.match(signed, /approval.Matches\(request, owner, generation, now\)[\s\S]*?TimeSpan.FromMinutes\(2\)[\s\S]*?ImportSubjectPublicKeyInfo[\s\S]*?1\.2\.840\.10045\.3\.1\.7[\s\S]*?IeeeP1363FixedFieldConcatenation[\s\S]*?RequirePin\(\)/);
+    assert.match(issuer, /IssueSigned\([\s\S]*?signed.Require\(request, owner, generation\)[\s\S]*?signed, cancellation\)/);
+    assert.match(issuer, /var approval = signed is null[\s\S]*?CefMigrationApproval.Create[\s\S]*?: signed.Require\(request, owner, generation\)/);
+    assert.match(publisher, /PublishInstalled\([\s\S]*?Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?OpenMigrationInstalled\([\s\S]*?trust.ReadTrustedDigest[\s\S]*?alreadyConsumed: true/);
+    assert.match(publisher, /issuer.IssueSigned\(request, candidate, signed, cancellation\)[\s\S]*?signed.Require\(request, owner, generation\).CopyRecord\(\)/);
+    assert.doesNotMatch(protocol + desktop, /CefMigrationSignedReview|OpenMigrationInstalled/);
+    assert.doesNotMatch(signed, /SignData\(|GenerateKey\(|File\.|Registry\./);
+});
