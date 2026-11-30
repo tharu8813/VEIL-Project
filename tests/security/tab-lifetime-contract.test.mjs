@@ -1463,7 +1463,7 @@ test('shared CEF migration store publishes all three detached collections togeth
     const store = await readFile('apps/desktop/Engine/CefLibraryMigrationStore.cs', 'utf8');
     assert.match(store, /internal sealed record CefLibraryMigrationSnapshot\(ulong Revision, CefLibraryProjection Data\)/);
     assert.match(store, /Environment.CurrentManagedThreadId != ownerThread \|\| editing \|\|[\s\S]*?!Current\(expected\) \|\| expected.Revision == ulong.MaxValue/);
-    assert.match(store, /lock \(publication\) retired = true;/);
+    assert.match(store, /lock \(publication\)\s*\{\s*retired = true;\s*ClearPreview\(\);/);
     assert.match(store, /!authorized\(\) \|\| !Current\(expected\)/);
     assert.match(store, /CefLibraryMigrationProjection.TryPlan\(incoming.Bookmarks, incoming.History, incoming.Folders,[\s\S]*?detached.Folders.Count > CefLibraryMigrationProjection.MaximumFolders - old.Folders.Count/);
     assert.match(store, /CefLibraryMigrationProjection.TryPlan\(old.Bookmarks.Concat\(detached.Bookmarks\).ToArray\(\),\s*old.History.Concat\(detached.History\).ToArray\(\),\s*old.Folders.Concat\(detached.Folders\).ToArray\(\)/);
@@ -1475,4 +1475,25 @@ test('shared CEF migration store publishes all three detached collections togeth
     assert.match(probe, /new CefLibraryMigrationStore\(IsFixtureBookmarkUrl\)/);
     assert.match(probe, /store.TryAppend\(saved, collision, Authorized\) \|\| !ReferenceEquals\(store.Read\(\), saved\)/);
     assert.match(cefTabbed, /private bool ProbeFixtureLibraryMigrationTransaction\([^\n]+\)\s*\{\s*if \(!ProbeSharedLibraryMigrationStore\(firstUrl, secondUrl\)\) return false;/);
+});
+
+
+test('CEF migration preview requires the exact issued object and fresh source before append', async () => {
+    const store = await readFile('apps/desktop/Engine/CefLibraryMigrationStore.cs', 'utf8');
+    const preview = store.slice(store.indexOf('internal CefMigrationPreviewStatus Preview('), store.indexOf('internal bool Cancel('));
+    const confirmation = store.slice(store.indexOf('internal bool Confirm('), store.indexOf('// Incoming data must be independently valid'));
+    assert.match(preview, /lock \(publication\) ClearPreview\(\);/);
+    assert.match(preview, /CefMigrationPreviewStatus.BookmarkCollision/);
+    assert.match(preview, /CefMigrationPreviewStatus.FolderCollision/);
+    assert.match(preview, /CefMigrationPreviewStatus.Capacity/);
+    assert.match(preview, /pendingPreview = preview;\s*pendingDestination = expected;\s*pendingSource = source;/);
+    assert.doesNotMatch(preview, /current =|TryAppend\(/);
+    assert.match(confirmation, /retired \|\| preview is null \|\| !ReferenceEquals\(pendingPreview, preview\)/);
+    assert.match(confirmation, /expected = pendingDestination;\s*source = pendingSource;\s*ClearPreview\(\);/);
+    assert.match(confirmation, /!Current\(expected\)[\s\S]*?return TryAppend\(expected, source, \(\) =>/);
+    assert.match(confirmation, /!authorized\(\) \|\|[\s\S]*?TryPlan\(freshSource.Bookmarks, freshSource.History, freshSource.Folders/);
+    assert.match(confirmation, /SameEntries\(source.Bookmarks, observed.Bookmarks\) &&\s*SameEntries\(source.History, observed.History\) && source.Folders.SequenceEqual\(observed.Folders\)/);
+    assert.match(store, /pair.First.Visited.EqualsExact\(pair.Second.Visited\)/);
+    assert.match(store, /current = candidate;\s*ClearPreview\(\);/);
+    assert.match(cefTabbed, /reviewStore.Cancel\(preview\)[\s\S]*?!reviewStore.Confirm\(preview, addition, Authorized\)/);
 });
