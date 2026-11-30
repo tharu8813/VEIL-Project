@@ -63,6 +63,13 @@ internal static class CefLegacyMigrationProjection
 
     internal static CefLibraryProjection Parse(ReadOnlyMemory<byte> bytes)
     {
+        try { return ParseCore(bytes); }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or ArgumentException)
+        { throw new InvalidDataException("Malformed legacy metadata.", error); }
+    }
+
+    private static CefLibraryProjection ParseCore(ReadOnlyMemory<byte> bytes)
+    {
         if (bytes.Length is <= 0 or > MaximumBytes) throw new InvalidDataException("Legacy source size refused.");
         using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 32 });
         var root = Fields(doc.RootElement);
