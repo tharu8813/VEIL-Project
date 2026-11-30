@@ -82,16 +82,30 @@ internal static class CefMigrationLocalEndpoint
     internal static async Task<CefMigrationExchangeResult> SendInstalledAsync(CefMigrationWireRequest request,
         ReadOnlyMemory<byte> payload, CancellationToken cancellation, Func<bool>? beforeSend = null)
     {
-        using var impersonated = WindowsIdentity.GetCurrent(true);
-        using var identity = WindowsIdentity.GetCurrent();
-        if (impersonated is not null || identity.IsSystem ||
-            !OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            throw new UnauthorizedAccessException("Interactive migration client required.");
-        cancellation.ThrowIfCancellationRequested();
-        using var pipe = Connect(PipeName);
-        using var server = CefRecoveryMaintenanceServerLease.Open(pipe);
-        return await new CefMigrationMessageExchange().SendAsync(CefMigrationPipeChannel.Open(pipe),
-            request, payload, () => { server.RequireCurrent(); return true; }, cancellation, beforeSend).ConfigureAwait(false);
+        CefMigrationExchangeResult? observed = null;
+        bool entered = false;
+        try
+        {
+            using var impersonated = WindowsIdentity.GetCurrent(true);
+            using var identity = WindowsIdentity.GetCurrent();
+            if (impersonated is not null || identity.IsSystem ||
+                !OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+                throw new UnauthorizedAccessException("Interactive migration client required.");
+            cancellation.ThrowIfCancellationRequested();
+            using var pipe = Connect(PipeName);
+            using var server = CefRecoveryMaintenanceServerLease.Open(pipe);
+            entered = true;
+            observed = await new CefMigrationMessageExchange().SendAsync(CefMigrationPipeChannel.Open(pipe),
+                request, payload, () => { server.RequireCurrent(); return true; }, cancellation, beforeSend).ConfigureAwait(false);
+            return observed;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or
+            ArgumentException or OperationCanceledException or Win32Exception or System.Security.SecurityException or
+            System.Security.Cryptography.CryptographicException)
+        {
+            if (observed is not null) return observed; // preserve exact authenticated receipt through cleanup
+            return new(null, entered);
+        }
     }
 
 #if !VEIL_CEF_MIGRATION_CLIENT
