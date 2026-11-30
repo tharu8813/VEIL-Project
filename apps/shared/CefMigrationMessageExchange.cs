@@ -58,8 +58,9 @@ internal sealed class CefMigrationMessageExchange
             if (count <= 0 || count > target.Length - offset)
                 throw new InvalidDataException("Invalid migration message read.");
             offset += count;
-            if (channel.IsMessageComplete != (final && offset == target.Length) &&
-                (channel.IsMessageComplete || offset == target.Length))
+            bool complete = channel.IsMessageComplete;
+            if (complete != (final && offset == target.Length) &&
+                (complete || offset == target.Length))
                 throw new InvalidDataException("Invalid migration message boundary.");
         }
         RequireCurrent(current, cancellation);
@@ -69,7 +70,7 @@ internal sealed class CefMigrationMessageExchange
         CefMigrationWireRequest request, ReadOnlyMemory<byte> payload, Func<bool> serverCurrent,
         CancellationToken cancellation = default)
     {
-        if (Interlocked.Exchange(ref attempted, 1) != 0) return new(null, false);
+        if (Interlocked.Exchange(ref attempted, 1) != 0) return new(null, true); // consumed: never invite replay
         bool sent = false;
         byte[]? frame = null;
         try
