@@ -8,6 +8,8 @@ on:
       - 'apps/desktop/NetworkPolicy.cs'
       - 'scripts/build-cef-smoke.ps1'
       - 'scripts/cef-candidate-common.ps1'
+      - 'scripts/cef-candidate-sbom.mjs'
+      - 'tests/install/cef-candidate-sbom.test.mjs'
       - 'tests/install/cef-candidate.test.ps1'
       - 'scripts/package-cef-nested-smoke.ps1'
       - 'scripts/run-cef-nested-bundle.ps1'
@@ -32,6 +34,11 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Synthetic partial CEF SBOM contract tests
+        run: node --test tests/install/cef-candidate-sbom.test.mjs
       - name: Build pinned CEF smoke hosts
         shell: pwsh
         run: |
@@ -84,6 +91,14 @@ jobs:
           path: ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/nested-bundle/
           if-no-files-found: error
           retention-days: 7
+      - name: Generate partial unsigned CEF candidate SBOM
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP "veil-cef-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -cne $env:GITHUB_SHA) { throw 'Build commit mismatch.' }
+          node scripts/cef-candidate-sbom.mjs (Join-Path $work 'cef-candidate-build-observation.json') (Join-Path $work 'CEF-LICENSE.txt') (Join-Path $work 'cef-candidate-partial.cdx.json') $commit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload unsigned candidate observation only (not release evidence)
         uses: actions/upload-artifact@v4
         with:
@@ -91,6 +106,7 @@ jobs:
           path: |
             ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-candidate-build-observation.json
             ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/CEF-LICENSE.txt
+            ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-candidate-partial.cdx.json
           if-no-files-found: error
           retention-days: 7
       - name: Record validation scope
