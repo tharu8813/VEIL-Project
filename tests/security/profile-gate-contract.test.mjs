@@ -804,16 +804,17 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.match(lease, /catch \{ copy\.Dispose\(\); throw; \}/);
     assert.match(lease, /ObjectDisposedException\.ThrowIf\(disposed, this\);[\s\S]*?RequireSame\(sourceSnapshot, ObserveLaunchToken[\s\S]*?RequireSame\(duplicateSnapshot,/);
     assert.doesNotMatch(lease, /CreateProcessAsUser|AdjustTokenPrivileges|SetTokenInformation|WindowsIdentity\.GetCurrent|GetLinkedToken/);
-    // Only the four dormant serialized entries may acquire the launch
+    // Only the five dormant serialized entries may acquire the launch
     // token. Raw duplication remains forbidden throughout Broker.cs.
     const start = broker.indexOf('private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync(');
+    const baseline = broker.indexOf('private async Task<Veil.Desktop.CefMigrationBaseline?> ReadRegisteredMigrationBaselineAsync(', start);
     const middle = broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(', start);
     const recovery = broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> FinalizeRegisteredLibraryRecoveryAsync(', middle);
     const review = broker.indexOf('private async Task<CefLibraryRecoveryReviewExport?> ExportRegisteredLibraryRecoveryReviewAsync(', recovery);
     const end = broker.indexOf('private static string? LockCode', review);
-    assert.ok(start >= 0 && middle > start && recovery > middle && review > recovery && end > review);
+    assert.ok(start >= 0 && baseline > start && middle > baseline && recovery > middle && review > recovery && end > review);
     const permitted = 'using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);';
-    for (const entry of [broker.slice(start, middle), broker.slice(middle, recovery), broker.slice(recovery, review), broker.slice(review, end)]) {
+    for (const entry of [broker.slice(start, baseline), broker.slice(baseline, middle), broker.slice(middle, recovery), broker.slice(recovery, review), broker.slice(review, end)]) {
         assert.equal(entry.split(permitted).length, 2);
         assert.doesNotMatch(entry.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
     }
@@ -2219,7 +2220,7 @@ test('protected journal registry is existing-only and shares anchor writer exclu
     assert.match(adapter, /thread != Environment.CurrentManagedThreadId/);
     assert.match(fixture, /Missing journal was silently created[\s\S]*?Journal cleared before independent anchor advanced[\s\S]*?Reopened journal lost evidence/);
     assert.doesNotMatch(broker + protocol, /RecoveryJournalLease/);
-    assert.equal([...root.matchAll(/RecoveryJournalLease.OpenInstalled\(/g)].length, 3);
+    assert.equal([...root.matchAll(/RecoveryJournalLease.OpenInstalled\(/g)].length, 4);
 });
 
 
@@ -2604,7 +2605,7 @@ test('registered migration stays dormant and reuses the exact retained journal a
     assert.match(registered, /return token.WithLibraryAppendAccess\(profile, root.ReadAnchor\(\)[\s\S]*?root.CommitMigrationInstalled\(owned, migration, payload.Span, allowedUrl!, Current\)/);
     assert.match(root, /CommitMigrationInstalled\([\s\S]*?ArgumentNullException.ThrowIfNull\(request\);\s*ArgumentNullException.ThrowIfNull\(allowedUrl\);\s*return CommitInstalledCore\(access, payload, transactionCurrent, request, allowedUrl\);/);
     assert.match(root, /private CefLibraryCommitResult CommitInstalledCore\([\s\S]*?RequireServiceIdentity\(\);\s*return CommitBound\([\s\S]*?RecoveryJournalLease.OpenInstalled\(store, blob, check\),\s*migration, allowedUrl\);/);
-    assert.equal([...root.matchAll(/RecoveryJournalLease.OpenInstalled\(/g)].length, 3);
+    assert.equal([...root.matchAll(/RecoveryJournalLease.OpenInstalled\(/g)].length, 4);
     assert.match(root, /using var journal = openJournal\(Current\);\s*var expected = ReadAnchor\(\);\s*using var storage = new BoundCommitStorage[\s\S]*?CefMigrationOwnedCommit.CommitBound\(migration, payload, Key, expected, blob,\s*storage, journal, allowedUrl, Current\)/);
     assert.match(owned, /journal.ReadRecord\(\)[\s\S]*?key.ReadAnchoredPayload[\s\S]*?ExecuteJournaled/);
     assert.match(fixture, /Bound migration accepted destructive append[\s\S]*?Journal bound migration commit failed[\s\S]*?Bound migration authenticated readback mismatch[\s\S]*?Fresh bound migration bypassed journal quarantine/);
@@ -2724,4 +2725,30 @@ test('registered migration requires independent exact approval and fixed metadat
     assert.doesNotMatch(protocol + desktop, /CefMigrationApprovalLease|CefMigrationApproval.cs|MigrationApprovalGeneration/);
     assert.match(windows, /partial[\s\S]*?revoked[\s\S]*?Consumed migration claim overwritten/);
     assert.match(portable, /New unlock reused old approval[\s\S]*?Expired approval accepted[\s\S]*?Tampered candidate approved/);
+});
+
+
+test('migration baseline is independently authenticated under read-only retained custody and never dispatched', async () => {
+    const reader = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationBaselineReader.cs', 'utf8');
+    const baseline = await readFile('apps/desktop/Engine/CefMigrationBaseline.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefLibraryCommitTests.cs', 'utf8');
+    const windows = await readFile('tests/security/CefProcessBindingCheck/CefLibraryInitializationWindowsFixture.cs', 'utf8');
+    assert.match(reader, /key.IsRevoked \|\| !current\(\)[\s\S]*?storage.ReadJournal\(\)[\s\S]*?journal.Armed \|\| !expected.Matches\(journal.Anchor\) \|\| !expected.Matches\(storage.ReadAnchor\(\)\)/);
+    assert.match(reader, /RequireClean\(\);\s*expected.RequireRoot\(expected.StoreId, protectedRoot\);[\s\S]*?Take\(CefLibraryGenerationCatalog.MaximumGenerations \+ 2\)[\s\S]*?catalog.Pending is not null \|\| catalog.Committed != expected.Generation[\s\S]*?key.ReadAnchoredPayload\(expected, protectedRoot, names,[\s\S]*?storage.ReadOwnedEntry\(CefLibraryGenerationCatalog.Name\(generation\)\)\);\s*RequireClean\(\);[\s\S]*?FromAuthenticated[\s\S]*?names.SequenceEqual[\s\S]*?RequireClean\(\);\s*return baseline/);
+    assert.match(reader, /catch \{ key.Revoke\(\); throw; \}\s*finally \{ if \(payload is not null\) CryptographicOperations.ZeroMemory\(payload\); \}/);
+    assert.doesNotMatch(reader, /StageNew|PublishNew|AdvanceAnchor|ReplaceFlushed|CommitInstalled/);
+    assert.match(baseline, /new Guid\(anchor.Slice\(8, 16\)\) != store[\s\S]*?generation == 0[\s\S]*?payload is not null[\s\S]*?snapshot = new\(0, new\(\[\], \[\], \[\]\)\)[\s\S]*?TryDecode\(payload, CefMigrationUrlPolicy.Allowed, out var decoded\)[\s\S]*?return new\(store, anchor.ToArray\(\), new\(generation, snapshot\)\)/);
+    assert.match(profile, /ReadMigrationBaseline\(CefLibraryKeyLease key,[\s\S]*?if \(!accessVerified\)[\s\S]*?accessVerified = false;[\s\S]*?CefMigrationBaselineReader.Read\(key, anchor, protectedRoot,\s*new EvidenceStorage\(snapshot, readAnchor, readJournal\), Current\)/);
+    assert.match(root, /ReadMigrationBaselineInstalled\([\s\S]*?RequireServiceIdentity\(\);[\s\S]*?RecoveryJournalLease.OpenInstalled\(store, blob, check, readOnly: true\)[\s\S]*?private Veil.Desktop.CefMigrationBaseline ReadMigrationBaselineBound[\s\S]*?using var journal = openJournal\(Current\);\s*using var inspection = profile.InspectLibraryRecovery\(ReadAnchor\(\)\);\s*inspection.RequireUserAccess\(access\);\s*return inspection.ReadMigrationBaseline\(Key, blob, ReadAnchor, journal.ReadRecord, Current\);[\s\S]*?finally \{ retired = true; key\?\.Revoke\(\); \}/);
+    assert.match(registered, /ReadMigrationBaseline\([\s\S]*?CefLibraryRegistrationLease.OpenInstalled[\s\S]*?library.OpenExistingRoot\(\)[\s\S]*?WithLibraryRecoveryToken<Veil.Desktop.CefMigrationBaseline\?>[\s\S]*?library.RequireCurrent\(\);[\s\S]*?root.ReadMigrationBaselineInstalled\(profile, access, Bound\);\s*return Bound\(\) \? baseline : null;[\s\S]*?finally \{ retired = true; \}/);
+    assert.match(broker, /ReadRegisteredMigrationBaselineAsync\([\s\S]*?await serial.WaitAsync\(cancellation\)[\s\S]*?CandidateAuthorityCurrent\(expectedGeneration\)[\s\S]*?peerCurrent\(\)[\s\S]*?LaunchTokenLease.Acquire\(ownerHandle, owner\)[\s\S]*?CefRegisteredProfileLease.OpenInstalled[\s\S]*?profile.ReadMigrationBaseline\(token, Current\);\s*token.RequireCurrent\(\);\s*return Current\(\) \? baseline : null;[\s\S]*?ClearAuthenticatedOwner\(\);[\s\S]*?finally \{ serial.Release\(\); \}/);
+    assert.equal([...broker.matchAll(/\bReadRegisteredMigrationBaselineAsync\(/g)].length, 1);
+    assert.doesNotMatch(protocol, /ReadMigrationBaseline|CefMigrationBaseline/);
+    assert.match(fixture, /RunMigrationBaseline\(\)[\s\S]*?Baseline anchor was mutable[\s\S]*?Baseline read mutated storage/);
+    assert.match(windows, /Authenticated baseline genesis mismatch[\s\S]*?Authenticated baseline committed snapshot mismatch[\s\S]*?Armed journal exposed a migration baseline/);
 });
