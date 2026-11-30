@@ -2204,6 +2204,30 @@ test('durable library journal contract arms before mutation and never enables in
 });
 
 
+
+// Keep an exact allowlist, not just a count: a new read-only operation must
+// never silently enlarge the set of journal mutation entry points.
+function requireInstalledJournalRoutes(root) {
+    const routes = [
+        ['InspectRecoveryEvidenceInstalled', 'store, blob, check, readOnly: true'],
+        ['ReadMigrationBaselineInstalled', 'store, blob, check, readOnly: true'],
+        ['WithMigrationObservationsInstalled', 'store, blob, check, readOnly: true'],
+        ['FinalizeRecoveryInstalled', 'store, blob, check'],
+        ['CommitInstalledCore', 'store, blob, check'],
+    ];
+    const calls = /RecoveryJournalLease\.OpenInstalled\s*\(/g;
+    assert.equal([...root.matchAll(calls)].length, routes.length);
+    for (const [name, args] of routes) {
+        const method = root.match(new RegExp(
+            '^    (?:internal|private) [^\\r\\n]*\\b' + name +
+            '(?:<T>)?\\([\\s\\S]*?^    \\}', 'm'));
+        assert.ok(method, 'Missing journal route: ' + name);
+        assert.equal([...method[0].matchAll(calls)].length, 1, name);
+        assert.deepEqual([...method[0].matchAll(/RecoveryJournalLease\.OpenInstalled\s*\(([^()\r\n]*)\)/g)]
+            .map(match => match[1]), [args], name + ' journal access mode');
+    }
+}
+
 test('protected journal registry is existing-only and shares anchor writer exclusion', async () => {
     const adapter = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournalRegistry.cs', 'utf8');
     const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryRecoveryJournalRegistryTests.cs', 'utf8');
@@ -2220,7 +2244,7 @@ test('protected journal registry is existing-only and shares anchor writer exclu
     assert.match(adapter, /thread != Environment.CurrentManagedThreadId/);
     assert.match(fixture, /Missing journal was silently created[\s\S]*?Journal cleared before independent anchor advanced[\s\S]*?Reopened journal lost evidence/);
     assert.doesNotMatch(broker + protocol, /RecoveryJournalLease/);
-    assert.equal([...root.matchAll(/RecoveryJournalLease.OpenInstalled\(/g)].length, 4);
+    requireInstalledJournalRoutes(root);
 });
 
 
@@ -2605,7 +2629,7 @@ test('registered migration stays dormant and reuses the exact retained journal a
     assert.match(registered, /return token.WithLibraryAppendAccess\(profile, root.ReadAnchor\(\)[\s\S]*?root.CommitMigrationInstalled\(owned, migration, payload.Span, allowedUrl!, Current\)/);
     assert.match(root, /CommitMigrationInstalled\([\s\S]*?ArgumentNullException.ThrowIfNull\(request\);\s*ArgumentNullException.ThrowIfNull\(allowedUrl\);\s*return CommitInstalledCore\(access, payload, transactionCurrent, request, allowedUrl\);/);
     assert.match(root, /private CefLibraryCommitResult CommitInstalledCore\([\s\S]*?RequireServiceIdentity\(\);\s*return CommitBound\([\s\S]*?RecoveryJournalLease.OpenInstalled\(store, blob, check\),\s*migration, allowedUrl\);/);
-    assert.equal([...root.matchAll(/RecoveryJournalLease.OpenInstalled\(/g)].length, 4);
+    requireInstalledJournalRoutes(root);
     assert.match(root, /using var journal = openJournal\(Current\);\s*var expected = ReadAnchor\(\);\s*using var storage = new BoundCommitStorage[\s\S]*?CefMigrationOwnedCommit.CommitBound\(migration, payload, Key, expected, blob,\s*storage, journal, allowedUrl, Current\)/);
     assert.match(owned, /journal.ReadRecord\(\)[\s\S]*?key.ReadAnchoredPayload[\s\S]*?ExecuteJournaled/);
     assert.match(fixture, /Bound migration accepted destructive append[\s\S]*?Journal bound migration commit failed[\s\S]*?Bound migration authenticated readback mismatch[\s\S]*?Fresh bound migration bypassed journal quarantine/);
@@ -2866,4 +2890,17 @@ test('joint migration observations retain source and authenticated destination d
     assert.match(registered, /WithMigrationObservations<T>[\s\S]*?CefLibraryRegistrationLease.OpenInstalled[\s\S]*?library.OpenExistingRoot\(\)[\s\S]*?token.WithLibraryRecoveryToken<T>[\s\S]*?library.RequireCurrent\(\)[\s\S]*?root.WithMigrationObservationsInstalled\(profile, access, Bound, inspect\)[\s\S]*?if \(!Bound\(\)\) throw[\s\S]*?finally \{ retired = true; \}/);
     assert.doesNotMatch(joint, /File\.|Registry\.|PublishInstalled|CommitOwnedUnderGate/);
     assert.doesNotMatch(broker + protocol, /WithMigrationObservations|CefMigrationJointObservation/);
+});
+
+
+test('installed journal allowlist refuses additional writers and read-only mode changes', async () => {
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    requireInstalledJournalRoutes(root);
+    assert.throws(() => requireInstalledJournalRoutes(root.replace(
+        'RecoveryJournalLease.OpenInstalled(store, blob, check, readOnly: true)',
+        'RecoveryJournalLease.OpenInstalled(store, blob, check)')), { code: 'ERR_ASSERTION' });
+    assert.throws(() => requireInstalledJournalRoutes(root +
+        '\nRecoveryJournalLease.OpenInstalled(store, blob, check)'), { code: 'ERR_ASSERTION' });
+    assert.throws(() => requireInstalledJournalRoutes(root.replace(
+        'WithMigrationObservationsInstalled<T>', 'UnlistedMigrationObservationsInstalled<T>')), { code: 'ERR_ASSERTION' });
 });
