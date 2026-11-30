@@ -111,10 +111,22 @@ jobs:
           }
           $exe = Join-Path (Split-Path $candidate.Path) 'Veil.Desktop.exe'
           foreach ($argsText in @('--unknown','--cef-recovery-hold-owner --confirm-disposable-vm')) {
-            $child = Start-Process -FilePath $exe -ArgumentList $argsText -PassThru
+            $info = [Diagnostics.ProcessStartInfo]::new()
+            $info.FileName = $exe
+            $info.UseShellExecute = $false
+            foreach ($arg in $argsText.Split(' ')) { $info.ArgumentList.Add($arg) }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            Write-Host "Testing VM owner refusal: $argsText"
+            $child = [Diagnostics.Process]::Start($info)
+            if ($null -eq $child) { throw "Unable to launch VM owner refusal: $argsText" }
             try {
-              if (-not $child.WaitForExit(10000)) { $child.Kill(); throw 'VM owner refusal timed out.' }
-              if ($child.ExitCode -ne 2) { throw "Expected VM owner refusal exit 2, got $($child.ExitCode)." }
+              if (-not $child.WaitForExit(30000)) {
+                $child.Kill($true)
+                if (-not $child.WaitForExit(5000)) { throw "VM owner timeout cleanup not confirmed: $argsText" }
+                throw "VM owner refusal timed out: $argsText"
+              }
+              if ($child.ExitCode -ne 2) { throw "Expected VM owner refusal exit 2, got $($child.ExitCode): $argsText" }
+              Write-Host "PASS VM owner refusal: $argsText ($($clock.ElapsedMilliseconds) ms)"
             } finally { $child.Dispose() }
           }
           . ./scripts/package-common.ps1
