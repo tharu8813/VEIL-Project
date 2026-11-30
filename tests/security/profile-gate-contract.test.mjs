@@ -819,7 +819,8 @@ test('launch token lease duplicates only verified retained standard-user primary
     }
     assert.doesNotMatch(broker.slice(0, start) + broker.slice(end), /LaunchTokenLease|DuplicateTokenEx/);
     assert.equal([...broker.matchAll(/\bEnrollRegisteredLibraryAsync\(/g)].length, 1);
-    assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 2);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 1);
 });
 
 
@@ -2169,13 +2170,14 @@ test('private registered commit acquires custody under broker gate and rechecks 
     const entry = broker.slice(broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync('),
         broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> FinalizeRegisteredLibraryRecoveryAsync('));
     assert.match(entry, /payload.Length is <= 0 or > CefLibraryGenerationChain.MaximumPayloadBytes[\s\S]*?byte\[\] owned = payload.ToArray\(\);[\s\S]*?await serial.WaitAsync\(cancellation\).ConfigureAwait\(false\);[\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\)[\s\S]*?coordinator.CommitOwnedUnderGate\(IdleOwner, current =>[\s\S]*?LaunchTokenLease.Acquire\(ownerHandle, owner\)[\s\S]*?CefRegisteredProfileLease.OpenInstalled[\s\S]*?profile.CommitLibrary\(token, owned, Current\)[\s\S]*?ClearAuthenticatedOwner\(\);[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?finally \{ CryptographicOperations.ZeroMemory\(owned\); \}/);
-    assert.match(registered, /if \(append is null\)\s*RequireCurrent\(\);\s*else\s*\{[\s\S]*?ReadPinned\(registration, registrationPath\)[\s\S]*?tokenCurrent is null \|\| !tokenCurrent\(\) \|\| !append.RequireCurrent\(\)[\s\S]*?ReadPinned\(registration, registrationPath\)[\s\S]*?CefLibraryRegistrationLease.OpenInstalled\(volumeId, volumeGuid, registeredRoot, Current\)[\s\S]*?library.OpenExistingRoot\(\)[\s\S]*?append = owned;\s*tokenCurrent = checkToken;\s*receipt = root.CommitInstalled\(owned, payload.Span, Current\);\s*return receipt/);
+    assert.match(registered, /if \(append is null\)\s*RequireCurrent\(\);\s*else\s*\{[\s\S]*?ReadPinned\(registration, registrationPath\)[\s\S]*?tokenCurrent is null \|\| !tokenCurrent\(\) \|\| !append.RequireCurrent\(\)[\s\S]*?ReadPinned\(registration, registrationPath\)[\s\S]*?CefLibraryRegistrationLease.OpenInstalled\(volumeId, volumeGuid, registeredRoot, Current\)[\s\S]*?library.OpenExistingRoot\(\)[\s\S]*?append = owned;\s*tokenCurrent = checkToken;\s*if \(migration is null\)\s*receipt = root.CommitInstalled\(owned, payload.Span, Current\);\s*else\s*receipt = root.CommitMigrationInstalled\(owned, migration, payload.Span, allowedUrl!, Current\);\s*return receipt/);
     assert.match(token, /WithLibraryAppendAccess\([\s\S]*?DuplicateTokenEx\(duplicate, 0x000C,[\s\S]*?RequireDuplicate\(duplicateSnapshot, snapshot\)[\s\S]*?RequireSame\(snapshot,[\s\S]*?using var append = profile.AuthorizeLibraryAppend\(access, anchor\);[\s\S]*?return commit\(append, Current\)/);
     assert.match(profile, /if \(!appendOwnsGenerations \|\| !string.Equals\(entry, layout.LibraryGenerationRoot, StringComparison.Ordinal\)\)\s*Inspect\(entry, depth \+ 1\);/);
     assert.match(profile, /Legacy evidence appeared during append[\s\S]*?owner.InspectExistingTree\(appendOwnsGenerations: true\);[\s\S]*?owner.profileLock.RequireCurrent\(owner.readStatus\);[\s\S]*?RequireAuthority\(owner.volume, owner.readStatus, owner.authorityCurrent\);/);
     assert.match(coordinator, /CommitOwnedUnderGate\([\s\S]*?if \(recoveryRequired\) return CefLibraryCommitResult.RecoveryRequired;[\s\S]*?if \(!Current\(\)\) return CefLibraryCommitResult.Refused;[\s\S]*?var result = commit\(Current\);[\s\S]*?if \(result is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired\) recoveryRequired = true;[\s\S]*?catch \{ recoveryRequired = true; throw; \}/);
     assert.match(fixture, /Owned commit acquired custody outside gate[\s\S]*?Revoked queued owned commit acquired custody[\s\S]*?Sequential owned commits failed[\s\S]*?Owned commit recovery quarantine bypassed[\s\S]*?Late cancellation changed owned commit receipt/);
-    assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 2);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 1);
     assert.doesNotMatch(protocol, /CommitRegisteredLibrary|CommitLibrary|CommitOwnedUnderGate/);
 });
 
@@ -2258,7 +2260,7 @@ test('installed append always uses durable journal and preserves committed recov
     assert.match(root, /CefLibraryJournalCommitResult.CommittedRecoveryRequired => CefLibraryCommitResult.CommittedRecoveryRequired/);
     assert.match(registered, /receipt = root.CommitInstalled[\s\S]*?catch when \(receipt is CefLibraryCommitResult.Committed or CefLibraryCommitResult.CommittedRecoveryRequired\)[\s\S]*?return CefLibraryCommitResult.CommittedRecoveryRequired/);
     assert.match(broker, /receipt = profile.CommitLibrary[\s\S]*?catch when \(receipt is CefLibraryCommitResult.Committed or CefLibraryCommitResult.CommittedRecoveryRequired\)[\s\S]*?if \(\(result is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired\) &&[\s\S]*?ClearAuthenticatedOwner\(\)/);
-    assert.match(fixture, /Journal bound commit failed[\s\S]*?Journal successor mismatch[\s\S]*?Journal interruption did not require recovery[\s\S]*?Interrupted bound journal evidence lost[\s\S]*?Fresh bound commit bypassed journal quarantine[\s\S]*?Quarantined bound commit modified generation namespace/);
+    assert.match(fixture, /Journal bound migration commit failed[\s\S]*?Journal successor mismatch[\s\S]*?Journal interruption did not require recovery[\s\S]*?Interrupted bound journal evidence lost[\s\S]*?Fresh bound migration bypassed journal quarantine[\s\S]*?Quarantined bound commit modified generation namespace/);
     assert.match(portable, /Committed recovery receipt downgraded[\s\S]*?Committed recovery allowed retry under same owner/);
 });
 
@@ -2576,4 +2578,28 @@ test('enrollment claim retains the exact reviewed bytes before consumption', asy
     assert.match(lease,/library-enrollment.review[\s\S]*?new FileStream\(reviewPath, FileMode.Open, FileAccess.Read, FileShare.Read\)[\s\S]*?RequireReview\(approved, reviewed, store, registration\)[\s\S]*?ReadExact\(review, reviewPath, reviewed.Length, sid\)[\s\S]*?FileMode.CreateNew/);
     assert.match(lease,/ReadExact\(review, reviewPath, reviewed.Length, fixtureSid\).AsSpan\(\).SequenceEqual\(reviewed\)/);
     assert.match(lease,/finally \{ try \{ approval.Dispose\(\); \} finally \{ review.Dispose\(\); \} \}/);
+});
+
+
+test('registered migration stays dormant and reuses the exact retained journal and owner gate', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const owned = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationOwnedCommit.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryInitializationWindowsFixture.cs', 'utf8');
+    const start = broker.indexOf('private async Task<byte[]> CommitRegisteredMigrationAsync(');
+    const end = broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(', start);
+    assert.ok(start >= 0 && end > start);
+    const bridge = broker.slice(start, end);
+    assert.match(bridge, /request.MatchesPayload\(payload.Span\)[\s\S]*?CommitRegisteredLibraryAsync\(expectedGeneration, payload, cancellation,\s*request, allowedUrl\)/);
+    assert.match(bridge, /CefLibraryCommitResult.CommittedRecoveryRequired => new Veil.Shared.CefMigrationWireReply\(\s*Veil.Shared.CefMigrationWireStatus.CommittedRecoveryRequired/);
+    assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 1);
+    assert.doesNotMatch(protocol, /CommitRegisteredMigration|CefMigrationWire|CommitMigration/);
+    assert.match(broker, /coordinator.CommitOwnedUnderGate\(IdleOwner, current =>[\s\S]*?profile.CommitMigration\(token, migration, owned, allowedUrl!, Current\)/);
+    assert.match(registered, /return token.WithLibraryAppendAccess\(profile, root.ReadAnchor\(\)[\s\S]*?root.CommitMigrationInstalled\(owned, migration, payload.Span, allowedUrl!, Current\)/);
+    assert.match(root, /CommitMigrationInstalled\([\s\S]*?RequireServiceIdentity\(\);[\s\S]*?RecoveryJournalLease.OpenInstalled\(store, blob, check\),\s*request, allowedUrl/);
+    assert.match(root, /using var journal = openJournal\(Current\);\s*var expected = ReadAnchor\(\);\s*using var storage = new BoundCommitStorage[\s\S]*?CefMigrationOwnedCommit.CommitBound\(migration, payload, Key, expected, blob,\s*storage, journal, allowedUrl, Current\)/);
+    assert.match(owned, /journal.ReadRecord\(\)[\s\S]*?key.ReadAnchoredPayload[\s\S]*?ExecuteJournaled/);
+    assert.match(fixture, /Bound migration accepted destructive append[\s\S]*?Journal bound migration commit failed[\s\S]*?Bound migration authenticated readback mismatch[\s\S]*?Fresh bound migration bypassed journal quarantine/);
 });
