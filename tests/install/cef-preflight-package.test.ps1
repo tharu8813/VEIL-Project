@@ -664,6 +664,46 @@ try {
     $publishPrepared = Join-Path $work 'publication-prepared'
     $publishDraft = New-VeilPreflightRegistrationDraft $plan $publishedBin $image $profile $volumeGuid $primary $recovery $sid 'synthetic'
     [void](Write-VeilPreflightRegistrationDraft $publishPrepared $publishDraft $plan)
+
+    # A proof swap at the safe-state callback after copy verification must not
+    # advance the journal or publish either destination.
+    $swapBin = Join-Path $work 'proof-swap-published-bin'
+    $swapData = Join-Path $work 'proof-swap-published-data'
+    $swapTransaction = Join-Path $work 'proof-swap-publication'
+    $swapPrepared = Join-Path $work 'proof-swap-prepared'
+    $swapDraft = New-VeilPreflightRegistrationDraft $plan $swapBin $image $profile $volumeGuid $primary $recovery $sid 'synthetic'
+    [void](Write-VeilPreflightRegistrationDraft $swapPrepared $swapDraft $plan)
+    $script:publicationProofJson = Join-Path $stage 'package-evidence/preflight-package.json'
+    $script:publicationProofSig = Join-Path $stage 'package-evidence/preflight-package.p7s'
+    $publicationSavedJson = [IO.File]::ReadAllBytes($script:publicationProofJson)
+    $publicationSavedSig = [IO.File]::ReadAllBytes($script:publicationProofSig)
+    $script:publicationSafeCalls = 0
+    $swapSafeState = {
+        $script:publicationSafeCalls++
+        if ($script:publicationSafeCalls -eq 2) {
+            [IO.File]::WriteAllBytes($script:publicationProofJson,$alternateJson)
+            [IO.File]::WriteAllBytes($script:publicationProofSig,$alternateSig)
+        }
+    }
+    try {
+        $rejectedPublicationSwap = $false
+        try {
+            [void](Publish-VeilPreflightFiles $stage $swapPrepared $swapBin $swapData $swapTransaction $cert.Thumbprint $commit $image $profile $volumeGuid $primary $recovery $sid $swapSafeState)
+        } catch {
+            if ($_.Exception.Message -notmatch 'publication evidence changed|proof bytes changed') { throw }
+            $rejectedPublicationSwap = $true
+        }
+        if (-not $rejectedPublicationSwap -or $script:publicationSafeCalls -ne 2 -or
+            (Test-Path -LiteralPath $swapBin) -or (Test-Path -LiteralPath $swapData) -or
+            @(Get-ChildItem -LiteralPath $swapTransaction -Force).Count -ne 1 -or
+            -not (Test-Path -LiteralPath (Join-Path $swapTransaction '01-intent.json'))) {
+            throw 'Proof swap advanced publication.'
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($script:publicationProofJson,$publicationSavedJson)
+        [IO.File]::WriteAllBytes($script:publicationProofSig,$publicationSavedSig)
+    }
+    Write-Host 'PASS: proof substitution at publication boundary refused before live paths'
     $final = Publish-VeilPreflightFiles $stage $publishPrepared $publishedBin $publishedData $transaction $cert.Thumbprint $commit $image $profile $volumeGuid $primary $recovery $sid {}
     if ($final.state -cne 'files-published-only' -or $final.serviceCreated -or $final.startupEnabled -or
         @(Get-ChildItem -LiteralPath $transaction -Force).Count -ne 4 -or
