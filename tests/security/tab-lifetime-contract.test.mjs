@@ -1492,7 +1492,8 @@ test('CEF migration preview requires the exact issued object and fresh source be
     assert.match(confirmation, /expected = pendingDestination;\s*source = pendingSource;\s*ClearPreview\(\);/);
     assert.match(confirmation, /!Current\(expected\)[\s\S]*?return TryAppend\(expected, source, \(\) =>/);
     assert.match(confirmation, /!authorized\(\) \|\|[\s\S]*?TryPlan\(freshSource.Bookmarks, freshSource.History, freshSource.Folders/);
-    assert.match(confirmation, /SameEntries\(source.Bookmarks, observed.Bookmarks\) &&\s*SameEntries\(source.History, observed.History\) && source.Folders.SequenceEqual\(observed.Folders\)/);
+    assert.match(confirmation, /return SameProjection\(source, observed\);/);
+    assert.match(store, /SameEntries\(a.Bookmarks, b.Bookmarks\) && SameEntries\(a.History, b.History\) &&\s*a.Folders.SequenceEqual\(b.Folders\)/);
     assert.match(store, /pair.First.Visited.EqualsExact\(pair.Second.Visited\)/);
     assert.match(store, /current = candidate;\s*ClearPreview\(\);/);
     assert.match(cefTabbed, /reviewStore.Cancel\(preview\)[\s\S]*?!reviewStore.Confirm\(preview, addition, Authorized\)/);
