@@ -1267,6 +1267,19 @@ test('CEF fixture cookie mutation requires current observed exact domain and one
     assert.match(cefTabbed, /siteDataMutationInFlight = true;\s*scan.IsEnabled = false;[\s\S]*?output.Tag = null;\s*actions.Children.Clear\(\);[\s\S]*?await \(\(IEngineSiteDataWriter\)tab.View\).DeleteCookieDomainAsync\(domain, Current\);/);
     assert.match(cefTabbed, /finally\s*\{\s*siteDataMutationInFlight = false;\s*if \(Current\(\)\) scan.IsEnabled = true;/);
     assert.match(cefTabbed, /cancel.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*staleConfirm.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Cookie domain page required confirmation and rejected canceled and duplicate actions/);
-    const cookieMutation = cefTabbed.slice(cefTabbed.indexOf('// Exact domain deletion only.'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    const cookieMutation = cefTabbed.slice(cefTabbed.indexOf('// Exact domain deletion only.'), cefTabbed.indexOf('// Exact preserved-origin storage clear.'));
     assert.doesNotMatch(cookieMutation, /ClearOriginStorageAsync|ClearProfileDataAsync|CefNative\.|File\.|Directory\.|\.Navigate\(|ShowInternalHtml/);
+});
+
+
+test('CEF fixture origin storage mutation is bound to observed current origin and shared one-shot confirmation', () => {
+    assert.match(cefTabbed, /if \(snapshot.UsageBytes is double usage && double.IsFinite\(usage\) && usage >= 0\)[\s\S]*?string origin = new Uri\(source\).GetLeftPart\(UriPartial.Authority\);[\s\S]*?Tag = "clear-origin-storage"/);
+    assert.match(cefTabbed, /clear.Click \+= \(_, _\) =>\s*\{\s*if \(!CurrentSnapshot\(\)\) return;\s*var token = confirmationToken = new object\(\);/);
+    assert.match(cefTabbed, /cancelStorage.Click \+= \(_, _\) =>\s*\{\s*if \(!CurrentSnapshot\(\) \|\| !ReferenceEquals\(confirmationToken, token\)\) return;\s*confirmationToken = null;\s*confirmation.Children.Clear\(\);/);
+    assert.match(cefTabbed, /confirmStorage.Click \+= \(_, _\) =>\s*\{\s*if \(!CurrentSnapshot\(\) \|\| !ReferenceEquals\(confirmationToken, token\)\) return;\s*confirmationToken = null;\s*originStorageMutationTask = ClearFixtureOriginStorageAsync/);
+    assert.match(cefTabbed, /private async Task<bool> ClearFixtureOriginStorageAsync[\s\S]*?bool Current\(\) => CanPublishSiteData\(tab, epoch, id, navigation, source\);\s*if \(siteDataReadInFlight \|\| siteDataMutationInFlight \|\| !Current\(\) \|\|[\s\S]*?!ReferenceEquals\(output.Tag, snapshot\)[\s\S]*?!IsFixtureBookmarkUrl\(source\)\) return false;\s*string origin = new Uri\(source\).GetLeftPart\(UriPartial.Authority\);/);
+    assert.match(cefTabbed, /siteDataMutationInFlight = true;\s*scan.IsEnabled = false;\s*output.Tag = null;\s*actions.Children.Clear\(\);[\s\S]*?await \(\(IEngineSiteDataWriter\)tab.View\).ClearOriginStorageAsync\(origin, Current\);/);
+    assert.match(cefTabbed, /cancel.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*stale.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Origin storage page required confirmation and rejected canceled and duplicate actions/);
+    const originMutation = cefTabbed.slice(cefTabbed.indexOf('// Exact preserved-origin storage clear.'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    assert.doesNotMatch(originMutation, /DeleteCookieDomainAsync|ClearProfileDataAsync|CefNative\.|File\.|Directory\.|\.Navigate\(|ShowInternalHtml/);
 });
