@@ -81,12 +81,20 @@ internal static class CefMigrationReviewEndpointTests
                     return Task.FromResult(result);
                 }
                 var endpoint = new CefMigrationReviewClient();
-                var receive = endpoint.ReceiveFixtureAsync(client, owner, generation, () => pin,
-                    () => server.IsConnected, Review, deadline.Token);
+                int contexts = 0;
+                var receive = endpoint.ReceiveContextFixtureAsync(client, () => server.IsConnected,
+                    (context, channel, stop) =>
+                    {
+                        contexts++;
+                        Check(context.Owner == owner && context.Generation == generation,
+                            "Authenticated review context mismatch.");
+                        return new CefMigrationReviewExchange().ReceiveAsync(channel, context.Owner, context.Generation,
+                            () => pin, () => server.IsConnected, Review, stop);
+                    }, deadline.Token);
                 using var peer = await open;
                 if (mode == "revoked") live = false;
                 var send = peer.SendAsync(owner, mode == "wrong-generation" ? Guid.NewGuid() : generation,
-                    package, () => trusted, deadline.Token);
+                    package, () => trusted, deadline.Token, includeContext: true);
                 // Close promptly on refusal to unblock the other role.
                 var completed = await Task.WhenAny(send, receive);
                 if (completed == receive && !await receive) client.Dispose();
@@ -95,11 +103,14 @@ internal static class CefMigrationReviewEndpointTests
                 bool received = await receive;
                 Check((result is not null) == (mode == "valid"), "Native review send result: " + mode);
                 if (mode == "valid") Check(received, "Native reviewer did not complete.");
+                Check(contexts == (mode is "wrong-generation" or "revoked" ? 0 : 1),
+                    "Unexpected review context: " + mode);
                 Check(reviews == (mode is "wrong-generation" or "revoked" ? 0 : 1), "Unexpected review dispatch: " + mode);
                 Check(await peer.SendAsync(owner, generation, package, () => pin, deadline.Token) is null,
                     "Native review peer reused.");
-                Check(!await endpoint.ReceiveFixtureAsync(client, owner, generation, () => pin,
-                    () => true, Review, deadline.Token), "Native review client reused.");
+                Check(!await endpoint.ReceiveContextFixtureAsync(client, () => true,
+                    (_, _, _) => throw new InvalidOperationException("Context client reused."), deadline.Token),
+                    "Native review client reused.");
             }
         }
         finally
