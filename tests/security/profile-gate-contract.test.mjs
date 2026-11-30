@@ -2547,6 +2547,14 @@ test('VM-only owner entry holds real unlock without opening profile state or eit
     assert.match(project, /Condition="'\$\(Configuration\)' == 'CefRecoveryOwnerVm'">[\s\S]*?VEIL_CEF_RECOVERY_OWNER_VM[\s\S]*?VEIL CEF Recovery Owner VM Only/);
     assert.match(program, /#if VEIL_CEF_RECOVERY_OWNER_VM\s*return CefRecoveryVmOwnerEntry.Run\(args\);\s*#else/);
     assert.match(entry, /#if VEIL_CEF_RECOVERY_OWNER_VM[\s\S]*?args is not \["--cef-recovery-hold-owner", "--confirm-disposable-vm"\]/);
+    const early = entry.slice(entry.indexOf('internal static int Run('), entry.indexOf('private static int RunInstalledOwner('));
+    assert.match(early, /args is not \["--cef-recovery-hold-owner", "--confirm-disposable-vm"\]\) return 2;[\s\S]*?if \(!OperatingSystem.IsWindows\(\) \|\| !ExternalAddress.Installed\) return 2;[\s\S]*?return RunInstalledOwner\(\);/);
+    assert.match(early, /\[MethodImpl\(MethodImplOptions.NoInlining\)\]/);
+    assert.doesNotMatch(early, /new Application|new BrowserActivation|BrokerClientConfig.Load|ProtectedProfileSession.TryOpen/);
+    assert.match(entry, /private static int RunInstalledOwner\(\)\s*\{\s*try \{ RequireEnvironment\(\); \}\s*catch \(Exception error\) when \(error is not OutOfMemoryException\) \{ return 2; \}\s*try\s*\{\s*using var activation = new BrowserActivation\(\);/);
+    const ci = await readFile('.github/workflows/veil-checks.yml','utf8');
+    const refusal = ci.slice(ci.indexOf('Compile isolated recovery owner desktop and verify refusal outside install'), ci.indexOf('Compile isolated CEF preflight entry'));
+    assert.match(refusal, /UseShellExecute = \$false[\s\S]*?ArgumentList.Add\(\$arg\)[\s\S]*?Testing VM owner refusal:[\s\S]*?WaitForExit\(30000\)[\s\S]*?Kill\(\$true\)[\s\S]*?WaitForExit\(5000\)[\s\S]*?throw "VM owner refusal timed out: \$argsText"[\s\S]*?ExitCode -ne 2/);
     assert.match(entry, /BrowserActivation\(\)[\s\S]*?!activation.Primary[\s\S]*?BrokerClientConfig.Load\(BrokerClientConfig.ProductPath, development: false\)[\s\S]*?CefPreflightNotificationPump[\s\S]*?broker.QueryRegisteredVolume\(\) is not null/);
     assert.match(entry, /ProtectedProfileSession.TryOpen\(broker, notifications, out password\);\s*ProtectedProfileSession.ClearPassword\(password\);\s*password = null;[\s\S]*?session.RequireRecoveryVmOwner\(\)/);
     assert.match(entry, /HoldLimit = TimeSpan.FromMinutes\(10\)/);
