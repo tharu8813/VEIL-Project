@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -338,6 +339,7 @@ internal sealed class TabbedDevelopmentHost
         pages.Children.Add(internalPanel);
         layout.Children.Add(pages);
         window.Content = layout;
+        ConfigureChromeAccessibility();
         DockPanel.SetDock(settingsOpen, Dock.Right);
         toolbar.Children.Insert(0, settingsOpen);
         DockPanel.SetDock(downloadsOpen, Dock.Right);
@@ -455,6 +457,56 @@ internal sealed class TabbedDevelopmentHost
     {
         if (fixture is not null)
             System.IO.File.AppendAllText(System.IO.Path.Combine(CefDevelopmentEngine.FixtureProfile, "tabs.log"), message + Environment.NewLine);
+    }
+
+    // Host chrome only: descriptive UI Automation metadata, not an
+    // alternate command path, native accessibility bridge or permission grant.
+    private void ConfigureChromeAccessibility()
+    {
+        static void Describe(DependencyObject control, string name, string? shortcut = null)
+        {
+            AutomationProperties.SetName(control, name);
+            if (shortcut is not null) AutomationProperties.SetAcceleratorKey(control, shortcut);
+        }
+
+        Describe(address, "Address bar", "Ctrl+L");
+        Describe(add, "New tab", "Ctrl+T");
+        Describe(close, "Close current tab", "Ctrl+W");
+        Describe(back, "Go back", "Alt+Left");
+        Describe(forward, "Go forward", "Alt+Right");
+        Describe(reload, "Reload current page", "F5 / Ctrl+R");
+        Describe(stop, "Stop loading", "Esc");
+        Describe(go, "Navigate to address");
+        Describe(newWindow, "New browser window", "Ctrl+N");
+        Describe(zoomOut, "Zoom out");
+        Describe(zoomIn, "Zoom in");
+        Describe(zoomReset, "Reset zoom to 100 percent");
+        Describe(zoomLabel, "Current zoom");
+        Describe(settingsOpen, "Open settings");
+        Describe(downloadsOpen, "Open download diagnostics");
+        Describe(fullscreenToggle, "Toggle browser full screen", "F11");
+        Describe(pageFullscreenExit, "Exit page full screen");
+        Describe(findOpen, "Find text in page");
+        Describe(findQuery, "Find text");
+        Describe(findSearch, "Find next match");
+        Describe(findClose, "Close find bar");
+        Describe(bookmarkList, "Fixture bookmarks");
+        Describe(visitList, "Fixture browsing history");
+        Describe(strip, "Browser tabs");
+        Describe(toolbar, "Browser navigation controls");
+        Describe(internalPanel, "Browser internal page");
+    }
+
+    private static void UpdateTabAccessibility(Tab tab, bool selected)
+    {
+        // Button names retain the visible title; selection and closing state
+        // are separate metadata, so identical titles remain navigable.
+        string title = tab.Header.Content as string ?? "New tab";
+        if (AutomationProperties.GetName(tab.Header) != title)
+            AutomationProperties.SetName(tab.Header, title);
+        string state = tab.Closing ? "Closing" : selected ? "Selected tab" : "Background tab";
+        if (AutomationProperties.GetItemStatus(tab.Header) != state)
+            AutomationProperties.SetItemStatus(tab.Header, state);
     }
 
     private Tab? AddTab()
@@ -925,6 +977,7 @@ internal sealed class TabbedDevelopmentHost
         {
             item.View.Element.Visibility = ReferenceEquals(item, active) && item.InternalPage is null ? Visibility.Visible : Visibility.Hidden;
             item.Header.FontWeight = ReferenceEquals(item, active) ? FontWeights.Bold : FontWeights.Normal;
+            UpdateTabAccessibility(item, ReferenceEquals(item, active));
         }
         address.Text = tab.InternalPage ?? tab.View.Source;
         tab.LastSource = tab.View.Source;
@@ -2059,6 +2112,7 @@ internal sealed class TabbedDevelopmentHost
             !AcceptTabEvent(tab) || !ReferenceEquals(active, tab)) return;
 
         var heading = new TextBlock { Text = title, FontSize = 26, FontWeight = FontWeights.Bold };
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
         internalBody.Children.Add(heading);
         internalBody.Children.Add(new TextBlock
         {
@@ -2080,6 +2134,7 @@ internal sealed class TabbedDevelopmentHost
                 IsEnabled = route != url, HorizontalContentAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(8, 6, 8, 6)
             };
+            AutomationProperties.SetItemStatus(link, route == url ? "Current page" : "Other page");
             link.Click += (_, _) =>
             {
                 if (IsCurrentInternalRender(tab, url, epoch)) TryShowInternalPage(tab, route);
@@ -2162,6 +2217,7 @@ internal sealed class TabbedDevelopmentHost
         if (ReferenceEquals(active, tab)) ShowFindBar(false);
         tab.ClosingId = tab.View.NativeHandle;
         tab.Header.IsEnabled = false;
+        UpdateTabAccessibility(tab, ReferenceEquals(active, tab));
         CefNative.VeilCefCancelOwnedAttachment(tab.ClosingId);
         CefNative.VeilCefTryClose(tab.ClosingId);
         RefreshToolbar();
@@ -2267,7 +2323,10 @@ internal sealed class TabbedDevelopmentHost
         tab.TitleRefreshPending = false;
         tab.NextTitleRefresh = now + TitleRefreshInterval;
         if (tab.View.DocumentTitle is { Length: > 0 } title && !Equals(tab.Header.Content, title))
+        {
             tab.Header.Content = title;
+            UpdateTabAccessibility(tab, ReferenceEquals(active, tab));
+        }
         return true;
     }
 
@@ -2394,6 +2453,16 @@ internal sealed class TabbedDevelopmentHost
                 popupNotice.Visibility != Visibility.Collapsed ||
                 CefNative.VeilCefLiveViewCount() != 2) { Fail(); return; }
             Log("Tab selection preserved both native identities and active address");
+            if (AutomationProperties.GetName(add) != "New tab" ||
+                AutomationProperties.GetName(zoomIn) != "Zoom in" ||
+                AutomationProperties.GetName(zoomOut) != "Zoom out" ||
+                AutomationProperties.GetName(zoomReset) != "Reset zoom to 100 percent" ||
+                AutomationProperties.GetName(address) != "Address bar" ||
+                AutomationProperties.GetAcceleratorKey(address) != "Ctrl+L" ||
+                AutomationProperties.GetItemStatus(first.Header) != "Background tab" ||
+                AutomationProperties.GetItemStatus(second.Header) != "Selected tab")
+            { Fail(); return; }
+            Log("Host controls exposed distinct accessible names and selected tab metadata");
             // Formatting helpers consume observations, not command authorization.
             if (UpdatePopupPresentation(0) || popupNotice.Text != "" ||
                 popupNotice.Visibility != Visibility.Collapsed ||
@@ -2433,6 +2502,12 @@ internal sealed class TabbedDevelopmentHost
                 !Equals(second.Header.Content, "Settings"))
             { Fail(); return; }
             Log("Internal route title protected from native title refresh");
+            if (AutomationProperties.GetName(second.Header) != "Settings" ||
+                AutomationProperties.GetItemStatus(second.Header) != "Selected tab" ||
+                internalBody.Children.OfType<TextBlock>().FirstOrDefault() is not { } heading ||
+                AutomationProperties.GetHeadingLevel(heading) != AutomationHeadingLevel.Level1)
+            { Fail(); return; }
+            Log("Internal page exposed accessible title and heading metadata");
             address.Text = "veil://settings?unexpected=1";
             NavigateAddress();
             if (second.InternalPage != "veil://settings" || InternalTitle("VEIL://settings") is not null ||
@@ -2453,7 +2528,9 @@ internal sealed class TabbedDevelopmentHost
                 internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children.OfType<StackPanel>()
                     .FirstOrDefault()?.Children.OfType<Button>().SingleOrDefault(button => Equals(button.Tag, route));
             var staleLink = CategoryButton("veil://settings/network");
-            if (staleLink is null) { Fail(); return; }
+            if (staleLink is null || CategoryButton("veil://settings") is not { } currentLink ||
+                AutomationProperties.GetItemStatus(currentLink) != "Current page" ||
+                AutomationProperties.GetItemStatus(staleLink) != "Other page") { Fail(); return; }
             foreach (string route in InternalRoutes.Where(route => route != "veil://settings"))
             {
                 var link = CategoryButton(route);
