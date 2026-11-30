@@ -181,6 +181,8 @@ internal static class CefWindowsSessionRevocation
 internal sealed class CefAuthenticatedGeneration(ClientIdentity owner, object generation)
 {
     private bool retired;
+    // Independent approval must not survive a new unlock of the same process.
+    internal Guid MigrationApprovalGeneration { get; } = Guid.NewGuid();
 
     internal bool Observe(ClientIdentity? currentOwner, object? currentGeneration,
         bool ownerObjectVerified, bool volumeProtected)
