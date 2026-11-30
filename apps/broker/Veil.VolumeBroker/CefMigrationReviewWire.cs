@@ -94,6 +94,19 @@ internal sealed class CefMigrationReviewExchange
         cancellation.ThrowIfCancellationRequested();
     }
 
+    private static Func<byte[]> RetainPin(Func<byte[]> observePin)
+    {
+        byte[] pin = observePin().ToArray();
+        if (pin.Length != 32 || pin.All(value => value == 0))
+            throw new UnauthorizedAccessException("Independent reviewer pin unavailable.");
+        return () =>
+        {
+            if (!CryptographicOperations.FixedTimeEquals(pin, observePin()))
+                throw new UnauthorizedAccessException("Independent reviewer pin changed.");
+            return pin.ToArray();
+        };
+    }
+
     private static async Task ReadAsync(ICefMigrationMessageChannel channel, Memory<byte> target,
         bool final, Func<bool> current, CancellationToken cancellation)
     {
@@ -123,16 +136,19 @@ internal sealed class CefMigrationReviewExchange
             timeout.CancelAfter(TimeSpan.FromMinutes(2));
             var token = timeout.Token;
             RequireCurrent(reviewerCurrent, token);
+            var pinned = RetainPin(observePin);
             frame = CefMigrationReviewWire.Encode(Guid.NewGuid(), package.Span);
             var material = CefMigrationReviewExport.Read(frame.AsSpan(CefMigrationReviewWire.HeaderSize),
                 owner, generation, DateTimeOffset.UtcNow);
             byte[] header = frame.AsSpan(0, CefMigrationReviewWire.HeaderSize).ToArray();
             RequireCurrent(reviewerCurrent, token);
+            _ = pinned();
             await channel.WriteAsync(frame, token).ConfigureAwait(false);
             CryptographicOperations.ZeroMemory(frame);
             byte[] reply = new byte[CefMigrationReviewWire.ReplySize];
             await ReadAsync(channel, reply, true, reviewerCurrent, token).ConfigureAwait(false);
-            var result = CefMigrationReviewWire.DecodeReply(header, reply, material, owner, generation, observePin);
+            var result = CefMigrationReviewWire.DecodeReply(header, reply, material, owner, generation, pinned);
+            _ = pinned();
             RequireCurrent(reviewerCurrent, token);
             return result;
         }
@@ -155,6 +171,8 @@ internal sealed class CefMigrationReviewExchange
             timeout.CancelAfter(TimeSpan.FromMinutes(2));
             var token = timeout.Token;
             bool Current() => !token.IsCancellationRequested && brokerCurrent();
+            RequireCurrent(Current, token);
+            var pinned = RetainPin(observePin);
             byte[] header = new byte[CefMigrationReviewWire.HeaderSize];
             await ReadAsync(channel, header, false, Current, token).ConfigureAwait(false);
             body = new byte[CefMigrationReviewWire.ReadLength(header)];
@@ -162,14 +180,18 @@ internal sealed class CefMigrationReviewExchange
             CefMigrationReviewWire.RequireBody(header, body);
             var material = CefMigrationReviewExport.Read(body, owner, generation, DateTimeOffset.UtcNow);
             RequireCurrent(Current, token);
-            var signed = await review(body, Current, token).ConfigureAwait(false);
+            _ = pinned();
+            bool ReviewCurrent() { _ = pinned(); return Current(); }
+            var signed = await review(body, ReviewCurrent, token).ConfigureAwait(false);
             if (signed is null) return false;
             RequireCurrent(Current, token);
             CefMigrationReviewWire.RequireBody(header, body);
             byte[] reply = CefMigrationReviewWire.EncodeReply(header, signed);
-            _ = CefMigrationReviewWire.DecodeReply(header, reply, material, owner, generation, observePin);
+            _ = CefMigrationReviewWire.DecodeReply(header, reply, material, owner, generation, pinned);
+            _ = pinned();
             RequireCurrent(Current, token);
             await channel.WriteAsync(reply, token).ConfigureAwait(false);
+            _ = pinned();
             RequireCurrent(Current, token);
             return true;
         }
