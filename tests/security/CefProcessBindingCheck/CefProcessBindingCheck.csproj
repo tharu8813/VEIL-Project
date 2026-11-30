@@ -45,6 +45,9 @@
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryAnchorState.cs" Link="CefLibraryAnchorState.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryCommitTransaction.cs" Link="CefLibraryCommitTransaction.cs" />
     <Compile Include="../../../apps/shared/CefMigrationWire.cs" Link="CefMigrationWire.cs" />
+    <Compile Include="../../../apps/shared/CefMigrationUrlPolicy.cs" Link="CefMigrationUrlPolicy.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationApproval.cs" Link="CefMigrationApproval.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationApprovalLease.cs" Link="CefMigrationApprovalLease.cs" />
     <Compile Include="../../../apps/shared/CefMigrationMessageExchange.cs" Link="CefMigrationMessageExchange.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationPeerLease.cs" Link="CefMigrationPeerLease.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationLocalEndpoint.cs" Link="CefMigrationLocalEndpoint.cs" />
