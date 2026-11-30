@@ -9,6 +9,16 @@ on:
       - 'scripts/build-cef-smoke.ps1'
       - 'scripts/cef-candidate-common.ps1'
       - 'scripts/cef-candidate-sbom.mjs'
+      - 'scripts/cef-license-integration.mjs'
+      - 'tests/install/cef-license-integration.test.mjs'
+      - 'scripts/third-party.mjs'
+      - 'crates/veil-security/Cargo.*'
+      - 'apps/desktop/packages.lock.json'
+      - 'apps/broker/Veil.VolumeBroker/packages.lock.json'
+      - 'apps/desktop/Veil.Desktop.csproj'
+      - 'apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj'
+      - 'LICENSE'
+      - 'NOTICE'
       - 'scripts/cef-engine-pin.mjs'
       - 'scripts/cef-pin-consistency.mjs'
       - 'tests/install/cef-pin-consistency.test.mjs'
@@ -56,7 +66,7 @@ jobs:
         with:
           node-version: '22'
       - name: Synthetic CEF packaging and maintenance contract tests
-        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs tests/install/cef-package-removal-plan.test.mjs tests/install/cef-release-readiness.test.mjs tests/install/cef-pin-consistency.test.mjs tests/install/cef-package-identity.test.mjs tests/install/cef-maintenance-rehearsal.test.mjs
+        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs tests/install/cef-package-removal-plan.test.mjs tests/install/cef-release-readiness.test.mjs tests/install/cef-pin-consistency.test.mjs tests/install/cef-package-identity.test.mjs tests/install/cef-maintenance-rehearsal.test.mjs tests/install/cef-license-integration.test.mjs
       - name: Build pinned CEF smoke hosts
         shell: pwsh
         run: |
@@ -129,6 +139,24 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP "veil-cef-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           node scripts/cef-package-identity.mjs (Join-Path $work 'cef-candidate-build-observation.json') (Join-Path $work 'CEF-LICENSE.txt') (Join-Path $work 'cef-candidate-partial.cdx.json') (Join-Path $work 'cef-package-identity.json') $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Generate existing locked dependency notices and SBOM
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP "veil-cef-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          dotnet restore apps/desktop/Veil.Desktop.csproj --locked-mode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet restore apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj --locked-mode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/third-party.mjs --notices (Join-Path $work 'base-third-party-notices.md') --sbom (Join-Path $work 'base-sbom.cdx.json') --version cef-development --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Correlate combined development inventory and license review gaps
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP "veil-cef-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $work 'LICENSE')
+          Copy-Item -LiteralPath 'NOTICE' -Destination (Join-Path $work 'NOTICE')
+          node scripts/cef-license-integration.mjs (Join-Path $work 'cef-candidate-build-observation.json') (Join-Path $work 'CEF-LICENSE.txt') (Join-Path $work 'cef-candidate-partial.cdx.json') (Join-Path $work 'base-sbom.cdx.json') (Join-Path $work 'base-third-party-notices.md') (Join-Path $work 'LICENSE') (Join-Path $work 'NOTICE') (Join-Path $work 'cef-combined-development.cdx.json') (Join-Path $work 'cef-license-review.json') $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload unsigned candidate observation only (not release evidence)
         uses: actions/upload-artifact@v4
         with:
@@ -139,6 +167,12 @@ jobs:
             ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-candidate-partial.cdx.json
             ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-release-readiness.json
             ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-package-identity.json
+            ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/base-third-party-notices.md
+            ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/base-sbom.cdx.json
+            ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/LICENSE
+            ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/NOTICE
+            ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-combined-development.cdx.json
+            ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/cef-license-review.json
           if-no-files-found: error
           retention-days: 7
       - name: Record validation scope
