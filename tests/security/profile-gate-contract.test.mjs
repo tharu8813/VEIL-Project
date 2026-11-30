@@ -2766,3 +2766,18 @@ test('baseline delivery has separate pipe and retained serialized authority', as
     assert.match(wire, /Interlocked.Exchange\(ref delivered, 1\)[\s\S]*?CancelAfter\(TimeSpan.FromSeconds\(5\)\)[\s\S]*?RequireCurrent\(Authorized, delivery.Token\)[\s\S]*?WriteAsync\(frame, delivery.Token\)[\s\S]*?RequireCurrent\(Authorized, delivery.Token\)[\s\S]*?ZeroMemory\(frame\)/);
     assert.doesNotMatch(protocol, /AcceptRegisteredMigrationBaseline|ReadRegisteredMigrationBaseline|ReadBaselineInstalled/);
 });
+
+test('detached migration approval issuer independently reviews exact source and remains dormant', async () => {
+    const issuer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApprovalIssuer.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const desktop = await readFile('apps/desktop/Veil.Desktop.csproj', 'utf8');
+    assert.match(issuer, /Interlocked.Exchange\(ref consumed, 1\)[\s\S]*?owned = candidate.ToArray\(\)[\s\S]*?request.MatchesPayload\(owned\)/);
+    assert.match(issuer, /observeBaseline\(\)[\s\S]*?request.MatchesDestination[\s\S]*?Detach\(observeSource\(\)\)[\s\S]*?CefMigrationCandidatePolicy.IsAppend[\s\S]*?SameProjection\(source, added\)/);
+    assert.match(issuer, /EqualsExact\(pair.Second.Visited\)/);
+    assert.match(issuer, /bool StillExact\(\)[\s\S]*?observeBaseline\(\)[\s\S]*?SameProjection\(old.Data, fresh.Binding.Snapshot.Data\)[\s\S]*?Detach\(observeSource\(\)\)/);
+    assert.match(issuer, /!StillExact\(\) \|\| !review\(new\([\s\S]*?\|\| !StillExact\(\)[\s\S]*?CefMigrationApproval.Create\(Guid.NewGuid\(\), request, owner, generation,[\s\S]*?DateTimeOffset.UtcNow.AddMinutes\(2\)/);
+    assert.match(issuer, /finally \{ if \(owned is not null\) CryptographicOperations.ZeroMemory\(owned\); \}/);
+    assert.doesNotMatch(broker + protocol + desktop, /CefMigrationApprovalIssuer/);
+    assert.doesNotMatch(issuer, /FileStream|FileInfo|CreateNew|NamedPipe|CommitOwnedUnderGate/);
+});
