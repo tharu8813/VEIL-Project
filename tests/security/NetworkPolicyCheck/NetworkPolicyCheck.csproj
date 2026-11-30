@@ -51,6 +51,7 @@
     <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationPayload.cs" Link="Contracts/CefLibraryMigrationPayload.cs" />
     <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationPublication.cs" Link="Contracts/CefLibraryMigrationPublication.cs" />
     <Compile Include="../../../apps/shared/CefMigrationWire.cs" Link="Contracts/CefMigrationWire.cs" />
+    <Compile Include="../../../apps/shared/CefMigrationMessageExchange.cs" Link="Contracts/CefMigrationMessageExchange.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationWireCommit.cs" Link="Contracts/CefMigrationWireCommit.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationOwnedCommit.cs" Link="Contracts/CefMigrationOwnedCommit.cs" />
     <Compile Include="../../../apps/desktop/Engine/CefMigrationWirePublisher.cs" Link="Contracts/CefMigrationWirePublisher.cs" />
