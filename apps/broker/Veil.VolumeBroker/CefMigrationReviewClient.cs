@@ -13,7 +13,7 @@ internal sealed class CefMigrationReviewClient
 {
     private int attempted;
 
-    internal async Task<bool> ReceiveInstalledAsync(Func<bool> reviewerCurrent, Func<CefMigrationApprovalReview, bool> review,
+    internal async Task<bool> ReceiveInstalledAsync(Func<bool> reviewerCurrent, Func<CefMigrationApprovalReview, CancellationToken, bool> review,
         CancellationToken cancellation)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return false;
@@ -46,7 +46,7 @@ internal sealed class CefMigrationReviewClient
                 using var trust = CefMigrationInstalledReviewTrust.OpenReviewer(owner, Current);
                 Task<CefMigrationReviewSignature?> Sign(ReadOnlyMemory<byte> package, Func<bool> live, CancellationToken token) =>
                     Task.FromResult(CefMigrationReviewerKey.SignInstalled(package.Span, owner, generation,
-                        trust.ReadTrustedDigest, live, review, token));
+                        trust.ReadTrustedDigest, live, material => review(material, token), token));
                 return await new CefMigrationReviewExchange().ReceiveAsync(channel, owner, generation,
                     trust.ReadTrustedDigest, Current, Sign, stop).ConfigureAwait(false);
             }, cancellation).ConfigureAwait(false);
