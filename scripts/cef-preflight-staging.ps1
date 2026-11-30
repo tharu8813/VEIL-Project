@@ -20,6 +20,12 @@ function Get-VeilPreflightProofHashes([string]$CefEvidence,[string]$PackageEvide
     return [pscustomobject]$hashes
 }
 
+function Assert-VeilPreflightProofHashes($Actual,$Expected) {
+    foreach ($name in @('cef-candidate.json','cef-candidate.p7s','preflight-package.json','preflight-package.p7s')) {
+        if ($Actual.$name -cne $Expected.$name) { throw 'Signed preflight proof bytes changed.' }
+    }
+}
+
 function Get-VeilPreflightStagePlan([string]$Stage,[string]$Thumbprint,[string]$Commit,[switch]$Diagnostic) {
     Assert-VeilAdminPath $Stage
     $items = @(Get-ChildItem -LiteralPath $Stage -Force)
@@ -44,9 +50,7 @@ function Get-VeilPreflightStagePlan([string]$Stage,[string]$Thumbprint,[string]$
         throw 'Runtime plan inventory changed.'
     }
     $again = Get-VeilPreflightProofHashes $cefEvidence $proof
-    if (($proofHashes | ConvertTo-Json -Compress) -cne ($again | ConvertTo-Json -Compress)) {
-        throw 'Signed proof changed during stage verification.'
-    }
+    Assert-VeilPreflightProofHashes $again $proofHashes
     # A reviewable snapshot, not an authorization or published configuration.
     $kind = if ($Diagnostic) { 'cef-diagnostic-stage-plan' } else { 'cef-preflight-stage-plan' }
     $plan = [ordered]@{
@@ -89,7 +93,13 @@ function Copy-VeilVerifiedPreflightPackage([string]$Source,[string]$CefEvidence,
         if ($item.PSIsContainer -or $item.Length -le 0 -or $item.Length -gt 4MB) { throw 'Invalid staging proof file.' }
         $record.hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
     }
+    # Build the expected four-file snapshot from the first observed digests,
+    # not from a new observation after verification.
+    $initialHashes = [ordered]@{}
+    foreach ($record in $proofFiles) { $initialHashes.Add($record.name,$record.hash.ToLowerInvariant()) }
+    $initialProofHashes = [pscustomobject]$initialHashes
     $manifest = Read-VeilPreflightPackageEvidence $Source $CefEvidence $PackageEvidence $Thumbprint $Commit -Diagnostic:$Diagnostic
+    Assert-VeilPreflightProofHashes (Get-VeilPreflightProofHashes $CefEvidence $PackageEvidence) $initialProofHashes
     # Only create fresh restricted staging after verification. A partial copy
     # remains quarantined; no automatic deletion or reuse of ambiguous state.
     New-VeilRestrictedDirectory $target
@@ -120,5 +130,8 @@ function Copy-VeilVerifiedPreflightPackage([string]$Source,[string]$CefEvidence,
     $expected = $manifest | ConvertTo-Json -Depth 8 -Compress
     if (($copied | ConvertTo-Json -Depth 8 -Compress) -cne $expected -or
         ($sourceAgain | ConvertTo-Json -Depth 8 -Compress) -cne $expected) { throw 'Signed package changed during staging.' }
-    return (Get-VeilPreflightStagePlan $target $Thumbprint $Commit -Diagnostic:$Diagnostic)
+    $plan = Get-VeilPreflightStagePlan $target $Thumbprint $Commit -Diagnostic:$Diagnostic
+    Assert-VeilPreflightProofHashes $plan.proofHashes $initialProofHashes
+    Assert-VeilPreflightProofHashes (Get-VeilPreflightProofHashes $CefEvidence $PackageEvidence) $initialProofHashes
+    return $plan
 }
