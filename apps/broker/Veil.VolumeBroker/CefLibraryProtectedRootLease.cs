@@ -325,27 +325,29 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
     // caller must retain verified user/registered profile custody and a
     // stage-safe authority callback (no general tree walk during writes).
     internal CefLibraryCommitResult CommitInstalled(CefProtectedProfileLease.LibraryAppendAccess access,
-        ReadOnlySpan<byte> payload, Func<bool> transactionCurrent)
-    {
-        RequireServiceIdentity();
-        return CommitBound(access, payload, transactionCurrent,
-            (expected, published, check) => CefLibraryAnchorRegistryReader.AdvanceExisting(expected, blob,
-                Key, published, check) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
-            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check));
-    }
+        ReadOnlySpan<byte> payload, Func<bool> transactionCurrent) =>
+        CommitInstalledCore(access, payload, transactionCurrent, null, null);
 
-    // Dormant registered migration path: same pinned root, append access,
-    // independently protected journal and machine writer exclusion as CommitInstalled.
+    // Dormant migration entry shares the single installed writer acquisition.
     internal CefLibraryCommitResult CommitMigrationInstalled(CefProtectedProfileLease.LibraryAppendAccess access,
         Veil.Shared.CefMigrationWireRequest request, ReadOnlySpan<byte> payload,
         Func<string, bool> allowedUrl, Func<bool> transactionCurrent)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(allowedUrl);
+        return CommitInstalledCore(access, payload, transactionCurrent, request, allowedUrl);
+    }
+
+    private CefLibraryCommitResult CommitInstalledCore(CefProtectedProfileLease.LibraryAppendAccess access,
+        ReadOnlySpan<byte> payload, Func<bool> transactionCurrent,
+        Veil.Shared.CefMigrationWireRequest? migration, Func<string, bool>? allowedUrl)
     {
         RequireServiceIdentity();
         return CommitBound(access, payload, transactionCurrent,
             (expected, published, check) => CefLibraryAnchorRegistryReader.AdvanceExisting(expected, blob,
                 Key, published, check) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
             check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check),
-            request, allowedUrl);
+            migration, allowedUrl);
     }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
