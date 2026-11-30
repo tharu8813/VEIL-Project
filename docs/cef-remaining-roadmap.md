@@ -984,3 +984,10 @@ GPU PID 2844의 Procmon 종료는 root 종료보다 약 60ms 앞섰다. 이 기�
 
 
 - #395 compile failure at exact head `2a2076a09cec39a68f40dca30d7d6f81e9edc954`: [Windows/core CI #910](https://github.com/tharu8813/VEIL-Project/actions/runs/46310777112) FAIL at managed smoke adapter; [native CI #216](https://github.com/tharu8813/VEIL-Project/actions/runs/46310777145) FAIL at smoke host build. Both job logs report CS7036 at TabbedDevelopmentHost.cs:1559,1568 (three-argument WPF Thickness constructor). Existing product Debug/Release and Rust tests PASS. Correct both to four arguments with bottom spacing 12/8, add numeric Thickness arity regression source check. 24 numeric constructor calls and 246 focused source regex/count checks pass independent inspection; actual compile/CI and runtime pending. No change to download policy or product activation.
+
+
+### P3-02/P4 개발용 네트워크 결과 및 오류 진단 (미완료)
+
+- #395 corrected exact head `603270d54ebd8fbdc68db8a514b029ab81d52998`: [Windows/core CI #912](https://github.com/tharu8813/VEIL-Project/actions/runs/46311302433) PASS and [native CI #218](https://github.com/tharu8813/VEIL-Project/actions/runs/46311302427) PASS; VM candidate skipped, independent review absent. Previous Thickness compile failure resolved.
+- Store only the current tab's latest accepted navigation outcome and safe diagnostic detail. CEF HTTP errors and known negative network codes are distinguished; canceled, success, foreign engine codes and process failure remain separate. No URL, raw exception, profile read, retry token, automatic retry, network configuration change or fallback. Selected web tab shows failure detail; network settings shows a read-only snapshot with guarded refresh.
+- 256 focused source regex/count checks and 26 numeric Thickness arity checks passed by independent inspection. Synthetic fixture extends existing HTTP 404/recovery path with stale completion refusal and network panel readback; code classification for refusal/cancellation/foreign domain is synthetic, not actual network outage evidence. New CI and actual runtime NOT RUN. Proxy/DoH and protected network mode verification remain deferred; no product activation or main merge.
