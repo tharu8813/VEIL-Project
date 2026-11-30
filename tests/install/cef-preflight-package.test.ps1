@@ -31,9 +31,14 @@ $serviceSource = [IO.File]::ReadAllText((Join-Path $dir 'cef-preflight-service.p
 $import = ". (Join-Path " + '$PSScriptRoot' + " 'cef-preflight-publication.ps1')"
 if (-not $serviceSource.Contains($import)) { throw 'Service import changed.' }
 . ([scriptblock]::Create($serviceSource.Replace($import,'')))
+$script:proofSwapTarget = $null
+$script:proofSwapAction = $null
 function New-VeilRestrictedDirectory([string]$Path) {
     if (Test-Path -LiteralPath $Path) { throw 'Already exists.' }
     [void][IO.Directory]::CreateDirectory($Path)
+    if ($null -ne $script:proofSwapAction -and $Path -ceq $script:proofSwapTarget) {
+        & $script:proofSwapAction
+    }
 }
 function Assert-VeilAdminPath([string]$Path) { }
 function Assert-VeilSignedImage([string]$Path,[string]$Thumbprint) { }
@@ -371,6 +376,42 @@ try {
     Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $bad ('0'*40) $commit }
     if (Test-Path -LiteralPath $bad) { throw 'Bad trust input created staging.' }
     Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence (Join-Path $root 'bad') $cert.Thumbprint $commit }
+
+    # A different, valid signature over semantically identical JSON is not the
+    # original proof. Inject the swap at the first staging directory creation.
+    $swapJson = Join-Path $packageEvidence 'preflight-package.json'
+    $swapSig = Join-Path $packageEvidence 'preflight-package.p7s'
+    $savedJson = [IO.File]::ReadAllBytes($swapJson)
+    $savedSig = [IO.File]::ReadAllBytes($swapSig)
+    $alternateJson = [Text.UTF8Encoding]::new($false).GetBytes(([Text.Encoding]::UTF8.GetString($savedJson) + ' '))
+    $alternateCms = [Security.Cryptography.Pkcs.SignedCms]::new([Security.Cryptography.Pkcs.ContentInfo]::new($alternateJson),$true)
+    $alternateSigner = [Security.Cryptography.Pkcs.CmsSigner]::new($cert)
+    $alternateSigner.DigestAlgorithm = [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.2.1')
+    $alternateCms.ComputeSignature($alternateSigner)
+    $alternateSig = $alternateCms.Encode()
+    $swapStage = Join-Path $work 'proof-swap-stage'
+    $script:proofSwapTarget = $swapStage
+    $script:proofSwapAction = {
+        [IO.File]::WriteAllBytes($swapJson,$alternateJson)
+        [IO.File]::WriteAllBytes($swapSig,$alternateSig)
+    }
+    try {
+        $rejectedSwap = $false
+        try { [void](Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $swapStage $cert.Thumbprint $commit) }
+        catch {
+            if ($_.Exception.Message -notmatch 'proof bytes changed|Signed proof changed') { throw }
+            $rejectedSwap = $true
+        }
+        if (-not $rejectedSwap -or -not (Test-Path -LiteralPath $swapStage)) { throw 'Proof substitution not quarantined.' }
+        # The replacement itself remains valid; the mismatch is its identity.
+        [void](Verify)
+    } finally {
+        $script:proofSwapAction = $null
+        $script:proofSwapTarget = $null
+        [IO.File]::WriteAllBytes($swapJson,$savedJson)
+        [IO.File]::WriteAllBytes($swapSig,$savedSig)
+    }
+    Write-Host 'PASS: same-signer proof substitution refused and partial stage preserved'
     $plan = Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $stage $cert.Thumbprint $commit
     if ($plan.kind -cne 'cef-preflight-stage-plan' -or $plan.installable -or $plan.startupEnabled -or
         $plan.runtimePins.startupEnabled -or $plan.runtimePins.files.Count -ne 4 -or $plan.sourceCommit -cne $commit) {
