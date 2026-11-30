@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using System.Security.Principal;
 using System.Windows;
 using System.Windows.Controls;
@@ -22,6 +23,19 @@ internal static class CefRecoveryVmOwnerEntry
     internal static int Run(string[] args)
     {
         if (args is not ["--cef-recovery-hold-owner", "--confirm-disposable-vm"]) return 2;
+        // Refuse an uninstalled executable before the WPF/session body is JIT
+        // compiled. This is an extra early refusal, not an admission check.
+        try
+        {
+            if (!OperatingSystem.IsWindows() || !ExternalAddress.Installed) return 2;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return 2; }
+        return RunInstalledOwner();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunInstalledOwner()
+    {
         try { RequireEnvironment(); }
         catch (Exception error) when (error is not OutOfMemoryException) { return 2; }
         try
