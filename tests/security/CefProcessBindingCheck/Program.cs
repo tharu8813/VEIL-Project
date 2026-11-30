@@ -675,6 +675,7 @@ await CefRecoveryMaintenanceTransportTests.Run();
 await CefMigrationLocalEndpointTests.Run();
 CefMigrationApprovalWindowsTests.Run();
 CefLegacyMigrationSourceWindowsTests.Run(fixtureVolume, fixtureStatus);
+CefMigrationJointWindowsTests.Run(fixtureVolume, fixtureStatus);
 CefLibraryJournalCrashFixture.Run(fixtureVolume);
 string fixtureWindows = Path.Combine(driveRoot, "veil-synthetic-system-" + Guid.NewGuid().ToString("N"));
 CefLibraryInitializationWindowsFixture.Run(fixtureVolume, fixtureStatus, fixtureWindows);
