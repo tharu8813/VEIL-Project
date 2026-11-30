@@ -51,7 +51,15 @@ internal static class CefMigrationJointObservationTests
                 escaped = observe;
                 if (mode == "foreign-thread")
                 {
-                    Task.Run(() => Reject(() => observe())).GetAwaiter().GetResult();
+                    Exception? failure = null;
+                    var worker = new Thread(() =>
+                    {
+                        try { Reject(() => observe()); }
+                        catch (Exception error) { failure = error; }
+                    });
+                    worker.Start();
+                    worker.Join();
+                    if (failure is not null) throw new InvalidOperationException("Foreign-thread check failed.", failure);
                 }
                 if (mode == "revoked") live = false;
                 if (mode == "source-changed") source = original with { History = [] };
