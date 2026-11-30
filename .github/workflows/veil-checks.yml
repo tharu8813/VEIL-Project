@@ -54,6 +54,20 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Compile independent migration reviewer and verify refusal outside install
+        shell: pwsh
+        run: |
+          dotnet build apps/tools/Veil.MigrationReviewer/Veil.MigrationReviewer.csproj -c Release --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Resolve-Path 'apps/tools/Veil.MigrationReviewer/bin/Release/net10.0-windows/Veil.MigrationReviewer.exe'
+          foreach ($arg in @('--unknown', '--review-migration', '--review-migration --owner 101')) {
+            $child = Start-Process -FilePath $exe.Path -ArgumentList $arg -PassThru
+            try {
+              if (-not $child.WaitForExit(15000)) { $child.Kill(); throw 'Reviewer refusal timed out.' }
+              if ($child.ExitCode -ne 2) { throw "Expected reviewer refusal exit 2, got $($child.ExitCode)." }
+            } finally { $child.Dispose() }
+          }
+
       - name: Compile isolated CEF diagnostic broker and check wire boundary
         shell: pwsh
         run: |
