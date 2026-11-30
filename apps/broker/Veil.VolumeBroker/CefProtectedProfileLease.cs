@@ -235,6 +235,25 @@ internal sealed class CefProtectedProfileLease : IDisposable
         }
     }
 
+    // Caller retains the registered profile and owner-token scope. The
+    // observer is only valid synchronously while the exclusive lock is held.
+    internal T WithLegacyMigrationSource<T>(SafeAccessTokenHandle access, Func<bool> fresh,
+        Func<Func<Veil.Desktop.CefLibraryProjection>, T> inspect)
+    {
+        if (profileLock is null) throw new UnauthorizedAccessException("Exclusive legacy profile required.");
+        bool Current()
+        {
+            if (!fresh()) return false;
+            RequireCurrent();
+            return fresh();
+        }
+        if (!Current()) throw new UnauthorizedAccessException("Legacy source unavailable.");
+        using var source = CefLegacyMigrationSource.Open(layout.ProductRoot, volume, readStatus, access, Current);
+        var result = inspect(source.Observe);
+        _ = source.Observe();
+        return result;
+    }
+
     // Negative-only preflight. No historical-freshness inference from
     // absence. An existing empty directory is also evidence, not reusable.
     internal void RequireUnprovisionedLibraryForEnrollment()
