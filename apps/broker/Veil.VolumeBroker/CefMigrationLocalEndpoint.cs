@@ -15,6 +15,7 @@ namespace Veil.VolumeBroker;
 internal static class CefMigrationLocalEndpoint
 {
     internal const string PipeName = "VEIL.VolumeBroker.LibraryMigration.v1";
+    internal const string BaselinePipeName = "VEIL.VolumeBroker.LibraryMigrationRead.v1";
     private const uint DataAccess = 0x0012019b;
 
 #if !VEIL_CEF_MIGRATION_CLIENT
@@ -29,6 +30,19 @@ internal static class CefMigrationLocalEndpoint
             !string.Equals(Environment.ProcessPath, installed, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Installed migration service identity required.");
         return Create(PipeName, registeredSid);
+    }
+
+    internal static NamedPipeServerStream CreateBaselineInstalled(string registeredSid)
+    {
+        using var impersonated = WindowsIdentity.GetCurrent(true);
+        using var identity = WindowsIdentity.GetCurrent();
+        string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "VEIL", "Broker", "Veil.VolumeBroker.exe");
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+            impersonated is not null || !identity.IsSystem ||
+            !string.Equals(Environment.ProcessPath, installed, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Installed baseline service identity required.");
+        return Create(BaselinePipeName, registeredSid);
     }
 
     private static NamedPipeServerStream Create(string name, string sid)
@@ -106,6 +120,36 @@ internal static class CefMigrationLocalEndpoint
             if (observed is not null) return observed; // preserve exact authenticated receipt through cleanup
             return new(null, entered);
         }
+    }
+
+    // Caller must retain its independent, thread-safe desktop unlock session.
+    internal static async Task<Veil.Desktop.CefMigrationBaseline?> ReadBaselineInstalledAsync(
+        Func<bool> ownerCurrent, CancellationToken cancellation)
+    {
+        try
+        {
+            using var impersonated = WindowsIdentity.GetCurrent(true);
+            using var identity = WindowsIdentity.GetCurrent();
+            if (impersonated is not null || identity.IsSystem ||
+                !OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+                !ownerCurrent()) return null;
+            cancellation.ThrowIfCancellationRequested();
+            using var pipe = Connect(BaselinePipeName);
+            using var server = CefRecoveryMaintenanceServerLease.Open(pipe);
+            bool Current()
+            {
+                if (!ownerCurrent()) return false;
+                server.RequireCurrent();
+                return ownerCurrent();
+            }
+            var baseline = await new Veil.Desktop.CefMigrationBaselineExchange().RequestAsync(
+                CefMigrationPipeChannel.Open(pipe), Current, cancellation).ConfigureAwait(false);
+            return !cancellation.IsCancellationRequested && Current() ? baseline : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or
+            ArgumentException or OperationCanceledException or Win32Exception or System.Security.SecurityException or
+            System.Security.Cryptography.CryptographicException)
+        { return null; }
     }
 
 #if !VEIL_CEF_MIGRATION_CLIENT
