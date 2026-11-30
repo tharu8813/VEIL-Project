@@ -9,6 +9,13 @@ on:
       - 'scripts/build-cef-smoke.ps1'
       - 'scripts/cef-candidate-common.ps1'
       - 'scripts/cef-candidate-sbom.mjs'
+      - 'scripts/cef-engine-pin.mjs'
+      - 'scripts/cef-pin-consistency.mjs'
+      - 'tests/install/cef-pin-consistency.test.mjs'
+      - 'scripts/cef-candidate-evidence.ps1'
+      - 'scripts/check-cef-nested-evidence.mjs'
+      - 'tests/cef/nested-evidence.test.mjs'
+      - 'tests/security/CefRuntimeFileCheck/**'
       - 'scripts/cef-security-update.mjs'
       - 'tests/install/cef-security-update.test.mjs'
       - 'scripts/cef-package-maintenance-plan.mjs'
@@ -46,7 +53,7 @@ jobs:
         with:
           node-version: '22'
       - name: Synthetic CEF packaging and maintenance contract tests
-        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs tests/install/cef-package-removal-plan.test.mjs tests/install/cef-release-readiness.test.mjs
+        run: node --test tests/install/cef-candidate-sbom.test.mjs tests/install/cef-security-update.test.mjs tests/install/cef-package-maintenance-plan.test.mjs tests/install/cef-package-removal-plan.test.mjs tests/install/cef-release-readiness.test.mjs tests/install/cef-pin-consistency.test.mjs
       - name: Build pinned CEF smoke hosts
         shell: pwsh
         run: |
