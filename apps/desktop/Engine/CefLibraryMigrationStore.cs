@@ -99,7 +99,7 @@ internal sealed class CefLibraryMigrationStore(Func<string, bool> allowedUrl)
         if (Environment.CurrentManagedThreadId != ownerThread || editing) return false;
         lock (publication)
         {
-            if (!ReferenceEquals(pendingPreview, preview)) return false;
+            if (preview is null || !ReferenceEquals(pendingPreview, preview)) return false;
             ClearPreview();
             return true;
         }
@@ -119,7 +119,7 @@ internal sealed class CefLibraryMigrationStore(Func<string, bool> allowedUrl)
         CefLibraryProjection? source;
         lock (publication)
         {
-            if (retired || !ReferenceEquals(pendingPreview, preview)) return false;
+            if (retired || preview is null || !ReferenceEquals(pendingPreview, preview)) return false;
             expected = pendingDestination;
             source = pendingSource;
             ClearPreview(); // single attempt, including refusal
@@ -168,6 +168,7 @@ internal sealed class CefLibraryMigrationStore(Func<string, bool> allowedUrl)
             {
                 if (retired || !ReferenceEquals(current, expected)) return false;
                 current = candidate;
+                ClearPreview();
                 return true;
             }
         }
