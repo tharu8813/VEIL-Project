@@ -1247,12 +1247,26 @@ test('CEF permission diagnostics only observe denial callbacks for current owned
 test('CEF site data internal page reads only fixture metadata and rejects stale async publication', () => {
     assert.match(cefTabbed, /private bool CanReadFixtureSiteData\(Tab tab\) =>\s*fixture is not null && engine.IsReady && CanShowInternalPage\(tab\) &&\s*tab.View.SiteDataSupport == SiteDataCapabilities.CefTabFixture &&\s*IsFixtureBookmarkUrl\(tab.View.Source\);/);
     assert.match(cefTabbed, /private bool CanPublishSiteData\(Tab tab, object epoch, ulong id, ulong navigation, string source\) =>\s*IsCurrentInternalRender\(tab, "veil:\/\/settings\/site-data", epoch\) &&\s*CanReadFixtureSiteData\(tab\) && tab.View.NativeHandle == id &&\s*tab.LastNavigationId == navigation && tab.View.Source == source;/);
-    assert.match(cefTabbed, /if \(siteDataReadInFlight \|\| !IsCurrentInternalRender\(tab, "veil:\/\/settings\/site-data", epoch\) \|\|\s*!CanReadFixtureSiteData\(tab\)\) return;/);
+    assert.match(cefTabbed, /if \(siteDataReadInFlight \|\| siteDataMutationInFlight \|\| !IsCurrentInternalRender\(tab, "veil:\/\/settings\/site-data", epoch\) \|\|\s*!CanReadFixtureSiteData\(tab\)\) return;/);
     assert.match(cefTabbed, /var domains = await reader.GetCookieDomainsAsync\(\);\s*if \(!Current\(\)\) return;[\s\S]*?domains.Any\(domain => domain is not \("127.0.0.1" or "localhost"\)\)[\s\S]*?double\? usage = await reader.GetOriginStorageUsageAsync\(origin\);\s*if \(!Current\(\)\) return;[\s\S]*?output.Tag = snapshot;/);
     assert.match(cefTabbed, /finally\s*\{\s*siteDataReadInFlight = false;\s*if \(Current\(\)\) scan.IsEnabled = true;/);
     assert.match(cefTabbed, /if \(url == "veil:\/\/settings\/site-data"\) RenderFixtureSiteData\(details, tab, epoch\);/);
-    assert.match(cefTabbed, /!siteDataReadInFlight &&\s*tabs.All/);
+    assert.match(cefTabbed, /!siteDataReadInFlight && !siteDataMutationInFlight &&\s*tabs.All/);
     assert.match(cefTabbed, /Site data page read synthetic cookie domains and current origin usage[\s\S]*?fixtureStaleSiteDataTag = output.Tag;\s*Select\(first!\);[\s\S]*?ReferenceEquals\(fixtureStaleSiteDataResult.Tag, fixtureStaleSiteDataTag\)[\s\S]*?Site data observation refused stale publication after tab switch/);
-    const siteData = cefTabbed.slice(cefTabbed.indexOf('// Read-only synthetic metadata;'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    const siteData = cefTabbed.slice(cefTabbed.indexOf('// Read-only synthetic metadata;'), cefTabbed.indexOf('// Exact domain deletion only.'));
     assert.doesNotMatch(siteData, /IEngineSiteDataWriter|DeleteCookieDomainAsync|ClearOriginStorageAsync|ClearProfileDataAsync|CefNative\.|File\.|Directory\.|\.Navigate\(|ShowInternalHtml/);
+});
+
+
+test('CEF fixture cookie mutation requires current observed exact domain and one-shot confirmation', () => {
+    assert.match(cefTabbed, /bool CurrentSnapshot\(\) => !siteDataReadInFlight && !siteDataMutationInFlight &&\s*ReferenceEquals\(output.Tag, snapshot\) && CanPublishSiteData\(tab, epoch, id, navigation, source\);/);
+    assert.match(cefTabbed, /if \(!CurrentSnapshot\(\) \|\| domain is not \("127.0.0.1" or "localhost"\)\) return;\s*var token = confirmationToken = new object\(\);/);
+    assert.match(cefTabbed, /cancel.Click \+= \(_, _\) =>\s*\{\s*if \(!CurrentSnapshot\(\) \|\| !ReferenceEquals\(confirmationToken, token\)\) return;\s*confirmationToken = null;\s*confirmation.Children.Clear\(\);/);
+    assert.match(cefTabbed, /confirm.Click \+= \(_, _\) =>\s*\{\s*if \(!CurrentSnapshot\(\) \|\| !ReferenceEquals\(confirmationToken, token\)\) return;\s*confirmationToken = null;\s*siteDataMutationTask = DeleteFixtureCookieDomainAsync/);
+    assert.match(cefTabbed, /bool Current\(\) => CanPublishSiteData\(tab, epoch, id, navigation, source\);\s*if \(siteDataReadInFlight \|\| siteDataMutationInFlight \|\| !Current\(\) \|\|\s*!ReferenceEquals\(output.Tag, snapshot\) \|\| domain is not \("127.0.0.1" or "localhost"\) \|\|\s*!snapshot.Domains.Contains\(domain, StringComparer.Ordinal\)\) return null;/);
+    assert.match(cefTabbed, /siteDataMutationInFlight = true;\s*scan.IsEnabled = false;[\s\S]*?output.Tag = null;\s*actions.Children.Clear\(\);[\s\S]*?await \(\(IEngineSiteDataWriter\)tab.View\).DeleteCookieDomainAsync\(domain, Current\);/);
+    assert.match(cefTabbed, /finally\s*\{\s*siteDataMutationInFlight = false;\s*if \(Current\(\)\) scan.IsEnabled = true;/);
+    assert.match(cefTabbed, /cancel.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);\s*staleConfirm.RaiseEvent\(new RoutedEventArgs\(Button.ClickEvent\)\);[\s\S]*?Cookie domain page required confirmation and rejected canceled and duplicate actions/);
+    const cookieMutation = cefTabbed.slice(cefTabbed.indexOf('// Exact domain deletion only.'), cefTabbed.indexOf('// Static descriptions of implemented development boundaries'));
+    assert.doesNotMatch(cookieMutation, /ClearOriginStorageAsync|ClearProfileDataAsync|CefNative\.|File\.|Directory\.|\.Navigate\(|ShowInternalHtml/);
 });
