@@ -360,6 +360,19 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
             withJournal ? check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(
                 fixture, sid, store, blob, check, interruptJournalAfterWrite) : null);
     }
+    internal CefLibraryCommitResult CommitMigrationFixture(CefProtectedProfileLease.LibraryAppendAccess access,
+        Veil.Shared.CefMigrationWireRequest request, ReadOnlySpan<byte> payload,
+        Func<string, bool> allowedUrl, Func<bool> transactionCurrent, Guid fixture, string sid,
+        bool interruptJournalAfterWrite = false)
+    {
+        if (fixtureSid?.Value != sid) throw new UnauthorizedAccessException("Fixture root identity mismatch.");
+        return CommitBound(access, payload, transactionCurrent,
+            (expected, published, check) => CefLibraryAnchorRegistryReader.AdvanceFixture(fixture, sid, expected,
+                blob, Key, published, check) == CefLibraryAnchorRegistryReader.WriteResult.FlushedAndObserved,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(
+                fixture, sid, store, blob, check, interruptJournalAfterWrite), request, allowedUrl);
+    }
+
 #endif
 
     private delegate bool AdvanceBoundAnchor(CefLibraryAnchorState expected, ReadOnlySpan<byte> published,
@@ -385,6 +398,7 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
 #if VEIL_CEF_PROFILE_ACCESS_TEST
             if (openJournal is null)
             {
+                if (migration is not null) throw new InvalidOperationException("Migration requires a journal.");
                 var fixtureExpected = ReadAnchor();
                 using var fixtureStorage = new BoundCommitStorage(this, access, fixtureExpected, Current, advance);
                 return new CefLibraryCommitTransaction().Commit(Key, fixtureExpected, blob, payload, fixtureStorage, Current);
