@@ -20,6 +20,7 @@
   <ItemGroup>
     <Compile Include="../../shared/AdminOnlyFile.cs" Link="Shared/AdminOnlyFile.cs" />
     <Compile Include="../../shared/CefMigrationWire.cs" Link="Shared/CefMigrationWire.cs" />
+    <Compile Include="../../shared/CefMigrationMessageExchange.cs" Link="Shared/CefMigrationMessageExchange.cs" />
     <Compile Include="../../desktop/PageEntry.cs" Link="Shared/PageEntry.cs" />
     <Compile Include="../../desktop/BookmarkPolicy.cs" Link="Shared/BookmarkPolicy.cs" />
     <Compile Include="../../desktop/Engine/CefLibraryMigrationProjection.cs" Link="Shared/CefLibraryMigrationProjection.cs" />
