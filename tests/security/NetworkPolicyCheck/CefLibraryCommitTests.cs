@@ -218,8 +218,93 @@ internal static class CefLibraryCommitTests
         await RunOwnedGateAsync();
     }
 
+    private static void RunMigrationPayload()
+    {
+        var folder = Guid.NewGuid();
+        var child = Guid.NewGuid();
+        var time = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.FromHours(9));
+        var entry = new Veil.Desktop.PageEntry("한글 title", "http://localhost:12345/bookmark", time, child);
+        bool Allowed(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+            uri.Scheme == "http" && uri.Host == "localhost" && uri.Port == 12345 && uri.UserInfo.Length == 0;
+        var source = new Veil.Desktop.CefLibraryProjection([entry],
+            [entry with { FolderId = null }, entry with { FolderId = null, Visited = time.ToUniversalTime() }],
+            [new(folder, "Root"), new(child, "Child", folder)]);
+        var migration = new Veil.Desktop.CefLibraryMigrationStore(Allowed);
+        Check(migration.Preview(source, () => true, out var preview) ==
+            Veil.Desktop.CefMigrationPreviewStatus.Ready && preview is not null &&
+            migration.Confirm(preview, source, () => true), "migration preparation failed");
+        var snapshot = migration.Read();
+        byte[] payload = Veil.Desktop.CefLibraryMigrationPayload.Encode(snapshot, Allowed);
+        byte[] root = RandomNumberGenerator.GetBytes(32);
+        byte[] blob = "migration-payload-fixture-root"u8.ToArray();
+        var storeId = Guid.NewGuid();
+        try
+        {
+            Check(payload.Length <= Veil.Desktop.CefLibraryMigrationPayload.MaximumBytes &&
+                payload.Length <= CefLibraryGenerationChain.MaximumPayloadBytes, "payload capacity");
+            var second = Veil.Desktop.CefLibraryMigrationPayload.Encode(snapshot, Allowed);
+            try { Check(second.SequenceEqual(payload), "non-deterministic payload"); }
+            finally { CryptographicOperations.ZeroMemory(second); }
+            for (int length = 0; length < payload.Length; length++)
+                Check(!Veil.Desktop.CefLibraryMigrationPayload.TryDecode(payload[..length], Allowed, out _),
+                    "truncated migration payload accepted");
+            Check(!Veil.Desktop.CefLibraryMigrationPayload.TryDecode([..payload, 0], Allowed, out _) &&
+                !Veil.Desktop.CefLibraryMigrationPayload.TryDecode(payload, _ => false, out _),
+                "trailing bytes or denied URL accepted");
+            var wrongVersion = payload.ToArray();
+            wrongVersion[0] = 2;
+            Check(!Veil.Desktop.CefLibraryMigrationPayload.TryDecode(wrongVersion, Allowed, out _), "foreign version accepted");
+            var wrongCount = payload.ToArray();
+            wrongCount[12] = 255;
+            Check(!Veil.Desktop.CefLibraryMigrationPayload.TryDecode(wrongCount, Allowed, out _), "oversized count accepted");
+            CryptographicOperations.ZeroMemory(wrongVersion);
+            CryptographicOperations.ZeroMemory(wrongCount);
+            foreach (string fault in new[] { "", "deny", "stage", "anchor-refuse" })
+            {
+                var genesis = CefLibraryAnchorState.CreateGenesis(storeId, blob);
+                using var key = CefLibraryKeyLease.Open(storeId, root, () => true);
+                var storage = new Storage(genesis, key) { Fault = fault, Current = fault != "deny" };
+                var transaction = new CefLibraryCommitTransaction();
+                var result = transaction.Commit(key, genesis, blob, payload, storage, () => storage.Current);
+                var expected = fault == "" ? CefLibraryCommitResult.Committed :
+                    fault == "deny" ? CefLibraryCommitResult.Refused : CefLibraryCommitResult.RecoveryRequired;
+                Check(result == expected && storage.Anchor.Generation == (fault == "" ? 1 : 0),
+                    "migration payload commit status: " + fault);
+                Check(transaction.Commit(key, genesis, blob, payload, storage, () => true) ==
+                    CefLibraryCommitResult.Refused, "migration commit replay accepted");
+                if (fault != "")
+                {
+                    Check(fault == "deny" ? storage.StageCalls == 0 : key.IsRevoked,
+                        "migration denial or recovery failed");
+                    continue;
+                }
+                var record = key.Decode(1, genesis.CopyAnchor().Tag, storage.Files[1]);
+                try
+                {
+                    Check(storage.Anchor.Matches(key.ProposeAnchor(genesis, storage.Files[1])) &&
+                        Veil.Desktop.CefLibraryMigrationPayload.TryDecode(record.Payload, Allowed, out var restored) &&
+                        restored is not null && restored.Revision == snapshot.Revision &&
+                        restored.Data.Bookmarks.SequenceEqual(snapshot.Data.Bookmarks) &&
+                        restored.Data.History.SequenceEqual(snapshot.Data.History) &&
+                        restored.Data.History[0].Visited.EqualsExact(time) &&
+                        restored.Data.History[1].Visited.EqualsExact(time.ToUniversalTime()) &&
+                        restored.Data.Folders.SequenceEqual(snapshot.Data.Folders),
+                        "authenticated migration round-trip mismatch");
+                }
+                finally { CryptographicOperations.ZeroMemory(record.Payload); }
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(payload);
+            CryptographicOperations.ZeroMemory(root);
+        }
+        Console.WriteLine("PASS: detached migration payload and authenticated generation commit fixture");
+    }
+
     internal static void Run()
     {
+        RunMigrationPayload();
         foreach (string fault in new[] { "", "deny", "stage", "revoke-stage", "publish",
             "tamper", "anchor-refuse", "false-receipt", "anchor-interrupt", "revoke-committed", "stale", "pending" })
         {
