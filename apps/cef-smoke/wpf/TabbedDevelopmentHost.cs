@@ -213,6 +213,7 @@ internal sealed class TabbedDevelopmentHost
     private bool siteDataReadInFlight;
     private bool siteDataMutationInFlight;
     private Task<int?>? siteDataMutationTask;
+    private Task<bool>? originStorageMutationTask;
     private TextBlock? fixtureStaleSiteDataResult;
     private object? fixtureStaleSiteDataTag;
     private Task<int?>? cookieDeletion;
@@ -1765,7 +1766,7 @@ internal sealed class TabbedDevelopmentHost
         }
         details.Children.Add(new TextBlock
         {
-            Text = "Cookie domains are shared within the synthetic profile. Usage is for the preserved current origin. Only exact observed fixture domains can be deleted; no cookie values are shown.",
+            Text = "Cookie domains are shared within the synthetic profile. Usage is for the preserved current origin. Only observed fixture cookie domains and the preserved origin storage can be cleared; no cookie values are shown.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
         });
         var output = new TextBlock { Text = "Not yet observed.", Name = "FixtureSiteDataResult",
@@ -1830,6 +1831,43 @@ internal sealed class TabbedDevelopmentHost
             };
             actions.Children.Add(choose);
         }
+        if (snapshot.UsageBytes is double usage && double.IsFinite(usage) && usage >= 0)
+        {
+            string origin = new Uri(source).GetLeftPart(UriPartial.Authority);
+            var clear = new Button { Content = $"Clear site storage for {origin}", Tag = "clear-origin-storage",
+                HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 6) };
+            clear.Click += (_, _) =>
+            {
+                if (!CurrentSnapshot()) return;
+                var token = confirmationToken = new object();
+                confirmation.Children.Clear();
+                confirmation.Children.Add(new TextBlock
+                {
+                    Text = $"Clear local storage, IndexedDB, Cache Storage and other supported site storage for {origin}? This can affect other tabs on this origin. Cookies and profile HTTP cache are excluded.",
+                    TextWrapping = TextWrapping.Wrap
+                });
+                var confirmStorage = new Button { Content = "Confirm site storage clear", Tag = "confirm-origin-clear",
+                    HorizontalAlignment = HorizontalAlignment.Left };
+                var cancelStorage = new Button { Content = "Cancel", Tag = "cancel-origin-clear",
+                    HorizontalAlignment = HorizontalAlignment.Left };
+                cancelStorage.Click += (_, _) =>
+                {
+                    if (!CurrentSnapshot() || !ReferenceEquals(confirmationToken, token)) return;
+                    confirmationToken = null;
+                    confirmation.Children.Clear();
+                };
+                confirmStorage.Click += (_, _) =>
+                {
+                    if (!CurrentSnapshot() || !ReferenceEquals(confirmationToken, token)) return;
+                    confirmationToken = null;
+                    originStorageMutationTask = ClearFixtureOriginStorageAsync(tab, epoch, id, navigation,
+                        source, snapshot, scan, output, actions);
+                };
+                confirmation.Children.Add(confirmStorage);
+                confirmation.Children.Add(cancelStorage);
+            };
+            actions.Children.Add(clear);
+        }
         actions.Children.Add(confirmation);
     }
 
@@ -1859,6 +1897,42 @@ internal sealed class TabbedDevelopmentHost
         {
             if (Current()) output.Text = "Deletion result unavailable; some requests may have been issued. Read again.";
             return null;
+        }
+        finally
+        {
+            siteDataMutationInFlight = false;
+            if (Current()) scan.IsEnabled = true;
+        }
+    }
+
+    // Exact preserved-origin storage clear. No user-supplied origin or
+    // storage type list. Native authorization is rechecked before CDP dispatch.
+    private async Task<bool> ClearFixtureOriginStorageAsync(Tab tab, object epoch, ulong id, ulong navigation,
+        string source, SiteDataSnapshot snapshot, Button scan, TextBlock output, StackPanel actions)
+    {
+        bool Current() => CanPublishSiteData(tab, epoch, id, navigation, source);
+        if (siteDataReadInFlight || siteDataMutationInFlight || !Current() ||
+            !ReferenceEquals(output.Tag, snapshot) || snapshot.UsageBytes is not double bytes ||
+            !double.IsFinite(bytes) || bytes < 0 || !IsFixtureBookmarkUrl(source)) return false;
+        string origin = new Uri(source).GetLeftPart(UriPartial.Authority);
+        siteDataMutationInFlight = true;
+        scan.IsEnabled = false;
+        output.Tag = null;
+        actions.Children.Clear();
+        output.Text = "Requesting exact fixture origin storage clear...";
+        try
+        {
+            bool cleared = await ((IEngineSiteDataWriter)tab.View).ClearOriginStorageAsync(origin, Current);
+            if (Current())
+                output.Text = cleared
+                    ? "Storage clear command completed. Read again to observe remaining usage."
+                    : "Storage clear authorization expired; read again to establish state.";
+            return cleared;
+        }
+        catch (Exception error) when (error is InvalidOperationException or TimeoutException or ArgumentException)
+        {
+            if (Current()) output.Text = "Storage clear result unavailable; changes may already have been applied. Read again.";
+            return false;
         }
         finally
         {
@@ -3031,14 +3105,57 @@ internal sealed class TabbedDevelopmentHost
         else if (phase == 27 && first?.View.DocumentTitle == "TAB_STORAGE_DENIED")
         {
             Log("Unapproved origin and revoked storage clear left fixture storage untouched");
-            storageClear = ((IEngineSiteDataWriter)first.View).ClearOriginStorageAsync(
-                new Uri(Url("/tabs-first")).GetLeftPart(UriPartial.Authority),
-                () => active == first && !first.Closing && !shuttingDown);
+            if (!TryShowInternalPage(first, "veil://settings/site-data")) { Fail(); return; }
+            var details = internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                .OfType<StackPanel>().LastOrDefault();
+            var scan = details?.Children.OfType<Button>().SingleOrDefault(button =>
+                Equals(button.Tag, "read-fixture-site-data"));
+            if (scan is null) { Fail(); return; }
+            scan.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            phase = 113;
+        }
+        else if (phase == 113 && siteDataReadTask is { IsCompleted: true })
+        {
+            var details = internalBody.Children.OfType<Grid>().SingleOrDefault()?.Children
+                .OfType<StackPanel>().LastOrDefault();
+            var output = details?.Children.OfType<TextBlock>().SingleOrDefault(block =>
+                block.Name == "FixtureSiteDataResult");
+            var actions = details?.Children.OfType<StackPanel>().SingleOrDefault();
+            var clear = actions?.Children.OfType<Button>().SingleOrDefault(button =>
+                Equals(button.Tag, "clear-origin-storage"));
+            if (!siteDataReadTask.IsCompletedSuccessfully || siteDataReadInFlight || actions is null ||
+                output?.Tag is not SiteDataSnapshot snapshot || snapshot.UsageBytes is not double bytes ||
+                !double.IsFinite(bytes) || bytes < 0 || clear is null || first is null ||
+                first.View.Source != Url("/tabs-storage-denied"))
+            { Fail(); return; }
+            Button? StorageConfirmation(string tag) => actions.Children.OfType<StackPanel>().SingleOrDefault()
+                ?.Children.OfType<Button>().SingleOrDefault(button => Equals(button.Tag, tag));
+            clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var stale = StorageConfirmation("confirm-origin-clear");
+            var cancel = StorageConfirmation("cancel-origin-clear");
+            if (stale is null || cancel is null) { Fail(); return; }
+            cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            stale.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (originStorageMutationTask is not null || siteDataMutationInFlight ||
+                !ReferenceEquals(output.Tag, snapshot)) { Fail(); return; }
+            clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var confirm = StorageConfirmation("confirm-origin-clear");
+            if (confirm is null) { Fail(); return; }
+            confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            storageClear = originStorageMutationTask;
+            if (storageClear is null) { Fail(); return; }
+            confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!ReferenceEquals(storageClear, originStorageMutationTask) || output.Tag is not null)
+            { Fail(); return; }
+            Log("Origin storage page required confirmation and rejected canceled and duplicate actions");
             phase = 28;
         }
         else if (phase == 28 && storageClear is { IsCompleted: true })
         {
-            if (!storageClear.IsCompletedSuccessfully || !storageClear.Result) { Fail(); return; }
+            if (!storageClear.IsCompletedSuccessfully || !storageClear.Result || siteDataMutationInFlight ||
+                first is null || first.InternalPage != "veil://settings/site-data")
+            { Fail(); return; }
+            ReturnFromInternalPage(first);
             address.Text = Url("/tabs-storage-deleted");
             NavigateAddress();
             phase = 29;
