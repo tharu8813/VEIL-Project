@@ -94,10 +94,12 @@ internal static class CefMigrationLocalEndpointTests
                     if (mode == "split")
                     {
                         await client.WriteAsync(header, deadline.Token);
-                        await client.WriteAsync(payload, deadline.Token);
+                        // The receiver rejects the first boundary. Do not
+                        // block on a large second message that will not be read.
+                        await client.WriteAsync(new byte[] { 1 }, deadline.Token);
                     }
                     else if (mode == "oversized")
-                        await client.WriteAsync(new byte[] { 0 }, deadline.Token);
+                        await client.WriteAsync((byte[])[.. frame, 0], deadline.Token);
                     else if (mode == "server-denied")
                     {
                         var refused = await new CefMigrationMessageExchange().SendAsync(
