@@ -690,11 +690,51 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { serial.Release(); }
     }
 
+    // Dormant migration entry. A future independently authenticated transport
+    // must bind expectedGeneration and the broker-owned URL policy; neither
+    // is supplied by untrusted request bytes. No dispatch or startup caller.
+    private async Task<byte[]> CommitRegisteredMigrationAsync(object expectedGeneration,
+        Veil.Shared.CefMigrationWireRequest request, ReadOnlyMemory<byte> payload,
+        Func<string, bool> allowedUrl, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(allowedUrl);
+        var result = CefLibraryCommitResult.Refused;
+        if (request.MatchesPayload(payload.Span))
+        {
+            try
+            {
+                result = await CommitRegisteredLibraryAsync(expectedGeneration, payload, cancellation,
+                    request, allowedUrl).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                InvalidOperationException or ArgumentException or CryptographicException or OperationCanceledException or
+                System.ComponentModel.Win32Exception or System.Security.SecurityException)
+            {
+                result = CefLibraryCommitResult.RecoveryRequired;
+            }
+        }
+        var reply = result switch
+        {
+            CefLibraryCommitResult.Refused => new Veil.Shared.CefMigrationWireReply(
+                Veil.Shared.CefMigrationWireStatus.Refused, request.Generation),
+            CefLibraryCommitResult.Committed => new Veil.Shared.CefMigrationWireReply(
+                Veil.Shared.CefMigrationWireStatus.Committed, request.Generation + 1),
+            CefLibraryCommitResult.CommittedRecoveryRequired => new Veil.Shared.CefMigrationWireReply(
+                Veil.Shared.CefMigrationWireStatus.CommittedRecoveryRequired, request.Generation + 1),
+            _ => new Veil.Shared.CefMigrationWireReply(Veil.Shared.CefMigrationWireStatus.RecoveryRequired, -1)
+        };
+        return reply.Encode(request);
+    }
+
     // Private existing-store entry only; no startup, unlock or IPC caller.
     // Own the shared serial gate before opening any key or profile.
     private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(
-        object expectedGeneration, ReadOnlyMemory<byte> payload, CancellationToken cancellation)
+        object expectedGeneration, ReadOnlyMemory<byte> payload, CancellationToken cancellation,
+        Veil.Shared.CefMigrationWireRequest? migration = null, Func<string, bool>? allowedUrl = null)
     {
+        if (migration is not null && (allowedUrl is null || !migration.MatchesPayload(payload.Span)))
+            return CefLibraryCommitResult.Refused;
         if (payload.Length is <= 0 or > CefLibraryGenerationChain.MaximumPayloadBytes ||
             cancellation.IsCancellationRequested) return CefLibraryCommitResult.Refused;
         byte[] owned = payload.ToArray();
@@ -727,7 +767,10 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                         }
                         using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
                             config.PipeName, backend.Status, Current);
-                        receipt = profile.CommitLibrary(token, owned, Current);
+                        if (migration is null)
+                            receipt = profile.CommitLibrary(token, owned, Current);
+                        else
+                            receipt = profile.CommitMigration(token, migration, owned, allowedUrl!, Current);
                         return receipt;
                     }
                     catch when (receipt is CefLibraryCommitResult.Committed or CefLibraryCommitResult.CommittedRecoveryRequired)
