@@ -8,7 +8,7 @@ using Veil.Shared;
 namespace Veil.VolumeBroker;
 
 // Dormant reviewer-side adapter. Owner identity and unlock generation must
-// come from trusted independent launch context, never from the review frame.
+// come from the authenticated SCM broker's context, never the command line.
 internal sealed class CefMigrationReviewClient
 {
     private int attempted;
@@ -92,34 +92,5 @@ internal sealed class CefMigrationReviewClient
         { return false; }
     }
 
-    internal Task<bool> ReceiveFixtureAsync(NamedPipeClientStream pipe, ClientIdentity owner, Guid generation,
-        Func<byte[]> observePin, Func<bool> serverCurrent,
-        Func<ReadOnlyMemory<byte>, Func<bool>, CancellationToken, Task<CefMigrationReviewSignature?>> review,
-        CancellationToken cancellation) =>
-        Interlocked.Exchange(ref attempted, 1) != 0 ? Task.FromResult(false) :
-            ReceiveBoundAsync(pipe, owner, generation, observePin, serverCurrent, review, cancellation);
-    private static async Task<bool> ReceiveBoundAsync(NamedPipeClientStream pipe, ClientIdentity owner, Guid generation,
-        Func<byte[]> observePin, Func<bool> current,
-        Func<ReadOnlyMemory<byte>, Func<bool>, CancellationToken, Task<CefMigrationReviewSignature?>> review,
-        CancellationToken cancellation)
-    {
-        try
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            timeout.CancelAfter(TimeSpan.FromMinutes(2));
-            var channel = CefMigrationPipeChannel.Open(pipe);
-            if (generation == Guid.Empty || !current()) return false;
-            timeout.Token.ThrowIfCancellationRequested();
-            // Authenticate the SCM service before sending even the hello.
-            await channel.WriteAsync(CefMigrationReviewPeerLease.Hello(), timeout.Token).ConfigureAwait(false);
-            if (!current()) return false;
-            return await new CefMigrationReviewExchange().ReceiveAsync(channel, owner, generation,
-                observePin, current, review, timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
-            InvalidOperationException or ArgumentException or OperationCanceledException or CryptographicException or
-            System.ComponentModel.Win32Exception or System.Security.SecurityException)
-        { return false; }
-    }
 #endif
 }
