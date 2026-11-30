@@ -1349,6 +1349,7 @@ Console.WriteLine("PASS: exact-volume preflight cleanup, command refusal and det
     Console.WriteLine("PASS: authenticated read-only library recovery observation and authority refusal");
 }
 
+CefLibraryMigrationProjectionTests.Run();
 CefLibraryCommitTests.Run();
 CefLibraryRecoveryEvidenceTests.Run();
 CefLibraryRecoveryClaimTests.Run();
