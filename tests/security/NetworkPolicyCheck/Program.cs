@@ -1373,6 +1373,7 @@ CefLegacyMigrationProjectionTests.Run();
 CefMigrationJointObservationTests.Run();
 CefMigrationReviewExportTests.Run();
 await CefMigrationReviewWireTests.RunAsync();
+await CefMigrationReviewContextTests.RunAsync();
 await CefLibraryEnrollmentCoordinatorTests.RunAsync();
 
 file sealed class SyntheticRetainedResource : IDisposable
