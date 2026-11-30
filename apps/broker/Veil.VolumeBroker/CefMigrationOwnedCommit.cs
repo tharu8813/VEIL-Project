@@ -43,14 +43,16 @@ internal static class CefMigrationCandidatePolicy
 // One retained coordinator per broker owner lifetime. Caller must ALREADY
 // own the same broker gate and authenticated root/key/storage custody.
 // Inputs from the client are request and candidate only. No installed pipe,
-// OS admission, journal-backed writer or dispatch is activated here.
+// OS admission, installed journal adapter or dispatch is activated here.
 internal sealed class CefMigrationOwnedCommit(CefLibraryCommitCoordinator coordinator,
     Func<string, bool> allowedUrl)
 {
     internal byte[] ExecuteUnderGate(CefMigrationWireRequest request, byte[] candidate,
         CefLibraryKeyLease key, CefLibraryAnchorState expected, byte[] protectedRoot,
-        ICefLibraryCommitStorage storage, Func<bool> ownerCurrent, CancellationToken cancellation = default)
+        ICefLibraryCommitStorage storage, ICefLibraryRecoveryJournalStorage journal,
+        Func<bool> ownerCurrent, CancellationToken cancellation = default)
     {
+        ArgumentNullException.ThrowIfNull(journal);
         byte[]? payload = null;
         CefLibraryCommitResult result;
         try
@@ -62,6 +64,13 @@ internal sealed class CefMigrationOwnedCommit(CefLibraryCommitCoordinator coordi
                     // decoding any baseline or requesting a write.
                     if (!expected.Matches(storage.ReadAnchor()))
                         return CefLibraryCommitResult.RecoveryRequired;
+                    // A missing, armed or foreign journal is never a clean baseline.
+                    var journalBytes = journal.ReadRecord();
+                    if (journalBytes is null) return CefLibraryCommitResult.RecoveryRequired;
+                    var clean = CefLibraryRecoveryJournalRecord.Parse(journalBytes);
+                    if (clean.Armed || !expected.Matches(clean.Anchor))
+                        return CefLibraryCommitResult.RecoveryRequired;
+                    if (!current()) return CefLibraryCommitResult.Refused;
                     payload = key.ReadAnchoredPayload(expected, protectedRoot,
                         storage.ReadNames(), storage.ReadOwnedGeneration);
                     CefLibraryMigrationSnapshot baseline;
@@ -80,8 +89,8 @@ internal sealed class CefMigrationOwnedCommit(CefLibraryCommitCoordinator coordi
                     if (!expected.Matches(storage.ReadAnchor()))
                         return CefLibraryCommitResult.RecoveryRequired;
                     if (!current()) return CefLibraryCommitResult.Refused;
-                    var replyBytes = new CefMigrationWireCommit().Execute(request, candidate, key,
-                        expected, baseline.Revision, protectedRoot, storage,
+                    var replyBytes = new CefMigrationWireCommit().ExecuteJournaled(request, candidate, key,
+                        expected, baseline.Revision, protectedRoot, storage, journal,
                         (bytes, revision) => revision == baseline.Revision &&
                             CefMigrationCandidatePolicy.IsAppend(baseline, bytes, allowedUrl), current);
                     return CefMigrationWireReply.Parse(request, replyBytes).Status switch
