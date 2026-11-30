@@ -2151,8 +2151,9 @@ test('shared bound commit storage retains key, prefix and stage through exact an
     assert.match(pin, /LibraryRecoverySnapshot Open[\s\S]*?var handle = OpenAccess\(root, 0xA1\);[\s\S]*?RequireDirectory\(handle, root, volume\)/);
     assert.match(pin, /#if VEIL_CEF_PROFILE_ACCESS_TEST\s*if \(access is null\) return operation\(\); \/\/ standalone fixture only\s*#endif\s*if \(access is null\) throw new UnauthorizedAccessException/);
     assert.match(profile, /AuthorizeLibraryAppend\([\s\S]*?RequireUserAccess\(access\);[\s\S]*?layout.LibraryFile[\s\S]*?layout.LibraryStageFile[\s\S]*?LibraryRecoverySnapshot.Open/);
-    assert.match(root, /CommitInstalled\([\s\S]*?RequireServiceIdentity\(\);[\s\S]*?AdvanceExisting\(expected, blob,\s*Key, published, check\)/);
-    assert.match(root, /using var storage = new BoundCommitStorage\(this, access, expected, Current, advance\);\s*receipt = new CefLibraryJournalCommit\(\).Run\(Key, expected, blob, payload, storage, journal, Current\)/);
+    assert.match(root, /CommitInstalled\([\s\S]*?=>\s*CommitInstalledCore\(access, payload, transactionCurrent, null, null\);/);
+    assert.match(root, /private CefLibraryCommitResult CommitInstalledCore\([\s\S]*?RequireServiceIdentity\(\);\s*return CommitBound\(access, payload, transactionCurrent,\s*\(expected, published, check\) => CefLibraryAnchorRegistryReader.AdvanceExisting\(expected, blob,\s*Key, published, check\)/);
+    assert.match(root, /using var storage = new BoundCommitStorage\(this, access, expected, Current, advance\);\s*if \(migration is not null\)\s*\{\s*if \(allowedUrl is null\) throw new InvalidOperationException\("Missing broker migration URL policy\."\);\s*receipt = CefMigrationOwnedCommit.CommitBound\(migration, payload, Key, expected, blob,\s*storage, journal, allowedUrl, Current\);\s*if \(receipt is CefLibraryCommitResult.RecoveryRequired or CefLibraryCommitResult.CommittedRecoveryRequired\)\s*\{\s*retired = true;\s*key\?\.Revoke\(\);\s*\}\s*return receipt;\s*\}\s*receipt = new CefLibraryJournalCommit\(\).Run\(Key, expected, blob, payload, storage, journal, Current\)/);
     assert.match(root, /access.ReadPrefix\(generation\)[\s\S]*?stage.ReadPublished\(generation\)[\s\S]*?stage = access.CreateStage\(generation, encoded, current\);\s*phase = 1;[\s\S]*?stage.Publish\(\);\s*phase = 2;[\s\S]*?return advance\(original, published, \(\) => \{ _ = Observe\(\); return current\(\); \}\)/);
     assert.match(fixture, /generation <= 2[\s\S]*?profile.AuthorizeLibraryAppend[\s\S]*?bound.CommitFixture[\s\S]*?Bound commit failed independent Windows chain recovery/);
     assert.doesNotMatch(broker, /CommitInstalled|AuthorizeLibraryAppend|BoundCommitStorage/);
@@ -2255,7 +2256,7 @@ test('installed append always uses durable journal and preserves committed recov
     const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
     const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryInitializationWindowsFixture.cs', 'utf8');
     const portable = await readFile('tests/security/NetworkPolicyCheck/CefLibraryCommitTests.cs', 'utf8');
-    assert.match(root, /CommitInstalled\([\s\S]*?RecoveryJournalLease.OpenInstalled\(store, blob, check\)\);/);
+    assert.match(root, /private CefLibraryCommitResult CommitInstalledCore\([\s\S]*?RequireServiceIdentity\(\);\s*return CommitBound\([\s\S]*?RecoveryJournalLease.OpenInstalled\(store, blob, check\),\s*migration, allowedUrl\);/);
     assert.match(root, /#if VEIL_CEF_PROFILE_ACCESS_TEST\s*if \(openJournal is null\)[\s\S]*?new CefLibraryCommitTransaction\(\).Commit[\s\S]*?#endif\s*\/\/ The journal lease[\s\S]*?if \(openJournal is null\) throw[\s\S]*?using var journal = openJournal\(Current\);[\s\S]*?var expected = ReadAnchor\(\);[\s\S]*?new CefLibraryJournalCommit\(\).Run/);
     assert.match(root, /CefLibraryJournalCommitResult.CommittedRecoveryRequired => CefLibraryCommitResult.CommittedRecoveryRequired/);
     assert.match(registered, /receipt = root.CommitInstalled[\s\S]*?catch when \(receipt is CefLibraryCommitResult.Committed or CefLibraryCommitResult.CommittedRecoveryRequired\)[\s\S]*?return CefLibraryCommitResult.CommittedRecoveryRequired/);
@@ -2598,7 +2599,9 @@ test('registered migration stays dormant and reuses the exact retained journal a
     assert.doesNotMatch(protocol, /CommitRegisteredMigration|CefMigrationWire|CommitMigration/);
     assert.match(broker, /coordinator.CommitOwnedUnderGate\(IdleOwner, current =>[\s\S]*?profile.CommitMigration\(token, migration, owned, allowedUrl!, Current\)/);
     assert.match(registered, /return token.WithLibraryAppendAccess\(profile, root.ReadAnchor\(\)[\s\S]*?root.CommitMigrationInstalled\(owned, migration, payload.Span, allowedUrl!, Current\)/);
-    assert.match(root, /CommitMigrationInstalled\([\s\S]*?RequireServiceIdentity\(\);[\s\S]*?RecoveryJournalLease.OpenInstalled\(store, blob, check\),\s*request, allowedUrl/);
+    assert.match(root, /CommitMigrationInstalled\([\s\S]*?ArgumentNullException.ThrowIfNull\(request\);\s*ArgumentNullException.ThrowIfNull\(allowedUrl\);\s*return CommitInstalledCore\(access, payload, transactionCurrent, request, allowedUrl\);/);
+    assert.match(root, /private CefLibraryCommitResult CommitInstalledCore\([\s\S]*?RequireServiceIdentity\(\);\s*return CommitBound\([\s\S]*?RecoveryJournalLease.OpenInstalled\(store, blob, check\),\s*migration, allowedUrl\);/);
+    assert.equal([...root.matchAll(/RecoveryJournalLease.OpenInstalled\(/g)].length, 3);
     assert.match(root, /using var journal = openJournal\(Current\);\s*var expected = ReadAnchor\(\);\s*using var storage = new BoundCommitStorage[\s\S]*?CefMigrationOwnedCommit.CommitBound\(migration, payload, Key, expected, blob,\s*storage, journal, allowedUrl, Current\)/);
     assert.match(owned, /journal.ReadRecord\(\)[\s\S]*?key.ReadAnchoredPayload[\s\S]*?ExecuteJournaled/);
     assert.match(fixture, /Bound migration accepted destructive append[\s\S]*?Journal bound migration commit failed[\s\S]*?Bound migration authenticated readback mismatch[\s\S]*?Fresh bound migration bypassed journal quarantine/);
