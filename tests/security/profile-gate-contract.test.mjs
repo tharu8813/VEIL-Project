@@ -2966,3 +2966,27 @@ test('independent review endpoint authenticates exact reviewer before disclosure
     assert.match(client, /!current\(\)\) return false;[\s\S]*?channel.WriteAsync\(CefMigrationReviewPeerLease.Hello\(\), timeout.Token\)[\s\S]*?if \(!current\(\)\) return false;[\s\S]*?CefMigrationReviewExchange\(\).ReceiveAsync/);
     assert.doesNotMatch(broker + protocol, /CreateReviewInstalled|CefMigrationReviewPeerLease|CefMigrationReviewClient/);
 });
+
+test('installed independent review reobserves protected pin across awaits and opens only existing reviewer signing key', async () => {
+    const trust = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationInstalledReviewTrust.cs', 'utf8');
+    const session = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewTrustSession.cs', 'utf8');
+    const registry = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryReviewerTrust.cs', 'utf8');
+    const key = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewerKey.cs', 'utf8');
+    const peer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewPeerLease.cs', 'utf8');
+    const client = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewClient.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(trust, /OpenBroker\(Func<bool> current\)[\s\S]*?using var trust = [\w.]+\.OpenMigrationInstalled\(current\);\s*return trust.ReadTrustedDigest\(\);/);
+    assert.match(trust, /OpenReviewer\(ClientIdentity owner, Func<bool> current\)[\s\S]*?using var trust = [\w.]+\.OpenMigrationReviewerInstalled\(owner, current\);\s*return trust.ReadTrustedDigest\(\);/);
+    assert.doesNotMatch(trust, /await\s+\w|Task\.Run|SetValue\(|CreateSubKey\(/);
+    assert.match(registry, /OpenMigrationReviewerInstalled\([\s\S]*?InstalledReviewerPath[\s\S]*?Native.ObserveProcess\(process.SafeHandle\)[\s\S]*?CefRecoveryAdministratorPolicy.Require\([\s\S]*?AcquireLibraryAnchor\(\)[\s\S]*?OpenCore\(RegistryHive.LocalMachine, "VEIL.CefLibraryMigrationTrust"/);
+    assert.match(session, /pin = readFresh\(\).ToArray\(\);[\s\S]*?pin.Length != 32[\s\S]*?lock \(gate\)[\s\S]*?retired \|\| busy[\s\S]*?FixedTimeEquals\(pin, observed\)[\s\S]*?return pin.ToArray\(\);[\s\S]*?catch \{ retired = true; throw; \}/);
+    assert.match(session, /public void Dispose\(\)\s*\{\s*lock \(gate\) \{ retired = true; \}/);
+    assert.match(peer, /SendInstalledAsync\([\s\S]*?Interlocked.Exchange\(ref installedAttempted, 1\)[\s\S]*?administrator is null \|\| image is null[\s\S]*?RequireMessage\(\);[\s\S]*?using var trust = CefMigrationInstalledReviewTrust.OpenBroker\(Current\);[\s\S]*?SendAsync\(expectedOwner, expectedGeneration, package, trust.ReadTrustedDigest, cancellation\)/);
+    assert.match(peer, /#if VEIL_CEF_PROFILE_ACCESS_TEST\s+internal\s+#else\s+private\s+#endif\s+async Task<CefMigrationReviewSignature\?> SendAsync/);
+    assert.match(client, /using var trust = CefMigrationInstalledReviewTrust.OpenReviewer\(owner, Current\);[\s\S]*?CefMigrationReviewerKey.SignInstalled\(package.Span, owner, generation,[\s\S]*?trust.ReadTrustedDigest, live, review, stop\)[\s\S]*?ReceiveBoundAsync\(pipe, owner, generation, trust.ReadTrustedDigest, Current, Sign, cancellation\)/);
+    assert.match(key, /SignInstalled\([\s\S]*?InstalledReviewerPath[\s\S]*?SignCore\(KeyName,/);
+    assert.match(key, /CngKey.Open\(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.None\)[\s\S]*?key.IsMachineKey \|\| key.IsEphemeral[\s\S]*?CngAlgorithm.ECDsaP256[\s\S]*?key.ExportPolicy != CngExportPolicies.None \|\| key.KeyUsage != CngKeyUsages.Signing[\s\S]*?new ECDsaCng\(key\)[\s\S]*?CefMigrationReviewSigner\(\).Sign/);
+    assert.doesNotMatch(key, /CngKey.Create\(|CngKey.Import\(|\.Delete\(|ExportECPrivateKey|ExportPkcs8PrivateKey/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationInstalledReviewTrust|CefMigrationReviewerKey|CefMigrationReviewTrustSession/);
+});
