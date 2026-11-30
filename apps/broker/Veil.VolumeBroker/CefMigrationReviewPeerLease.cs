@@ -21,7 +21,7 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
     private readonly CefRecoveryAdministratorObservation? administrator;
     private readonly FileStream? image;
     private readonly Func<bool> ownerCurrent;
-    private int attempted, retired, disposed;
+    private int attempted, installedAttempted, retired, disposed;
 
     private CefMigrationReviewPeerLease(NamedPipeServerStream pipe, SafeProcessHandle peer,
         SafeProcessHandle expectedProcess, ClientIdentity reviewer, ClientIdentity owner, Guid generation,
@@ -177,10 +177,14 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
     internal async Task<CefMigrationReviewSignature?> SendInstalledAsync(ClientIdentity expectedOwner,
         Guid expectedGeneration, ReadOnlyMemory<byte> package, CancellationToken cancellation)
     {
+        if (Interlocked.Exchange(ref installedAttempted, 1) != 0) return null;
         try
         {
             if (administrator is null || image is null || owner != expectedOwner || generation != expectedGeneration)
+            {
+                Interlocked.Exchange(ref retired, 1);
                 return null;
+            }
             bool Current() { RequireCurrent(); return !cancellation.IsCancellationRequested; }
             RequireMessage();
             using var trust = CefMigrationInstalledReviewTrust.OpenBroker(Current);
