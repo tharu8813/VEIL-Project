@@ -286,6 +286,26 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         finally { retired = true; }
     }
 
+    // Separate source-only operation. No path or token selected by a wire
+    // client. Joint source/destination review and publication are future work.
+    internal T WithLegacyMigrationSource<T>(CefProcessTokenObserver.LaunchTokenLease token,
+        Func<bool> transactionCurrent, Func<Func<Veil.Desktop.CefLibraryProjection>, T> inspect)
+    {
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                token.RequireCurrent();
+                return transactionCurrent();
+            }
+            return token.WithLibraryRecoveryToken<T>((access, checkToken) =>
+                profile.WithLegacyMigrationSource(access, () => Current() && checkToken(), inspect));
+        }
+        finally { retired = true; }
+    }
+
     // Detached, read-only evidence export. The registered profile and
     // root remain operation-local; no key or registration bytes escape.
     internal CefLibraryRecoveryReviewExport? ExportLibraryRecoveryReview(
