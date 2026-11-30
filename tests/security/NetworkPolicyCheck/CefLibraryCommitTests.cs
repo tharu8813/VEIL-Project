@@ -454,9 +454,136 @@ internal static class CefLibraryCommitTests
         Console.WriteLine("PASS: migration publication binds preview, destination and durable receipt");
     }
 
+    private static void RunMigrationWire()
+    {
+        var time = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.FromHours(9));
+        var source = new Veil.Desktop.CefLibraryProjection(
+            [new("fixture", "http://localhost:12345/bookmark", time)], [], []);
+        bool Allowed(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+            uri.Scheme == "http" && uri.Host == "localhost" && uri.Port == 12345 && uri.UserInfo.Length == 0;
+        foreach (string fault in new[] { "", "wrong-store", "wrong-anchor", "wrong-revision", "changed-payload",
+            "denied", "invalid-candidate", "stage", "anchor-refuse", "lost", "foreign-reply", "wrong-generation",
+            "truncated-reply", "extra-reply", "transport-error" })
+        {
+            var storeId = Guid.NewGuid();
+            byte[] root = RandomNumberGenerator.GetBytes(32);
+            byte[] blob = "migration-wire-fixture-root"u8.ToArray();
+            try
+            {
+                var genesis = CefLibraryAnchorState.CreateGenesis(storeId, blob);
+                using var key = CefLibraryKeyLease.Open(storeId, root, () => true);
+                var storage = new Storage(genesis, key) { Fault = fault is "stage" or "anchor-refuse" ? fault : "" };
+                var binding = new Veil.Desktop.CefMigrationDestinationBinding(0, new(0, new([], [], [])));
+                var boundary = new Veil.Desktop.CefLibraryMigrationPublication(binding, Allowed,
+                    () => storage.Anchor.Matches(genesis) ? binding : null, () => true);
+                Check(boundary.Preview(source, out var preview) == Veil.Desktop.CefMigrationPreviewStatus.Ready &&
+                    preview is not null, "wire preview refused");
+                int transports = 0;
+                var broker = new CefMigrationWireCommit();
+                byte[]? Transport(ReadOnlySpan<byte> metadata, ReadOnlySpan<byte> payload, Func<bool> current)
+                {
+                    transports++;
+                    var request = Veil.Shared.CefMigrationWireRequest.Parse(metadata);
+                    Check(request.MatchesPayload(payload) && request.Generation == 0 && request.Revision == 0,
+                        "wire request mismatch");
+                    var detached = metadata.ToArray();
+                    detached[0] ^= 1;
+                    Check(request.CopyRecord().SequenceEqual(metadata.ToArray()), "request aliases input");
+                    if (fault == "transport-error") throw new IOException("transport failed");
+                    byte[] candidate = payload.ToArray();
+                    try
+                    {
+                        if (fault == "changed-payload") candidate[0] ^= 1;
+                        bool Validate(ReadOnlySpan<byte> bytes, ulong revision)
+                        {
+                            if (fault == "invalid-candidate") return false;
+                            byte[] decodedBytes = bytes.ToArray();
+                            try
+                            {
+                                return Veil.Desktop.CefLibraryMigrationPayload.TryDecode(decodedBytes, Allowed, out var decoded) &&
+                                    decoded is not null && decoded.Revision == revision + 1 &&
+                                    Veil.Desktop.CefLibraryMigrationStore.SameProjection(source, decoded.Data);
+                            }
+                            finally { CryptographicOperations.ZeroMemory(decodedBytes); }
+                        }
+                        var reply = broker.Execute(request, candidate, key, genesis,
+                            fault == "wrong-revision" ? 1UL : 0UL, blob, storage, Validate,
+                            () => fault != "denied" && current());
+                        if (fault == "lost") return null;
+                        if (fault == "foreign-reply") reply[8] ^= 1;
+                        if (fault == "wrong-generation") reply[41] = 0;
+                        if (fault == "truncated-reply") return reply[..^1];
+                        if (fault == "extra-reply") return [..reply, 0];
+                        return reply;
+                    }
+                    finally { CryptographicOperations.ZeroMemory(candidate); }
+                }
+                byte[] anchor = genesis.CopyRecord();
+                if (fault == "wrong-anchor") anchor[24] ^= 1;
+                var publisher = new Veil.Desktop.CefMigrationWirePublisher(
+                    fault == "wrong-store" ? Guid.NewGuid() : storeId, anchor, binding, Transport);
+                var result = boundary.Confirm(preview!, () => source, publisher.Publish);
+                var expected = fault switch
+                {
+                    "" => Veil.Desktop.CefMigrationPublicationResult.Committed,
+                    "wrong-store" or "wrong-anchor" or "wrong-revision" or "changed-payload" or "denied" or
+                        "invalid-candidate" => Veil.Desktop.CefMigrationPublicationResult.Refused,
+                    _ => Veil.Desktop.CefMigrationPublicationResult.RecoveryRequired
+                };
+                bool anchored = fault is "" or "lost" or "foreign-reply" or "wrong-generation" or
+                    "truncated-reply" or "extra-reply";
+                Check(result == expected && transports == 1 && storage.Anchor.Generation == (anchored ? 1 : 0),
+                    "wire transaction result: " + fault);
+                Check(boundary.Confirm(preview!, () => source, publisher.Publish) ==
+                    Veil.Desktop.CefMigrationPublicationResult.Refused && transports == 1,
+                    "wire confirmation replay: " + fault);
+            }
+            finally { CryptographicOperations.ZeroMemory(root); }
+        }
+        // Exact fixed-width metadata and receipt framing, including all proper prefixes.
+        byte[] anchorRecord = CefLibraryAnchorState.CreateGenesis(Guid.NewGuid(), "wire-root"u8).CopyRecord();
+        var wire = Veil.Shared.CefMigrationWireRequest.Create(Guid.NewGuid(), new Guid(anchorRecord.AsSpan(8, 16)),
+            0, 0, anchorRecord, "payload"u8);
+        void Reject(Action action)
+        {
+            try { action(); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("malformed wire accepted");
+        }
+        var requestBytes = wire.CopyRecord();
+        for (int i = 0; i < requestBytes.Length; i++)
+            Reject(() => Veil.Shared.CefMigrationWireRequest.Parse(requestBytes[..i]));
+        Reject(() => Veil.Shared.CefMigrationWireRequest.Parse([..requestBytes, 0]));
+        var zeroNonce = requestBytes.ToArray();
+        Array.Clear(zeroNonce, 8, 16);
+        Reject(() => Veil.Shared.CefMigrationWireRequest.Parse(zeroNonce));
+        var oversized = requestBytes.ToArray();
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(oversized.AsSpan(84, 4), int.MaxValue);
+        Reject(() => Veil.Shared.CefMigrationWireRequest.Parse(oversized));
+        foreach (var status in Enum.GetValues<Veil.Shared.CefMigrationWireStatus>())
+        {
+            int generation = status switch
+            {
+                Veil.Shared.CefMigrationWireStatus.Refused => 0,
+                Veil.Shared.CefMigrationWireStatus.RecoveryRequired => -1,
+                _ => 1
+            };
+            var reply = new Veil.Shared.CefMigrationWireReply(status, generation);
+            var bytes = reply.Encode(wire);
+            Check(Veil.Shared.CefMigrationWireReply.Parse(wire, bytes) == reply, "wire receipt round trip");
+            for (int i = 0; i < bytes.Length; i++)
+                Reject(() => Veil.Shared.CefMigrationWireReply.Parse(wire, bytes[..i]));
+            Reject(() => Veil.Shared.CefMigrationWireReply.Parse(wire, [..bytes, 0]));
+            bytes[40] = 255;
+            Reject(() => Veil.Shared.CefMigrationWireReply.Parse(wire, bytes));
+        }
+        Console.WriteLine("PASS: detached migration wire request and exact correlated receipt");
+    }
+
     internal static void Run()
     {
         RunMigrationPayload();
+        RunMigrationWire();
         RunMigrationPublication();
         foreach (string fault in new[] { "", "deny", "stage", "revoke-stage", "publish",
             "tamper", "anchor-refuse", "false-receipt", "anchor-interrupt", "revoke-committed", "stale", "pending" })
