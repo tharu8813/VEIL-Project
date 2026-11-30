@@ -137,6 +137,25 @@ internal static class CefLibraryCommitTests
                         result.Binding.Snapshot.Revision == (fault == "genesis" ? 0UL : 7UL) &&
                         result.Binding.Snapshot.Data.Bookmarks.SequenceEqual(fault == "genesis" ?
                             Array.Empty<Veil.Desktop.PageEntry>() : new[] { entry }), "Authenticated baseline mismatch.");
+                    byte[] request = Veil.Desktop.CefMigrationBaselineWire.CreateRequest(Guid.NewGuid());
+                    byte[] frame = Veil.Desktop.CefMigrationBaselineWire.Encode(request, result);
+                    try
+                    {
+                        int headerSize = Veil.Desktop.CefMigrationBaselineWire.HeaderSize;
+                        byte[] body = frame[headerSize..];
+                        try
+                        {
+                            var decoded = Veil.Desktop.CefMigrationBaselineWire.Decode(request, frame.AsSpan(0, headerSize), body);
+                            Check(decoded.StoreId == result.StoreId &&
+                                decoded.CopyAnchor().SequenceEqual(result.CopyAnchor()) &&
+                                decoded.Binding.Generation == result.Binding.Generation &&
+                                decoded.Binding.Snapshot.Revision == result.Binding.Snapshot.Revision &&
+                                decoded.Binding.Snapshot.Data.Bookmarks.SequenceEqual(result.Binding.Snapshot.Data.Bookmarks),
+                                "Baseline wire round trip mismatch.");
+                        }
+                        finally { CryptographicOperations.ZeroMemory(body); }
+                    }
+                    finally { CryptographicOperations.ZeroMemory(frame); }
                     var copy = result.CopyAnchor(); copy[0] ^= 1;
                     Check(result.CopyAnchor().SequenceEqual(expected.CopyRecord()), "Baseline anchor was mutable.");
                 }
