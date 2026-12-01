@@ -96,6 +96,7 @@
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewSession.cs" Link="CefMigrationRecoveryReviewSession.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryConsumption.cs" Link="CefMigrationRecoveryConsumption.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReconciliation.cs" Link="CefMigrationRecoveryReconciliation.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryResumeSession.cs" Link="CefMigrationRecoveryResumeSession.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryConsumptionFile.cs" Link="CefMigrationRecoveryConsumptionFile.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewRequest.cs" Link="CefMigrationRecoveryReviewRequest.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewSigner.cs" Link="CefMigrationRecoveryReviewSigner.cs" />
