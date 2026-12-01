@@ -175,6 +175,8 @@ internal sealed class CefMigrationReviewerLaunchScope
 
     internal static bool SessionOccupied => sessions.Occupied;
 
+    internal static void RevokeSessionInstalled() => sessions.Revoke();
+
     internal static async Task<CefMigrationReviewSignature?> RunSessionInstalledAsync(ClientIdentity owner, Guid generation,
         ReadOnlyMemory<byte> package, Func<bool> ownerCurrent,
         SafeProcessHandle authorizedAdministrator, Func<bool> administratorAuthorized,
@@ -185,20 +187,21 @@ internal sealed class CefMigrationReviewerLaunchScope
         var scope = new CefMigrationReviewerLaunchScope();
         var ticket = sessions.TryStart(scope);
         if (ticket is null) return null;
-        bool drained = false;
+        bool drained = false, accepted = false;
+        CefMigrationReviewSignature? signature = null;
+        bool Current() => sessions.Current(ticket) && ownerCurrent() && sessions.Current(ticket);
         try
         {
-            var signature = await scope.RunInstalledAsync(owner, generation, package, ownerCurrent,
+            signature = await scope.RunInstalledAsync(owner, generation, package, Current,
                 authorizedAdministrator, administratorAuthorized, cancellation).ConfigureAwait(false);
             drained = !scope.CleanupPending;
-            return drained && !cancellation.IsCancellationRequested ? signature : null;
         }
         finally
         {
-            // Unexpected exceptions retain the scope too; only a later
-            // verified drain can make another launch eligible.
-            sessions.Complete(ticket, drained);
+            // Refuse revoked results, retain exceptional cleanup.
+            accepted = sessions.CompleteRun(ticket, drained);
         }
+        return accepted && !cancellation.IsCancellationRequested ? signature : null;
     }
 
     // Explicit trusted broker retry only. No new credentials or launch, and
