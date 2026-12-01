@@ -438,6 +438,43 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         finally { retired = true; }
     }
 
+
+    // Evidence and prediction are derived from one protected observation.
+    // Only detached public bytes leave the terminal profile/root lifetime.
+    internal (CefLibraryRecoveryReviewExport Library, CefMigrationTransactionMatch.CompletionPlan Plan)? ExportMigrationCompletion(
+        CefProcessTokenObserver.LaunchTokenLease token, Func<bool> transactionCurrent, CefMigrationBoundClaim claim)
+    {
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                token.RequireCurrent();
+                return transactionCurrent();
+            }
+            if (!Current()) return null;
+            using var library = CefLibraryRegistrationLease.OpenInstalled(volumeId, volumeGuid, registeredRoot, Current);
+            using var root = library.OpenExistingRoot();
+            byte[] registrationBytes = library.CopyRecoveryRegistration();
+            return token.WithLibraryRecoveryToken<(CefLibraryRecoveryReviewExport Library, CefMigrationTransactionMatch.CompletionPlan Plan)?>((access, checkToken) =>
+            {
+                bool Bound()
+                {
+                    if (!Current() || !checkToken()) return false;
+                    library.RequireCurrent();
+                    return Current() && checkToken();
+                }
+                var plan = root.InspectMigrationCompletionInstalled(profile, access, Bound, claim);
+                if (plan is null || !Bound()) return null;
+                var evidence = new CefLibraryRecoveryEvidence(plan.Store, CefLibraryRecoveryDisposition.ArmedAnchored, plan.ArmedFingerprint);
+                var record = CefLibraryRecoveryReviewExport.Create(evidence, registrationBytes);
+                return Bound() ? (record, plan) : null;
+            });
+        }
+        finally { retired = true; }
+    }
+
     // Registered recovery is terminal for this profile lifetime, including
     // refusal. Both registrations and the duplicate token remain pinned.
     internal CefLibraryRecoveryFinalizationResult FinalizeLibraryRecovery(
