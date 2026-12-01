@@ -3164,3 +3164,21 @@ test('broker review revocation and drain are wired without activating review IPC
     assert.doesNotMatch(protocol, /CefMigrationReviewerLaunchScope|RunSessionInstalledAsync|TryDrainPendingInstalled/);
     assert.doesNotMatch(broker, /RunSessionInstalledAsync/);
 });
+
+test('reviewed migration publication reopens exact joint custody and preserves uncertain outcome', async () => {
+    const review = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewPublication.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(review, /Interlocked.Exchange\(ref attempted, 1\)/);
+    assert.match(review, /owned = candidate.ToArray\(\);\s*review = package.ToArray\(\);[\s\S]*?CefMigrationReviewExport.Read\(review, owner, generation, DateTimeOffset.UtcNow\)/);
+    assert.match(review, /request.CopyRecord\(\).AsSpan\(\).SequenceEqual\(material.Request.CopyRecord\(\)\)[\s\S]*?request.MatchesPayload\(owned\)[\s\S]*?exactProof.Approval.AsSpan\(\).SequenceEqual\(material.Approval.CopyRecord\(\)\)/);
+    assert.match(review, /observeFresh\(observe =>[\s\S]*?Matches\(material, observe\(\)\)[\s\S]*?bool Exact\(\)[\s\S]*?_ = observe\(\);[\s\S]*?material.Approval.Matches/);
+    assert.match(review, /receipt = uncertain;\s*receipt = publish\(issuer, owned, exactProof, Exact\);/);
+    assert.match(review, /if \(result != receipt\) return invoked \? uncertain : refused;[\s\S]*?return receipt == refused \? refused : uncertain;/);
+    assert.match(review, /Same\(reviewed.Baseline, baseline.Binding.Snapshot\)[\s\S]*?Same\(new\(0, reviewed.Source\), new\(0, fresh.Source\)\)/);
+    assert.match(review, /ZeroMemory\(owned\)[\s\S]*?ZeroMemory\(review\)/);
+    assert.match(registered, /PublishReviewedMigration\([\s\S]*?CefMigrationApprovalLease.RequireService\(\);[\s\S]*?token.VerifiedMigrationOwner\(\)[\s\S]*?new CefMigrationReviewPublication\(\).Run[\s\S]*?inspect => WithMigrationObservations\(token, Current, inspect\)[\s\S]*?new CefMigrationApprovalPublisher\(\).PublishInstalled\(/);
+    assert.doesNotMatch(review, /File\.|Registry\.|await |Task.Run\(/);
+    assert.doesNotMatch(broker + protocol, /PublishReviewedMigration|CefMigrationReviewPublication/);
+});
