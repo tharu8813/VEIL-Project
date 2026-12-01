@@ -47,8 +47,14 @@ internal sealed class CefMigrationReviewClient
                 Task<CefMigrationReviewSignature?> Sign(ReadOnlyMemory<byte> package, Func<bool> live, CancellationToken token) =>
                     Task.FromResult(CefMigrationReviewerKey.SignInstalled(package.Span, owner, generation,
                         trust.ReadTrustedDigest, live, material => review(material, token), token));
-                return await new CefMigrationReviewExchange().ReceiveAsync(channel, owner, generation,
-                    trust.ReadTrustedDigest, Current, Sign, stop).ConfigureAwait(false);
+                if (!await new CefMigrationReviewExchange().ReceiveAsync(channel, owner, generation,
+                    trust.ReadTrustedDigest, Current, Sign, stop).ConfigureAwait(false)) return false;
+                // The broker must verify the response while this process is
+                // still live. This marker acknowledges transport only.
+                using var completion = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                completion.CancelAfter(TimeSpan.FromSeconds(5));
+                return await CefMigrationReviewCompletion.ReadAsync(channel, Current,
+                    completion.Token).ConfigureAwait(false);
             }, cancellation).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
