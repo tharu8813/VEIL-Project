@@ -133,6 +133,6 @@ internal static class CefMigrationRecoveryObservationTests
             }
             finally { Directory.Delete(directory, true); }
         }
-        Console.WriteLine("PASS: read-only migration recovery evidence (25 scenarios)");
+        Console.WriteLine("PASS: read-only migration recovery evidence (27 scenarios)");
     }
 }
