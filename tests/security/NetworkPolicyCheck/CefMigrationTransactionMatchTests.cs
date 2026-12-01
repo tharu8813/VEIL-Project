@@ -25,6 +25,12 @@ internal static class CefMigrationTransactionMatchTests
         }
     }
 
+    private sealed class Clock(DateTimeOffset now) : TimeProvider
+    {
+        internal DateTimeOffset Now = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
     private static void Check(bool ok, string message)
     {
         if (!ok) throw new InvalidOperationException(message);
@@ -117,6 +123,7 @@ internal static class CefMigrationTransactionMatchTests
                     var actual = CefLibraryRecoveryInspector.Inspect(cleanKey, store, root, clean, () => true);
                     Check(actual?.Disposition == CefLibraryRecoveryDisposition.Clean &&
                         plan.CleanFingerprint.SequenceEqual(actual.CopyFingerprint()), "Predicted clean fingerprint mismatch.");
+                    if (mode == "valid") TestCompletionAuthorization(owner, store, approval, claim, result!, plan);
                 }
             }
         }
@@ -129,5 +136,69 @@ internal static class CefMigrationTransactionMatchTests
             CryptographicOperations.ZeroMemory(destructive);
         }
         Console.WriteLine("PASS: exact anchored migration transaction correlation and read-only completion prediction (14 scenarios each)");
+    }
+
+    private static void TestCompletionAuthorization(ClientIdentity owner, Guid store, CefMigrationApproval approval,
+        CefMigrationBoundClaim claim, CefLibraryRecoveryEvidence armed, CefMigrationTransactionMatch.CompletionPlan plan)
+    {
+        Guid generation = Guid.NewGuid();
+        var matched = CefMigrationMatchedRecoveryEvidence.Create(
+            CefMigrationRecoveryEvidence.Create(CefMigrationRecoveryDisposition.BoundClaimed, approval.CopyRecord(), claim.CopyRecord()),
+            CefLibraryRecoveryReviewExport.Create(armed, [1]));
+        var observation = new CefMigrationCompletionObservation(matched, plan);
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var foreign = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] key = signer.ExportSubjectPublicKeyInfo(), pin = SHA256.HashData(key);
+        var now = DateTimeOffset.UnixEpoch.AddDays(20000);
+        byte[] Sign(byte[] message) => signer.SignData(message, HashAlgorithmName.SHA256,
+            DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        var originalRequest = CefMigrationRecoveryReviewRequest.Create(matched, RandomNumberGenerator.GetBytes(32), now.AddMinutes(-10));
+        byte[] decision = originalRequest.CreateDecision();
+        var original = CefMigrationRecoveryConsumedRecord.Create(originalRequest.CopyRecord(), decision,
+            Sign(CefMigrationSignedRecoveryDecision.SigningMessage(decision)), key);
+        var resume = CefMigrationRecoveryResumeSession.Begin(owner, Guid.NewGuid(), store, () => original,
+            () => pin, () => true, new Clock(now.AddMinutes(-5))) ?? throw new InvalidOperationException("Fixture resume missing.");
+        var intent = CefMigrationRecoveryResumeIntent.Create(resume.CopyReviewPackage(),
+            Sign(CefMigrationRecoveryResumeSession.SigningMessage(resume.CopyRequest())), key);
+        var anotherResume = CefMigrationRecoveryResumeSession.Begin(owner, Guid.NewGuid(), store, () => original,
+            () => pin, () => true, new Clock(now.AddMinutes(-5))) ?? throw new InvalidOperationException("Fixture alternate resume missing.");
+        var anotherIntent = CefMigrationRecoveryResumeIntent.Create(anotherResume.CopyReviewPackage(),
+            Sign(CefMigrationRecoveryResumeSession.SigningMessage(anotherResume.CopyRequest())), key);
+        foreach (string mode in new[] { "valid", "wrong-generation", "wrong-request", "wrong-key", "wrong-pin",
+            "old-domain", "bad-signature", "wrong-intent", "changed-plan", "changed-journal", "late-change",
+            "expired", "revoked", "missing-observation" })
+        {
+            var clock = new Clock(now);
+            var session = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, original,
+                () => observation, () => pin, () => true, clock) ?? throw new InvalidOperationException("Fixture completion challenge missing.");
+            byte[] request = session.CopyRequest();
+            byte[] signature = Sign(mode == "old-domain" ? CefMigrationRecoveryResumeSession.SigningMessage(resume.CopyRequest()) :
+                CefMigrationCompletionAuthorization.SigningMessage(request));
+            if (mode == "bad-signature") signature[0] ^= 1;
+            if (mode == "wrong-request") request[104] ^= 1;
+            if (mode == "expired") clock.Now = now.AddMinutes(2);
+            byte[] changed = plan.CleanFingerprint.ToArray(); changed[0] ^= 1;
+            int samples = 0;
+            CefMigrationCompletionObservation? Observe()
+            {
+                samples++;
+                if (mode == "missing-observation") return null;
+                if (mode == "changed-plan" || (mode == "late-change" && samples > 4))
+                    return observation with { Plan = plan with { CleanFingerprint = changed } };
+                if (mode == "changed-journal") return observation with { Plan = plan with { AfterJournal = plan.BeforeJournal } };
+                return observation;
+            }
+            bool result = session.VerifyOnce(owner, mode == "wrong-generation" ? Guid.NewGuid() : generation,
+                mode == "wrong-intent" ? anotherIntent : intent, original, request, signature,
+                mode == "wrong-key" ? foreign.ExportSubjectPublicKeyInfo() : key,
+                Observe, () => mode == "wrong-pin" ? new byte[32] : pin, () => mode != "revoked");
+            Check(result == (mode == "valid"), "Completion authorization: " + mode);
+            Check(!session.VerifyOnce(owner, generation, intent, original, request, signature, key,
+                () => observation, () => pin, () => true), "Completion authorization replay.");
+        }
+        Check(CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, original,
+            () => observation with { Plan = plan with { ArmedFingerprint = new byte[32] } },
+            () => pin, () => true) is null, "Unmatched completion plan admitted.");
+        Console.WriteLine("PASS: exact completion authorization (15 scenarios; no mutation permit)");
     }
 }
