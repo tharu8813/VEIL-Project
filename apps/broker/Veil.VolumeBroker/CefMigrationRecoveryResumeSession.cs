@@ -5,6 +5,49 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Veil.VolumeBroker;
 
+// Public, detached resumption intent. Parsing is not authorization and the
+// record cannot grant a recovery write permit after a restart.
+internal sealed class CefMigrationRecoveryResumeIntent
+{
+    private const int SignatureOffset = 8 + CefMigrationRecoveryResumeReview.Size;
+    private const int KeyOffset = SignatureOffset + CefMigrationSignedRecoveryDecision.SignatureSize;
+    internal const int Size = KeyOffset + CefMigrationSignedRecoveryDecision.PublicKeySize;
+    private readonly byte[] record;
+    private CefMigrationRecoveryResumeIntent(byte[] record) => this.record = record;
+    internal byte[] CopyRecord() => record.ToArray();
+    internal CefMigrationRecoveryResumeReview Review =>
+        CefMigrationRecoveryResumeReview.Parse(record.AsSpan(8, CefMigrationRecoveryResumeReview.Size));
+    internal byte[] CopySignature() => record.AsSpan(SignatureOffset, CefMigrationSignedRecoveryDecision.SignatureSize).ToArray();
+    internal byte[] CopyPublicKey() => record.AsSpan(KeyOffset).ToArray();
+
+    internal static CefMigrationRecoveryResumeIntent Create(ReadOnlySpan<byte> package,
+        ReadOnlySpan<byte> signature, ReadOnlySpan<byte> key)
+    {
+        if (package.Length != CefMigrationRecoveryResumeReview.Size ||
+            signature.Length != CefMigrationSignedRecoveryDecision.SignatureSize ||
+            key.Length != CefMigrationSignedRecoveryDecision.PublicKeySize)
+            throw new InvalidDataException("Invalid resumption intent size.");
+        byte[] bytes = new byte[Size];
+        "VEILMRI1"u8.CopyTo(bytes);
+        package.CopyTo(bytes.AsSpan(8));
+        signature.CopyTo(bytes.AsSpan(SignatureOffset));
+        key.CopyTo(bytes.AsSpan(KeyOffset));
+        return Parse(bytes);
+    }
+
+    internal static CefMigrationRecoveryResumeIntent Parse(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != Size) throw new InvalidDataException("Invalid resumption intent size.");
+        byte[] owned = bytes.ToArray();
+        if (!owned.AsSpan(0, 8).SequenceEqual("VEILMRI1"u8))
+            throw new InvalidDataException("Invalid resumption intent domain.");
+        var result = new CefMigrationRecoveryResumeIntent(owned);
+        if (!CryptographicOperations.FixedTimeEquals(result.Review.Proof.CopyPublicKey(), result.CopyPublicKey()))
+            throw new InvalidDataException("Resumption key differs from historical proof.");
+        return result;
+    }
+}
+
 // A separate, fresh authorization to plan resumption of an already anchored
 // recovery. It is not a write permit and cannot clear the consumed slot.
 internal sealed class CefMigrationRecoveryResumeSession
@@ -76,7 +119,8 @@ internal sealed class CefMigrationRecoveryResumeSession
 
     internal bool VerifyOnce(ClientIdentity expectedOwner, Guid expectedGeneration,
         ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
-        Func<CefMigrationRecoveryConsumedRecord?> observeVerified, Func<byte[]> observePin, Func<bool> current)
+        Func<CefMigrationRecoveryConsumedRecord?> observeVerified, Func<byte[]> observePin, Func<bool> current,
+        Func<CefMigrationRecoveryResumeIntent, Func<bool>, bool>? persist = null)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return false;
         try
@@ -100,15 +144,54 @@ internal sealed class CefMigrationRecoveryResumeSession
                 !key.AsSpan().SequenceEqual(verifier.ExportSubjectPublicKeyInfo()) ||
                 !verifier.VerifyData(SigningMessage(exact), signed, HashAlgorithmName.SHA256,
                     DSASignatureFormat.IeeeP1363FixedFieldConcatenation)) return false;
-            return Trusted() && Same() && Trusted() && Current();
+            if (persist is null) return Trusted() && Same() && Trusted() && Current();
+            int thread = Environment.CurrentManagedThreadId;
+            bool active = true, failed = false;
+            bool Guard()
+            {
+                if (!active || failed || Environment.CurrentManagedThreadId != thread) return false;
+                try
+                {
+                    if (Trusted() && Same() && Trusted() && Current()) return true;
+                }
+                catch (Exception error) when (error is not OutOfMemoryException) { }
+                failed = true;
+                return false;
+            }
+            try
+            {
+                if (!Guard()) return false;
+                var intent = CefMigrationRecoveryResumeIntent.Create(CopyReviewPackage(), signed, key);
+                return Guard() && persist(intent, Guard) && Guard();
+            }
+            finally { active = false; }
         }
         catch (Exception error) when (error is not OutOfMemoryException) { return false; }
+    }
+    // Any ambiguous persistence outcome remains quarantined. A successful
+    // receipt describes only the intent, never authorization to mutate data.
+    internal CefMigrationRecoveryConsumptionResult RecordOnce(ClientIdentity expectedOwner, Guid expectedGeneration,
+        ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
+        Func<CefMigrationRecoveryConsumedRecord?> observeVerified, Func<byte[]> observePin, Func<bool> current,
+        Func<CefMigrationRecoveryResumeIntent, Func<bool>, CefMigrationRecoveryConsumptionResult> writer)
+    {
+        var receipt = CefMigrationRecoveryConsumptionResult.Refused;
+        bool accepted = VerifyOnce(expectedOwner, expectedGeneration, reviewed, signature, publicKey,
+            observeVerified, observePin, current, (intent, guard) =>
+            {
+                receipt = CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
+                receipt = writer(intent, guard);
+                return receipt == CefMigrationRecoveryConsumptionResult.Consumed;
+            });
+        if (receipt == CefMigrationRecoveryConsumptionResult.Consumed && !accepted)
+            return CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
+        return receipt;
     }
 }
 
 #if VEIL_CEF_BROKER || VEIL_CEF_PROFILE_ACCESS_TEST
 // Dormant adapter. All calls are synchronous under retained broker serial;
-// actual signing UI/transport and durable resumption consumption are absent.
+// actual signing UI/transport and recovery execution remain absent.
 internal sealed class CefInstalledMigrationRecoveryResumeSession
 {
     private readonly CefMigrationRecoveryResumeSession session;
@@ -192,5 +275,22 @@ internal sealed class CefInstalledMigrationRecoveryResumeSession
             () => Observe(store, owner, token, administratorProcess, administrator, Current, administratorCurrent, openProfile, cancellation),
             Pin, Current);
     }
+    internal CefMigrationRecoveryConsumptionResult RecordInstalledIntent(ClientIdentity owner, Guid generation,
+        ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
+        CefProcessTokenObserver.LaunchTokenLease token, SafeProcessHandle administratorProcess,
+        Func<bool> ownerCurrent, Func<bool> administratorCurrent,
+        Func<Func<bool>, CefRegisteredProfileLease> openProfile, CancellationToken cancellation = default)
+    {
+        bool Current() => Bound(owner, token, administratorProcess, administrator, ownerCurrent, administratorCurrent, cancellation);
+        byte[] Pin()
+        {
+            using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationRecoveryInstalled(Current);
+            return trust.ReadTrustedDigest();
+        }
+        return session.RecordOnce(owner, generation, reviewed, signature, publicKey,
+            () => Observe(store, owner, token, administratorProcess, administrator, Current, administratorCurrent, openProfile, cancellation),
+            Pin, Current, CefMigrationRecoveryResumeIntentFile.Persist);
+    }
+
 }
 #endif
