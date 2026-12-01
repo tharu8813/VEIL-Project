@@ -211,6 +211,80 @@ internal static class CefMigrationRecoveryResumeIntentFile
     }
 #endif
 
+    internal static CefMigrationRecoveryReconciliationResult InspectIntentInstalled(Func<bool> current,
+        Func<CefMigrationRecoveryResumeIntent, Func<bool>, bool> inspect)
+    {
+        CefMigrationApprovalLease.RequireService();
+        return InspectCore(InstalledDirectory, current, inspect, CefMigrationApprovalLease.RequireService, null);
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal static CefMigrationRecoveryReconciliationResult InspectIntentFixture(string directory, Func<bool> current,
+        Func<CefMigrationRecoveryResumeIntent, Func<bool>, bool> inspect, SecurityIdentifier sid)
+    {
+        void Identity()
+        {
+            using var impersonated = WindowsIdentity.GetCurrent(true);
+            using var identity = WindowsIdentity.GetCurrent();
+            if (impersonated is not null || !sid.Equals(identity.User))
+                throw new UnauthorizedAccessException("Fixture resumption intent identity required.");
+        }
+        return InspectCore(directory, current, inspect, Identity, sid);
+    }
+#endif
+
+    private static CefMigrationRecoveryReconciliationResult InspectCore(string directory, Func<bool> current,
+        Func<CefMigrationRecoveryResumeIntent, Func<bool>, bool> inspect, Action identity, SecurityIdentifier? sid)
+    {
+        var unresolved = CefMigrationRecoveryReconciliationResult.Unresolved;
+        try
+        {
+            identity();
+            if (!current()) return unresolved;
+            using var pins = CefMigrationApprovalPublisher.DirectoryPins.Open(directory, sid);
+            string[] names = Inventory(directory, pins);
+            if (names.Length == 0)
+            {
+                identity();
+                return current() && Inventory(directory, pins).Length == 0 && current()
+                    ? CefMigrationRecoveryReconciliationResult.Empty : unresolved;
+            }
+            if (!names.SequenceEqual(new[] { Name }, StringComparer.Ordinal)) return unresolved;
+            string path = Path.Combine(directory, Name);
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] exact = CefMigrationApprovalLease.ReadExact(file, path, CefMigrationRecoveryResumeIntent.Size, sid);
+            var proof = CefMigrationRecoveryResumeIntent.Parse(exact);
+            int thread = Environment.CurrentManagedThreadId;
+            bool active = true, failed = false;
+            bool Retained()
+            {
+                if (!active || failed || Environment.CurrentManagedThreadId != thread) return false;
+                try
+                {
+                    identity();
+                    if (current() && Inventory(directory, pins).SequenceEqual(names, StringComparer.Ordinal) &&
+                        CryptographicOperations.FixedTimeEquals(exact,
+                            CefMigrationApprovalLease.ReadExact(file, path, exact.Length, sid)) && current())
+                    {
+                        identity();
+                        if (Inventory(directory, pins).SequenceEqual(names, StringComparer.Ordinal) && current())
+                            return true;
+                    }
+                }
+                catch (Exception error) when (error is not OutOfMemoryException) { }
+                failed = true;
+                return false;
+            }
+            try
+            {
+                return Retained() && inspect(proof, Retained) && Retained()
+                    ? CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature : unresolved;
+            }
+            finally { active = false; }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return unresolved; }
+    }
+
     private static string[] Inventory(string directory, CefMigrationApprovalPublisher.DirectoryPins pins)
     {
         pins.RequireCurrent();
