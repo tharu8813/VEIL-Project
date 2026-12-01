@@ -764,7 +764,7 @@ test('diagnostic retirement latches relock until drain and exact non-forced lock
     const relock = broker.slice(broker.indexOf('private bool TryCompleteDiagnosticRelock()'), broker.indexOf('private async Task RetryCefStopsAsync()'));
     assert.match(relock, /authenticatedGeneration is null && !diagnosticSession\.Occupied &&\s*unresolvedCefStops\.Count == 0 && pendingCefChild is null && completedPreflight is null/);
     assert.match(relock, /if \(!Registered\(status\)\) return false;\s*if \(status\.Unlocked && backend\.Lock\(\) != LockResult\.Locked\) return false;\s*status = backend\.Status\(\);\s*return Registered\(status\) && !status\.Unlocked && status\.ReadyToUnlock/);
-    assert.match(broker, /CefStopRetryPolicy.TryAttempt\(RetryUnresolvedCefStops,\s*\(\) => TryCompleteDiagnosticRelock\(\)\);[\s\S]*?diagnosticRelock\.Pending;[\s\S]*?CefStopRetryPolicy.ShouldContinue\(attempt, 30, pending, failure\)/);
+    assert.match(broker, /CefStopRetryPolicy.TryAttempt\(RetryUnresolvedCefStops,\s*\(\) => TryCompleteDiagnosticRelock\(\)\);[\s\S]*?diagnosticRelock\.Pending \|\|\s*CefMigrationReviewerLaunchScope\.SessionOccupied;[\s\S]*?CefStopRetryPolicy.ShouldContinue\(attempt, 30, pending, failure\)/);
     assert.match(broker, /diagnosticRelock\.Pending && request\.Command != BrokerCommand\.Status\)\s*return Protocol\.Error\("LockRefused"\);/);
     assert.match(policy, /!ReferenceEquals\(generation, currentGeneration\) \|\| !cleanupConfirmed\)\s*return false;\s*if \(!lockAndVerify\(\)\) return false;\s*Pending = false/);
 });
