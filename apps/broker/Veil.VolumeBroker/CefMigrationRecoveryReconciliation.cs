@@ -203,4 +203,47 @@ internal static class CefMigrationCompletionReconciliation
         }
         catch (Exception error) when (error is not OutOfMemoryException) { return unresolved; }
     }
+
+#if VEIL_CEF_BROKER || VEIL_CEF_PROFILE_ACCESS_TEST
+    // All three protected files stay retained through repeated installed
+    // observations. Caller retains broker serialization and owner/admin
+    // custody; this adapter does not expose a product endpoint.
+    internal static CefMigrationCompletionRestartState ClassifyInstalled(Guid expectedStore, ClientIdentity owner,
+        CefProcessTokenObserver.LaunchTokenLease token, SafeProcessHandle administratorProcess,
+        CefRecoveryAdministratorObservation administrator, Func<bool> ownerCurrent,
+        Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        var unresolved = CefMigrationCompletionRestartState.Unresolved;
+        try
+        {
+            bool Current()
+            {
+                if (cancellation.IsCancellationRequested || !ownerCurrent() || !administratorCurrent()) return false;
+                CefMigrationApprovalLease.RequireService();
+                token.RequireCurrent();
+                if (token.VerifiedMigrationOwner() != owner) return false;
+                CefRecoveryAdministratorPolicy.RequireSame(administrator,
+                    CefProcessTokenObserver.ObserveReviewAdministratorPrimary(administratorProcess, administrator.Identity), owner);
+                return ownerCurrent() && administratorCurrent() && !cancellation.IsCancellationRequested;
+            }
+            if (expectedStore == Guid.Empty || !Current()) return unresolved;
+            using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationRecoveryInstalled(Current);
+            var result = unresolved;
+            var read = CefMigrationCompletionExecutionFile.InspectExecutionInstalled(Current, (execution, retainedExecution) =>
+                CefMigrationRecoveryResumeIntentFile.InspectIntentInstalled(retainedExecution, (intent, retainedIntent) =>
+                    CefMigrationRecoveryConsumptionFile.InspectInstalled(retainedIntent, (proof, retainedAll) =>
+                    {
+                        result = Classify(execution, intent, proof, expectedStore,
+                            () => CefMigrationJointRecoveryObservation.ReadRestartInstalled(expectedStore, owner, token,
+                                administratorProcess, administrator, retainedAll, administratorCurrent, openProfile,
+                                execution.Review.Observation.Plan, cancellation), trust.ReadTrustedDigest, retainedAll);
+                        return result != unresolved && retainedAll();
+                    }) == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature)
+                == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature);
+            return read == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature && Current() ? result : unresolved;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return unresolved; }
+    }
+#endif
 }
