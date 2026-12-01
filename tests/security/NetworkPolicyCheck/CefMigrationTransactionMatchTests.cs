@@ -123,7 +123,7 @@ internal static class CefMigrationTransactionMatchTests
                     var actual = CefLibraryRecoveryInspector.Inspect(cleanKey, store, root, clean, () => true);
                     Check(actual?.Disposition == CefLibraryRecoveryDisposition.Clean &&
                         plan.CleanFingerprint.SequenceEqual(actual.CopyFingerprint()), "Predicted clean fingerprint mismatch.");
-                    if (mode == "valid") TestCompletionAuthorization(owner, store, approval, claim, result!, plan);
+                    if (mode == "valid") TestCompletionAuthorization(owner, store, approval, claim, result!, plan, secret, root, data);
                 }
             }
         }
@@ -139,7 +139,8 @@ internal static class CefMigrationTransactionMatchTests
     }
 
     private static void TestCompletionAuthorization(ClientIdentity owner, Guid store, CefMigrationApproval approval,
-        CefMigrationBoundClaim claim, CefLibraryRecoveryEvidence armed, CefMigrationTransactionMatch.CompletionPlan plan)
+        CefMigrationBoundClaim claim, CefLibraryRecoveryEvidence armed, CefMigrationTransactionMatch.CompletionPlan plan,
+        byte[] secret, byte[] root, Storage originalStorage)
     {
         Guid generation = Guid.NewGuid();
         var matched = CefMigrationMatchedRecoveryEvidence.Create(
@@ -342,6 +343,82 @@ internal static class CefMigrationTransactionMatchTests
                 "Completion execution replay admitted.");
         }
         Console.WriteLine("PASS: exact guarded completion execution record (11 scenarios)");
+
+        var historicalClock = new Clock(now);
+        var historicalSession = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, original,
+            () => observation, () => pin, () => true, historicalClock)
+            ?? throw new InvalidOperationException("Fixture historical completion missing.");
+        var historicalRequest = historicalSession.CopyRequest();
+        byte[] historicalSignature = Sign(CefMigrationCompletionAuthorization.SigningMessage(historicalRequest));
+        var executionRecord = CefMigrationCompletionExecutionRecord.Create(historicalSession.CopyReviewPackage(),
+            historicalSignature, key);
+        historicalClock.Now = now.AddDays(1);
+        Check(!CefMigrationCompletionReview.Parse(historicalSession.CopyReviewPackage()).Fresh(historicalClock.Now),
+            "Historical fixture not expired.");
+        foreach (string mode in new[] { "restart-armed", "restart-clean", "restart-bad-signature", "restart-wrong-intent",
+            "restart-pin", "restart-wrong-store", "restart-wrong-journal", "restart-wrong-anchor", "restart-corrupt",
+            "restart-extra-file", "restart-revoked", "restart-state-change", "restart-registration", "restart-changed-read",
+            "restart-missing-observation", "restart-pin-rotation" })
+        {
+            bool armedState = mode == "restart-armed";
+            byte[] actualJournal = (armedState ? plan.BeforeJournal : plan.AfterJournal).ToArray();
+            if (mode == "restart-wrong-journal") actualJournal[0] ^= 1;
+            var actualAnchor = mode == "restart-wrong-anchor"
+                ? CefLibraryRecoveryJournalRecord.Parse(plan.BeforeJournal).Anchor : originalStorage.Anchor;
+            var storage = new Storage(actualAnchor, actualJournal);
+            foreach (var entry in originalStorage.Entries) storage.Entries.Add(entry.Key, entry.Value.ToArray());
+            if (mode == "restart-corrupt") storage.Entries.Values.Last()[0] ^= 1;
+            if (mode == "restart-extra-file") storage.Entries.Add("unexpected", [1]);
+            if (mode == "restart-changed-read") storage.Override = (name, bytes) =>
+            {
+                if (storage.Reads == 5) bytes[0] ^= 1;
+                return bytes;
+            };
+            var entriesBefore = storage.Entries.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray());
+            var observedRecord = executionRecord;
+            if (mode == "restart-bad-signature")
+            {
+                byte[] invalid = historicalSignature.ToArray(); invalid[0] ^= 1;
+                observedRecord = CefMigrationCompletionExecutionRecord.Create(historicalSession.CopyReviewPackage(), invalid, key);
+            }
+            int samples = 0;
+            CefMigrationCompletionRestartEvidence? ObserveRestart()
+            {
+                samples++;
+                if (mode == "restart-missing-observation") return null;
+                using var reopenedKey = CefLibraryKeyLease.Open(store, secret, () => true);
+                var actual = CefMigrationTransactionMatch.ObserveRestart(claim, reopenedKey, store, root, storage, plan,
+                    () => mode != "restart-revoked");
+                if (actual is null) return null;
+                if (mode == "restart-state-change" && samples > 1)
+                    return new(CefMigrationCompletionRestartState.ArmedObserved, observation);
+                var library = CefLibraryRecoveryReviewExport.Create(new CefLibraryRecoveryEvidence(store,
+                    CefLibraryRecoveryDisposition.ArmedAnchored, actual.Plan.ArmedFingerprint),
+                    mode == "restart-registration" ? new byte[] { 2 } : new byte[] { 1 });
+                var evidence = CefMigrationMatchedRecoveryEvidence.Create(
+                    CefMigrationRecoveryEvidence.Create(CefMigrationRecoveryDisposition.BoundClaimed,
+                        approval.CopyRecord(), claim.CopyRecord()), library);
+                return new(actual.State, new(evidence, actual.Plan));
+            }
+            var result = CefMigrationCompletionReconciliation.Classify(observedRecord,
+                mode == "restart-wrong-intent" ? anotherIntent : intent, original,
+                mode == "restart-wrong-store" ? Guid.NewGuid() : store, ObserveRestart,
+                () => mode == "restart-pin" || (mode == "restart-pin-rotation" && samples > 0) ? new byte[32] : pin,
+                () => true);
+            var expected = mode switch
+            {
+                "restart-armed" => CefMigrationCompletionRestartState.ArmedObserved,
+                "restart-clean" => CefMigrationCompletionRestartState.CleanObserved,
+                _ => CefMigrationCompletionRestartState.Unresolved
+            };
+            Check(result == expected, "Historical execution restart: " + mode);
+            Check(storage.Journal.SequenceEqual(actualJournal) && storage.Anchor.Matches(actualAnchor) &&
+                storage.Entries.Count == entriesBefore.Count &&
+                entriesBefore.All(pair => storage.Entries[pair.Key].SequenceEqual(pair.Value)),
+                "Restart reconciliation modified real evidence.");
+        }
+        Console.WriteLine("PASS: historical signed execution restart classification (16 scenarios)");
+
 
 
     }
