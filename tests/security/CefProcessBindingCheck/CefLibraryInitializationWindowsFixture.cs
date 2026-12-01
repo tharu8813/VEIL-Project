@@ -422,6 +422,7 @@ internal static class CefLibraryInitializationWindowsFixture
                             var immutable = Directory.EnumerateFiles(layout.LibraryGenerationRoot).ToDictionary(p => p, File.ReadAllBytes);
                             foreach (bool invalidSignature in new[] { true, false })
                             {
+                                var elapsed = System.Diagnostics.Stopwatch.StartNew();
                                 var session = CefMigrationCompletionAuthorization.Begin(completionOwner, migrationGeneration, store,
                                     intent, oldProof, () => completionObservation, () => migrationPin, () => true)
                                     ?? throw new InvalidOperationException("Native completion session missing.");
@@ -443,9 +444,12 @@ internal static class CefLibraryInitializationWindowsFixture
                                                 () => migrationPin, bothCurrent, fixture, sid, markerDirectory);
                                             return bothCurrent();
                                         }, sid) == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature, sid);
+                                Console.WriteLine($"DIAGNOSTIC: native migration completion invalidSignature={invalidSignature}, receipt={receipt}, retained={retained}, elapsedMs={elapsed.ElapsedMilliseconds}, live={session.IsLive(completionOwner, migrationGeneration)}");
                                 Check(retained == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature &&
                                     receipt == (invalidSignature ? CefLibraryRecoveryFinalizationResult.Refused :
-                                        CefLibraryRecoveryFinalizationResult.Finalized), "Native migration journal completion receipt: " + receipt);
+                                        CefLibraryRecoveryFinalizationResult.Finalized), "Native migration journal completion receipt: " + receipt +
+                                        "; invalidSignature=" + invalidSignature + "; retained=" + retained + "; elapsedMs=" + elapsed.ElapsedMilliseconds +
+                                        "; live=" + session.IsLive(completionOwner, migrationGeneration));
                                 Check(File.Exists(Path.Combine(markerDirectory, CefMigrationCompletionExecutionFile.Name)) == !invalidSignature,
                                     "Native migration marker ordering failed.");
                                 using var observedJournal = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(
