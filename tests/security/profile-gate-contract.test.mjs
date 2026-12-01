@@ -3659,7 +3659,7 @@ test('fresh migration completion authorization is bound to retained intent and e
     assert.match(auth, /DigestPlan\([\s\S]*?FixedTimeEquals\(armed, library.CopyRecord\(\).AsSpan\(57, 32\)\)[\s\S]*?!old.Armed \|\| next.Armed[\s\S]*?old.Complete\(next.Anchor\).CopyRecord\(\)[\s\S]*?VEIL-CEF-MIGRATION-COMPLETION-PLAN-v1[\s\S]*?digest.AppendData\(after\)/);
     assert.match(auth, /FixedTimeEquals\(expectedPlan, DigestPlan\(fresh, store\)\)[\s\S]*?MatchesHistoricalIntent\(intent, original, store, Evidence, observePin, current\)/);
     assert.match(auth, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?owner == expectedOwner && generation == expectedGeneration[\s\S]*?clock.GetElapsedTime\(started\) < TimeSpan.FromMinutes\(2\)[\s\S]*?FixedTimeEquals\(request, exact\)[\s\S]*?FixedTimeEquals\(intentDigest, SHA256.HashData\(intent.CopyRecord\(\)\)\)/);
-    assert.match(auth, /bool Same\(\) => Match\(intent, original, store, planDigest, observe, observePin, Trusted\);[\s\S]*?verifier.VerifyData\(SigningMessage\(exact\), signed,[\s\S]*?return Trusted\(\) && Same\(\) && Trusted\(\) && Current\(\)/);
+    assert.match(auth, /bool Same\(\)[\s\S]*?if \(!historyVerified\)[\s\S]*?historyVerified = Match\(intent, original, store, planDigest, observe, observePin, Trusted\);[\s\S]*?FixedTimeEquals\(planDigest, DigestPlan\(fresh, store\)\)[\s\S]*?FixedTimeEquals\(original.Request.Evidence.CopyRecord\(\), fresh.Evidence.CopyRecord\(\)\)[\s\S]*?verifier.VerifyData\(SigningMessage\(exact\), signed,[\s\S]*?if \(!Trusted\(\) \|\| !Same\(\) \|\| !Trusted\(\)\) return false;[\s\S]*?return Trusted\(\) && Same\(\) && Trusted\(\) && Current\(\)/);
     assert.doesNotMatch(auth, /File.Write|File.Delete|ReplaceFlushed|AdvanceAnchor|FinalizeLibraryRecovery|SignData\(/);
     assert.doesNotMatch(broker + protocol, /CefMigrationCompletionAuthorization|VEILMFA1/);
     assert.match(fixture, /old-domain[\s\S]*?changed-plan[\s\S]*?late-change[\s\S]*?Completion authorization replay[\s\S]*?Unmatched completion plan admitted/);
@@ -3793,4 +3793,17 @@ test('installed migration execution retains all native custody and adds only exa
     assert.match(native, /scope-approval-success[\s\S]*?scope-approval-empty[\s\S]*?Retained approval bytes mismatch/);
     assert.doesNotMatch(broker + protocol, /CompleteInstalledExecution|CompleteMigrationInstalled|CefMigrationJournalCompletion/);
     requireInstalledJournalRoutes(root);
+});
+
+
+test('completion revalidates live armed evidence without recursive full plan reconstruction', async () => {
+    const execute = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationJournalCompletion.cs', 'utf8');
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const native = await readFile('tests/security/CefProcessBindingCheck/CefLibraryInitializationWindowsFixture.cs', 'utf8');
+    assert.match(execute, /authenticatedPlan = null;[\s\S]*?if \(authenticatedPlan is null\)[\s\S]*?PlanCompletion\(claim, key, store, root, storage, Current\)[\s\S]*?DigestPlan\(observation, store\)[\s\S]*?authenticatedPlan = actual;[\s\S]*?CefLibraryRecoveryInspector.Inspect\(key, store, root, storage, Current\)[\s\S]*?FixedTimeEquals\(authenticatedPlan.ArmedFingerprint, evidence.CopyFingerprint\(\)\)[\s\S]*?!JournalMatches\(plan.BeforeJournal\) \|\| !Current\(\)/);
+    assert.equal([...execute.matchAll(/CefMigrationTransactionMatch\.PlanCompletion\(/g)].length, 1);
+    assert.match(auth, /bool historyVerified = false;[\s\S]*?historyVerified = Match\(intent, original, store, planDigest, observe, observePin, Trusted\)[\s\S]*?return Trusted\(\) && observe\(\) is \{ \} fresh[\s\S]*?verifier.VerifyData\(SigningMessage\(exact\), signed,[\s\S]*?if \(!Trusted\(\) \|\| !Same\(\) \|\| !Trusted\(\)\) return false/);
+    assert.match(fixture, /journal-corrupt-during-marker[\s\S]*?journal-corrupt-before-write[\s\S]*?Invalid signature triggered generation scans[\s\S]*?Excessive repeated completion generation scans/);
+    assert.match(native, /DIAGNOSTIC: native migration completion invalidSignature=[\s\S]*?elapsedMs=[\s\S]*?live=/);
 });
