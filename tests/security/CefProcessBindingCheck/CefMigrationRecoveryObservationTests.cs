@@ -31,7 +31,7 @@ internal static class CefMigrationRecoveryObservationTests
         string fileExtra = sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid.Value + ")";
         foreach (string mode in new[] { "empty", "stage", "published", "claimed", "partial", "wrong-stage",
             "wrong-claim", "orphan-claim", "mixed", "unknown", "same-user", "token-change", "owner-revoked", "inventory-change", "bound-claim", "bound-corrupt", "bound-partial", "bound-foreign", "scope-success", "scope-legacy", "scope-empty",
-            "scope-false", "scope-inventory", "scope-revoke", "scope-throw" })
+            "scope-false", "scope-inventory", "scope-revoke", "scope-throw", "scope-approval-success", "scope-approval-empty" })
         {
             string directory = Directory.CreateTempSubdirectory("veil-migration-observation-").FullName;
             var ds = new DirectorySecurity();
@@ -53,7 +53,7 @@ internal static class CefMigrationRecoveryObservationTests
                 if (mode is "stage" or "partial" or "wrong-stage" or "mixed")
                     Add(mode == "wrong-stage" ? "library-migration-" + Guid.NewGuid().ToString("N") + ".stage" : stem + ".stage",
                         mode == "partial" ? record[..^1] : record);
-                if (mode is not ("empty" or "scope-empty" or "stage" or "partial" or "wrong-stage" or "orphan-claim" or "unknown"))
+                if (mode is not ("empty" or "scope-empty" or "scope-approval-empty" or "stage" or "partial" or "wrong-stage" or "orphan-claim" or "unknown"))
                     Add("library-migration.approval", record);
                 if (mode is "claimed" or "wrong-claim" or "orphan-claim")
                     Add(stem + ".claim", mode == "wrong-claim" ? new byte[32] : claim);
@@ -65,7 +65,7 @@ internal static class CefMigrationRecoveryObservationTests
                         "bound-partial" => bound[..^1],
                         _ => foreign
                     });
-                if (mode.StartsWith("scope-", StringComparison.Ordinal) && mode != "scope-empty")
+                if (mode.StartsWith("scope-", StringComparison.Ordinal) && mode is not ("scope-empty" or "scope-approval-empty"))
                     Add(stem + ".claim", mode == "scope-legacy" ? claim : bound);
                 if (mode == "unknown") Add("library-migration-unknown", [1]);
                 int samples = 0;
@@ -98,9 +98,14 @@ internal static class CefMigrationRecoveryObservationTests
                 }
                 var result = CefMigrationRecoveryObservation.ReadFixture(directory, owner, initial, Observe,
                     () => live && (mode != "owner-revoked" || samples == 0), sid,
-                    mode.StartsWith("scope-", StringComparison.Ordinal) ? Correlate : null);
+                    mode.StartsWith("scope-", StringComparison.Ordinal) && !mode.StartsWith("scope-approval-", StringComparison.Ordinal) ? Correlate : null,
+                    mode.StartsWith("scope-approval-", StringComparison.Ordinal) ? (observedApproval, consumed, check) =>
+                    {
+                        Check(observedApproval.CopyRecord().SequenceEqual(record), "Retained approval bytes mismatch.");
+                        return Correlate(consumed, check);
+                    } : null);
                 Check(correlations == (mode.StartsWith("scope-", StringComparison.Ordinal) &&
-                    mode is not ("scope-legacy" or "scope-empty") ? 1 : 0), "Unexpected bound scope dispatch");
+                    mode is not ("scope-legacy" or "scope-empty" or "scope-approval-empty") ? 1 : 0), "Unexpected bound scope dispatch");
                 if (retained is not null) Check(!retained(), "Bound scope authority escaped");
                 CefMigrationRecoveryDisposition? expected = mode switch
                 {
@@ -108,7 +113,7 @@ internal static class CefMigrationRecoveryObservationTests
                     "stage" => CefMigrationRecoveryDisposition.StagedOnly,
                     "published" => CefMigrationRecoveryDisposition.PublishedOnly,
                     "claimed" => CefMigrationRecoveryDisposition.Claimed,
-                    "bound-claim" or "scope-success" => CefMigrationRecoveryDisposition.BoundClaimed,
+                    "bound-claim" or "scope-success" or "scope-approval-success" => CefMigrationRecoveryDisposition.BoundClaimed,
                     _ => null
                 };
                 Check(result?.Disposition == expected, "Recovery observation: " + mode);
