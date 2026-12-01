@@ -21,7 +21,7 @@ internal sealed class CefMigrationJournalCompletion
         ICefLibraryRecoveryEvidenceStorage storage, ICefLibraryRecoveryJournalStorage journal,
         Func<CefMigrationCompletionExecutionRecord, Func<bool>, CefMigrationRecoveryConsumptionResult> persist,
         Func<Func<CefMigrationCompletionExecutionRecord, Func<bool>, bool>, bool> inspectMarker,
-        Func<byte[]> observePin, Func<bool> current)
+        Func<byte[]> observePin, Func<bool> current, bool retainedNativeMarkerCustody = false)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return CefLibraryRecoveryFinalizationResult.Refused;
         bool markerPossible = false, journalAttempted = false, finished = false;
@@ -93,7 +93,39 @@ internal sealed class CefMigrationJournalCompletion
                 {
                     markerPossible = true;
                     marker = record.CopyRecord();
-                    var result = persist(record, guard);
+                    // VerifyOnce brackets this callback with full authenticated
+                    // evidence checks. In the retained native adapter, the
+                    // immutable generation handles and journal mutex remain
+                    // held: each marker I/O boundary needs live authority,
+                    // pinned trust and the exact armed journal, not another
+                    // complete generation decryption. The generic adapter
+                    // still receives the full evidence guard.
+                    CefMigrationRecoveryConsumptionResult result;
+                    if (!retainedNativeMarkerCustody)
+                        result = persist(record, guard);
+                    else
+                    {
+                        bool activeMarker = true, markerFailed = false;
+                        bool MarkerCurrent()
+                        {
+                            if (!activeMarker || markerFailed || Environment.CurrentManagedThreadId != thread)
+                                return false;
+                            try
+                            {
+                                if (Current() && JournalMatches(plan.BeforeJournal) && Current()) return true;
+                            }
+                            catch (Exception error) when (error is not OutOfMemoryException) { }
+                            markerFailed = true;
+                            return false;
+                        }
+                        try
+                        {
+                            result = persist(record, MarkerCurrent);
+                            if (markerFailed || (result == CefMigrationRecoveryConsumptionResult.Consumed && !MarkerCurrent()))
+                                result = CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
+                        }
+                        finally { activeMarker = false; }
+                    }
                     if (result == CefMigrationRecoveryConsumptionResult.Refused) markerPossible = false;
                     return result;
                 });
