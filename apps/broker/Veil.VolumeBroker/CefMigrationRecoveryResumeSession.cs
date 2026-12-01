@@ -13,18 +13,20 @@ internal sealed class CefMigrationRecoveryResumeSession
     private readonly ClientIdentity owner;
     private readonly Guid generation, store;
     private readonly byte[] proofDigest, pin, request;
+    private readonly CefMigrationRecoveryConsumedRecord proof;
     private readonly TimeProvider clock;
     private readonly long started;
     private readonly DateTimeOffset expires;
     private int attempted;
 
     private CefMigrationRecoveryResumeSession(ClientIdentity owner, Guid generation, Guid store,
-        byte[] proofDigest, byte[] pin, TimeProvider clock)
+        CefMigrationRecoveryConsumedRecord proof, byte[] pin, TimeProvider clock)
     {
         this.owner = owner;
         this.generation = generation;
         this.store = store;
-        this.proofDigest = proofDigest;
+        this.proof = CefMigrationRecoveryConsumedRecord.Parse(proof.CopyRecord());
+        proofDigest = SHA256.HashData(this.proof.CopyRecord());
         this.pin = pin;
         this.clock = clock;
         started = clock.GetTimestamp();
@@ -39,6 +41,7 @@ internal sealed class CefMigrationRecoveryResumeSession
     }
 
     internal byte[] CopyRequest() => request.ToArray();
+    internal byte[] CopyReviewPackage() => CefMigrationRecoveryResumeReview.Create(request, proof).CopyRecord();
 
     internal static byte[] SigningMessage(ReadOnlySpan<byte> request)
     {
@@ -66,7 +69,7 @@ internal sealed class CefMigrationRecoveryResumeSession
                 observeVerified() is not { } second || second.Request.Store != store ||
                 !CryptographicOperations.FixedTimeEquals(first.CopyRecord(), second.CopyRecord()) ||
                 !CryptographicOperations.FixedTimeEquals(pin, observePin()) || !current()) return null;
-            return new(owner, generation, store, SHA256.HashData(first.CopyRecord()), pin, clock ?? TimeProvider.System);
+            return new(owner, generation, store, first, pin, clock ?? TimeProvider.System);
         }
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }
     }
@@ -121,6 +124,7 @@ internal sealed class CefInstalledMigrationRecoveryResumeSession
     }
 
     internal byte[] CopyRequest() => session.CopyRequest();
+    internal byte[] CopyReviewPackage() => session.CopyReviewPackage();
 
     private static bool Bound(ClientIdentity owner, CefProcessTokenObserver.LaunchTokenLease token,
         SafeProcessHandle administratorProcess, CefRecoveryAdministratorObservation administrator,
