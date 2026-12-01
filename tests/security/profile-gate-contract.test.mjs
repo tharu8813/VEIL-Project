@@ -3412,3 +3412,20 @@ test('durable migration claim retains exact consumed request while legacy eviden
     assert.match(recovery, /bound \? CefMigrationRecoveryDisposition.BoundClaimed :\s*claimFile is not null \? CefMigrationRecoveryDisposition.Claimed/);
     assert.match(fixture, /Foreign candidate bound to claim[\s\S]*?Corrupt bound claim accepted[\s\S]*?Malformed or legacy claim accepted as bound/);
 });
+
+
+test('migration transaction correlation requires exact anchored authenticated append and stable observations', async () => {
+    const match = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationTransactionMatch.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(match, /claim.Request[\s\S]*?request.StoreId != expectedStore[\s\S]*?CefLibraryRecoveryInspector.Inspect\(key, expectedStore, protectedRoot, observed, Current\)[\s\S]*?evidence.Disposition != CefLibraryRecoveryDisposition.ArmedAnchored/);
+    assert.match(match, /!journal.Armed \|\| !prior.IsImmediateSuccessor\(successor\)[\s\S]*?prior.Generation != request.Generation/);
+    assert.match(match, /key.ReadAnchoredPayload\(prior, protectedRoot, prefix,[\s\S]*?CefMigrationBaseline.FromAuthenticated\(expectedStore, prior.CopyRecord\(\), previous\)[\s\S]*?request.MatchesDestination\(expectedStore, prior.Generation, baseline.Binding.Snapshot.Revision,[\s\S]*?key.ReadAnchoredPayload\(successor, protectedRoot, names,[\s\S]*?request.MatchesPayload\(candidate\)[\s\S]*?CefMigrationCandidatePolicy.IsAppend/);
+    assert.match(match, /var fresh = CefLibraryRecoveryInspector.Inspect[\s\S]*?FixedTimeEquals\(evidence.CopyFingerprint\(\), fresh.CopyFingerprint\(\)\)[\s\S]*?return fresh/);
+    assert.match(match, /ZeroMemory\(previous\)[\s\S]*?ZeroMemory\(candidate\)[\s\S]*?if \(!accepted\) key.Revoke\(\)/);
+    assert.match(match, /StableStorage[\s\S]*?RequireSame\(ref anchor, value.CopyRecord\(\)\)[\s\S]*?RequireSame\(ref journal, value\)[\s\S]*?names.SequenceEqual\(value, StringComparer.Ordinal\)[\s\S]*?SHA256.HashData\(value\)[\s\S]*?FixedTimeEquals\(initial, digest\)/);
+    assert.doesNotMatch(match, /File.Delete|File.Move|ReplaceFlushed|AdvanceAnchor|ClaimInstalled|PublishInstalled|FinalizeLibraryRecovery/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationTransactionMatch/);
+    assert.match(fixture, /wrong-anchor[\s\S]*?wrong-revision[\s\S]*?wrong-payload[\s\S]*?destructive[\s\S]*?unanchored[\s\S]*?changed-read[\s\S]*?Migration transaction correlation/);
+});

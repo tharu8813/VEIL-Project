@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: MPL-2.0
+using System.Security.Cryptography;
+using Veil.Desktop;
+using Veil.Shared;
+using Veil.VolumeBroker;
+
+internal static class CefMigrationTransactionMatchTests
+{
+    private sealed class Storage(CefLibraryAnchorState anchor, byte[] journal) : ICefLibraryRecoveryEvidenceStorage
+    {
+        internal CefLibraryAnchorState Anchor = anchor;
+        internal byte[] Journal = journal;
+        internal readonly Dictionary<string, byte[]> Entries = new(StringComparer.Ordinal);
+        internal int Reads;
+        internal Func<string, byte[], byte[]>? Override;
+        public CefLibraryAnchorState ReadAnchor() => Anchor;
+        public byte[]? ReadJournal() => Journal.ToArray();
+        public IEnumerable<string> ReadNames() => Entries.Keys.Reverse();
+        public byte[]? ReadOwnedEntry(string name)
+        {
+            Reads++;
+            if (!Entries.TryGetValue(name, out var value)) return null;
+            var copy = value.ToArray();
+            return Override is null ? copy : Override(name, copy);
+        }
+    }
+
+    private static void Check(bool ok, string message)
+    {
+        if (!ok) throw new InvalidOperationException(message);
+    }
+
+    internal static void Run()
+    {
+        Guid store = Guid.NewGuid();
+        byte[] secret = RandomNumberGenerator.GetBytes(32);
+        byte[] root = "synthetic migration transaction root"u8.ToArray();
+        var owner = new ClientIdentity(101, 1, "S-1-5-21-1-2-3-1001", @"C:\fixture\owner.exe", 123);
+        var genesis = CefLibraryAnchorState.CreateGenesis(store, root);
+        byte[] Payload(ulong revision, params string[] urls) =>
+            CefLibraryMigrationPayload.Encode(new(revision, new CefLibraryProjection(
+                urls.Select(url => new PageEntry(url, url, DateTimeOffset.UnixEpoch)).ToArray(), [], [])),
+                CefMigrationUrlPolicy.Allowed);
+        var one = "https://example.invalid/one";
+        var two = "https://example.invalid/two";
+        var three = "https://example.invalid/three";
+        byte[] baseline = Payload(1, one);
+        byte[] appended = Payload(2, one, two);
+        byte[] altered = Payload(2, one, three);
+        byte[] destructive = Payload(2, two);
+        try
+        {
+            using var seed = CefLibraryKeyLease.Open(store, secret, () => true);
+            byte[] first = seed.Encode(1, genesis.CopyAnchor().Tag, baseline);
+            var prior = seed.ProposeAnchor(genesis, first);
+            var armed = CefLibraryRecoveryJournalRecord.CleanGenesis(genesis).Arm().Complete(prior).Arm();
+            foreach (string mode in new[] { "valid", "genesis", "wrong-store", "wrong-generation", "wrong-anchor",
+                "wrong-revision", "wrong-payload", "destructive", "unanchored", "clean", "stage",
+                "corrupt", "changed-read", "revoked" })
+            {
+                bool isGenesis = mode == "genesis";
+                var predecessor = isGenesis ? genesis : prior;
+                var journal = isGenesis ? CefLibraryRecoveryJournalRecord.CleanGenesis(genesis).Arm() : armed;
+                byte[] target = isGenesis ? Payload(1, two) : mode == "destructive" ? destructive : appended;
+                byte[] encoded = seed.Encode(predecessor.Generation + 1, predecessor.CopyAnchor().Tag,
+                    mode == "wrong-payload" ? altered : target);
+                var successor = seed.ProposeAnchor(predecessor, encoded);
+                var request = CefMigrationWireRequest.Create(Guid.NewGuid(), mode == "wrong-store" ? Guid.NewGuid() : store,
+                    mode == "wrong-generation" ? 0 : predecessor.Generation,
+                    mode == "wrong-revision" ? 2UL : mode == "wrong-generation" || isGenesis ? 0UL : 1UL,
+                    mode == "wrong-anchor" ? new byte[92] : predecessor.CopyRecord(), target);
+                var approval = CefMigrationApproval.Create(Guid.NewGuid(), request, owner, Guid.NewGuid(),
+                    DateTimeOffset.UtcNow.AddMinutes(-1));
+                var claim = CefMigrationBoundClaim.Create(approval, request);
+                var data = new Storage(mode is "unanchored" or "stage" ? predecessor : successor,
+                    (mode == "clean" ? journal.Complete(successor) : journal).CopyRecord());
+                if (!isGenesis) data.Entries.Add(CefLibraryGenerationCatalog.Name(1), first.ToArray());
+                string tail = CefLibraryGenerationCatalog.Name(predecessor.Generation + 1, mode == "stage");
+                data.Entries.Add(tail, encoded.ToArray());
+                if (mode == "corrupt") data.Entries[tail][0] ^= 1;
+                if (mode == "changed-read") data.Override = (name, bytes) =>
+                {
+                    // Two full initial observations each read 3 envelopes.
+                    if (data.Reads == 7) bytes[0] ^= 1;
+                    return bytes;
+                };
+                using var key = CefLibraryKeyLease.Open(store, secret, () => true);
+                var result = CefMigrationTransactionMatch.Inspect(claim, key, store, root, data,
+                    () => mode != "revoked" || data.Reads < 7);
+                bool accepted = mode is "valid" or "genesis";
+                Check((result is not null) == accepted && key.IsRevoked != accepted,
+                    "Migration transaction correlation: " + mode);
+                if (result is not null)
+                    Check(result.Store == store && result.Disposition == CefLibraryRecoveryDisposition.ArmedAnchored,
+                        "Unexpected transaction evidence");
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret);
+            CryptographicOperations.ZeroMemory(baseline);
+            CryptographicOperations.ZeroMemory(appended);
+            CryptographicOperations.ZeroMemory(altered);
+            CryptographicOperations.ZeroMemory(destructive);
+        }
+        Console.WriteLine("PASS: exact anchored migration transaction correlation (14 scenarios)");
+    }
+}
