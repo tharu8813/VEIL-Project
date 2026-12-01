@@ -8,6 +8,14 @@ namespace Veil.VolumeBroker;
 internal static class CefMigrationAdministratorRequest
 {
     internal const int Size = 8 + CefMigrationWireRequest.Size;
+    internal static byte[] Encode(CefMigrationWireRequest request)
+    {
+        byte[] frame = new byte[Size];
+        "VEILMRA1"u8.CopyTo(frame);
+        request.CopyRecord().CopyTo(frame, 8);
+        return frame;
+    }
+
     internal static CefMigrationWireRequest Parse(ReadOnlySpan<byte> frame)
     {
         if (frame.Length != Size || !frame[..8].SequenceEqual("VEILMRA1"u8))

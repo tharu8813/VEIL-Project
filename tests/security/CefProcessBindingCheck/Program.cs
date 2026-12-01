@@ -672,6 +672,7 @@ CefLibraryRecoveryClaimRegistryTests.Run();
 CefLibraryRecoveryReviewerTrustTests.Run();
 CefLibraryRecoveryPackageWindowsTests.Run();
 await CefRecoveryMaintenanceTransportTests.Run();
+await CefMigrationAdministratorTransportTests.Run();
 await CefMigrationLocalEndpointTests.Run();
 await CefMigrationReviewEndpointTests.RunAsync();
 await CefMigrationReviewerLifetimeTests.RunAsync();

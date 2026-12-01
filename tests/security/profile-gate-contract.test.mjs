@@ -3262,3 +3262,23 @@ test('migration administrator connection binds exact proposal and live retained 
     assert.doesNotMatch(protocol, /CefMigrationAdministratorConnection|CefMigrationAdministratorAdmission|CefMigrationAdministratorRequest/);
     assert.doesNotMatch(broker, /CefMigrationAdministratorConnection.OpenInstalled/);
 });
+
+
+test('administrator request has a separate dormant endpoint and exact publication receipt', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const transport = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceTransport.cs', 'utf8');
+    const client = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceClient.cs', 'utf8');
+    const wire = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationAdministratorTransport.cs', 'utf8');
+    const receipt = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationAdministratorReceipt.cs', 'utf8');
+    assert.match(transport, /AdministratorPipeName = "VEIL.VolumeBroker.LibraryMigrationAdministrator.v1"/);
+    assert.match(transport, /CreateAdministratorInstalled\(\)[\s\S]*?!identity.IsSystem[\s\S]*?return Create\(AdministratorPipeName, Descriptor\)/);
+    assert.match(client, /ConnectAdministratorInstalled\(\) =>\s*Connect\(CefRecoveryMaintenanceTransport.AdministratorPipeName\)/);
+    assert.match(wire, /new byte\[CefMigrationAdministratorRequest.Size \+ 1\][\s\S]*?count != CefMigrationAdministratorRequest.Size \|\| !pipe.IsMessageComplete[\s\S]*?CefMigrationAdministratorRequest.Parse\(exact\)/);
+    assert.match(wire, /ConnectAdministratorInstalled\(\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?ExchangeAsync\(pipe, request, server.RequireCurrent, cancellation\)/);
+    assert.match(wire, /requireServer\(\);\s*timeout.Token.ThrowIfCancellationRequested\(\);\s*attempted = true;[\s\S]*?pipe.WriteAsync[\s\S]*?CefMigrationAdministratorReceipt.Parse\(request, buffer.AsSpan\(0, count\)\);\s*requireServer\(\)/);
+    assert.match(wire, /OutcomeUncertain => RequestAttempted &&[\s\S]*?Receipt is null \|\| Receipt == CefMigrationApprovalPublicationResult.PublicationUncertain/);
+    assert.match(receipt, /VEILMAR1[\s\S]*?request.Digest\(\).CopyTo\(frame, 8\)[\s\S]*?FixedTimeEquals\(frame.Slice\(8, 32\), request.Digest\(\)\)/);
+    assert.doesNotMatch(broker + protocol, /CreateAdministratorInstalled|CefMigrationAdministratorTransport|ConnectAdministratorInstalled/);
+    assert.doesNotMatch(wire, /WaitForConnectionAsync|WaitNamedPipe|ReviewAndPublishRegisteredMigrationAsync|CommitRegisteredMigrationAsync/);
+});

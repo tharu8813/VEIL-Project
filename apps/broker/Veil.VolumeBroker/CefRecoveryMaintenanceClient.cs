@@ -49,10 +49,16 @@ internal static class CefRecoveryMaintenanceClient
     }
 #endif
 
+    internal static NamedPipeClientStream ConnectAdministratorInstalled() =>
+        Connect(CefRecoveryMaintenanceTransport.AdministratorPipeName);
+
     internal static NamedPipeClientStream ConnectReviewInstalled() =>
         Connect(CefRecoveryMaintenanceTransport.ReviewPipeName);
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal static NamedPipeClientStream ConnectAdministratorFixture(Guid fixture) =>
+        Connect(CefRecoveryMaintenanceTransport.AdministratorFixtureName(fixture));
+
     internal static NamedPipeClientStream ConnectReviewFixture(Guid fixture) =>
         Connect(CefRecoveryMaintenanceTransport.ReviewFixtureName(fixture));
 #endif
