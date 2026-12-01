@@ -3645,3 +3645,19 @@ test('migration completion prediction retains real armed evidence and only proje
     assert.doesNotMatch(broker + protocol, /PlanCompletion|CompletionProjection/);
     assert.match(fixture, /Completion projection modified real evidence[\s\S]*?Completion plan binding mismatch[\s\S]*?Predicted clean fingerprint mismatch/);
 });
+
+test('fresh migration completion authorization is bound to retained intent and exact plan', async () => {
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(auth, /Size = 144[\s\S]*?VEILMFA1[\s\S]*?store.TryWriteBytes[\s\S]*?generation.TryWriteBytes[\s\S]*?intentDigest.CopyTo\(request, 40\)[\s\S]*?planDigest.CopyTo\(request, 72\)[\s\S]*?RandomNumberGenerator.Fill\(request.AsSpan\(104, 32\)\)[\s\S]*?expires.UtcTicks/);
+    assert.match(auth, /VEIL-CEF-MIGRATION-COMPLETION-AUTHORIZATION-v1/);
+    assert.match(auth, /DigestPlan\([\s\S]*?FixedTimeEquals\(armed, library.CopyRecord\(\).AsSpan\(57, 32\)\)[\s\S]*?!old.Armed \|\| next.Armed[\s\S]*?old.Complete\(next.Anchor\).CopyRecord\(\)[\s\S]*?VEIL-CEF-MIGRATION-COMPLETION-PLAN-v1[\s\S]*?digest.AppendData\(after\)/);
+    assert.match(auth, /FixedTimeEquals\(expectedPlan, DigestPlan\(fresh, store\)\)[\s\S]*?MatchesHistoricalIntent\(intent, original, store, Evidence, observePin, current\)/);
+    assert.match(auth, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?owner == expectedOwner && generation == expectedGeneration[\s\S]*?clock.GetElapsedTime\(started\) < TimeSpan.FromMinutes\(2\)[\s\S]*?FixedTimeEquals\(request, exact\)[\s\S]*?FixedTimeEquals\(intentDigest, SHA256.HashData\(intent.CopyRecord\(\)\)\)/);
+    assert.match(auth, /bool Same\(\) => Match\(intent, original, store, planDigest, observe, observePin, Trusted\);[\s\S]*?verifier.VerifyData\(SigningMessage\(exact\), signed,[\s\S]*?return Trusted\(\) && Same\(\) && Trusted\(\) && Current\(\)/);
+    assert.doesNotMatch(auth, /File.Write|File.Delete|ReplaceFlushed|AdvanceAnchor|FinalizeLibraryRecovery|SignData\(/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationCompletionAuthorization|VEILMFA1/);
+    assert.match(fixture, /old-domain[\s\S]*?changed-plan[\s\S]*?late-change[\s\S]*?Completion authorization replay[\s\S]*?Unmatched completion plan admitted/);
+});
