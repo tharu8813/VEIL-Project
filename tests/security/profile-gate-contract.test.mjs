@@ -3487,3 +3487,27 @@ test('one-use migration recovery review binds installed matched custody and isol
     assert.doesNotMatch(broker + protocol, /CefInstalledMigrationRecoveryReviewSession|CefMigrationRecoveryReviewSession/);
     assert.match(fixture, /wrong-owner[\s\S]*?pin-changed[\s\S]*?trust-double-callback[\s\S]*?Session replay[\s\S]*?Unsafe challenge issued[\s\S]*?Challenge custody/);
 });
+
+test('independent migration recovery signer requires explicit exact review and isolated existing key', async () => {
+    const request = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewRequest.cs', 'utf8');
+    const session = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewSession.cs', 'utf8');
+    const signer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewSigner.cs', 'utf8');
+    const key = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewerKey.cs', 'utf8');
+    const trust = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryReviewerTrust.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationRecoveryReviewSignerTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(request, /VEILMRQ1[\s\S]*?evidence.CopyRecord\(\).CopyTo\(bytes, 8\)[\s\S]*?challenge.CopyTo[\s\S]*?expires.UtcTicks/);
+    assert.match(request, /bytes.Length != Size[\s\S]*?IndexOfAnyExcept\(\(byte\)0\) < 0[\s\S]*?expiry <= 0 \|\| expiry > DateTimeOffset.MaxValue.UtcTicks[\s\S]*?CefMigrationMatchedRecoveryEvidence.Parse[\s\S]*?new\(bytes.ToArray\(\)\)/);
+    assert.match(request, /Fresh\(DateTimeOffset now\) => Expires > now && Expires - now <= TimeSpan.FromMinutes\(2\)/);
+    assert.match(session, /CopyReviewRequest\(\) => CefMigrationRecoveryReviewRequest.Create\(reviewed, challenge, expires\).CopyRecord\(\)/);
+    assert.match(signer, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?CefMigrationRecoveryReviewRequest.Parse\(package\)[\s\S]*?clock.GetElapsedTime\(started\) < TimeSpan.FromMinutes\(2\)/);
+    assert.match(signer, /key.Length != CefMigrationSignedRecoveryDecision.PublicKeySize[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)[\s\S]*?!Trusted\(\) \|\| !approve\(reviewed\) \|\| !Trusted\(\)[\s\S]*?reviewed.CreateDecision\(\)[\s\S]*?SigningMessage\(decision\)[\s\S]*?signer.SignData/);
+    assert.match(signer, /ImportSubjectPublicKeyInfo\(key, out int consumed\)[\s\S]*?verifier.VerifyData[\s\S]*?!Trusted\(\)\) return null;/);
+    assert.match(key, /VEIL.LibraryMigration.RecoveryReviewer.P256.v1[\s\S]*?WindowsIdentity.GetCurrent\(true\)[\s\S]*?InstalledReviewerPath[\s\S]*?CefRecoveryAdministratorPolicy.RequireSame\(administrator/);
+    assert.match(key, /byte\[\] Pin\(\)[\s\S]*?using var trust = [\w.]+\s*\.OpenMigrationRecoveryReviewerInstalled\(owner, administrator, Current\);[\s\S]*?return trust.ReadTrustedDigest\(\);[\s\S]*?CngKey.Open\(KeyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.None\)[\s\S]*?key.IsMachineKey \|\| key.IsEphemeral[\s\S]*?key.ExportPolicy != CngExportPolicies.None \|\| key.KeyUsage != CngKeyUsages.Signing[\s\S]*?CefMigrationRecoveryReviewSigner\(\).Sign/);
+    assert.match(trust, /OpenMigrationRecoveryReviewerInstalled\(ClientIdentity owner,[\s\S]*?RequireSame\(expected,[\s\S]*?OpenCore\(RegistryHive.LocalMachine, "VEIL.CefLibraryMigrationRecoveryTrust", null, Identity, current, writer\)/);
+    assert.doesNotMatch(key + signer, /CngKey.Create\(|CngKey.Import\(|\.Delete\(|ExportECPrivateKey|ExportPkcs8PrivateKey|OpenMigrationReviewerInstalled\(|File.Write|FinalizeLibraryRecovery/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationRecoveryReviewSigner|CefMigrationRecoveryReviewerKey|CopyReviewRequest/);
+    assert.match(fixture, /rejected[\s\S]*?cancel-during[\s\S]*?pin-changed[\s\S]*?generic-evidence[\s\S]*?mutated-review-copy[\s\S]*?Signer\/verifier round trip failed[\s\S]*?Recovery signer replay/);
+});
