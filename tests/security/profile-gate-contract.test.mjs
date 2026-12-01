@@ -3835,3 +3835,22 @@ test('native completion scans keep full authority at mutation boundaries without
     assert.match(auth, /if \(retainedNativeEvidence\)[\s\S]*?observe\(\) is not \{ \} first[\s\S]*?Match\(intent, original, store, planDigest, \(\) => first, observePin, Trusted\)[\s\S]*?observe\(\) is \{ \} after[\s\S]*?FixedTimeEquals\(planDigest, DigestPlan\(after, store\)\)[\s\S]*?FixedTimeEquals\(original.Request.Evidence.CopyRecord\(\), after.Evidence.CopyRecord\(\)\)[\s\S]*?Trusted\(\)/);
     assert.match(fixture, /journal-expiry-during-scan[\s\S]*?journal-pin-during-scan[\s\S]*?journal-authority-during-scan[\s\S]*?journal-expiry-during-clean-scan[\s\S]*?journal-pin-during-clean-scan[\s\S]*?authorityChecks < genericAuthorityChecks/);
 });
+
+test('installed completion result observes only the exact attempted marker without restoring authority', async () => {
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const reconcile = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReconciliation.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(auth, /CompleteInstalledExecution\([\s\S]*?reviewed.ToArray\(\), exactSignature = signature.ToArray\(\),\s*exactKey = publicKey.ToArray\(\)[\s\S]*?FixedTimeEquals\(session.CopyRequest\(\), exactRequest\)[\s\S]*?CefMigrationCompletionExecutionRecord.Create\(session.CopyReviewPackage\(\),\s*exactSignature, exactKey\)[\s\S]*?Volatile.Write\(ref executionAttempt, new ExecutionAttempt\(owner, generation, expected\)\)[\s\S]*?profile.CompleteMigration\(token, session, owner, generation, intent, proof,\s*exactRequest, exactSignature, exactKey/);
+    assert.equal([...auth.matchAll(/Volatile\.Write\(ref executionAttempt/g)].length, 1);
+    const result = auth.slice(auth.indexOf('internal CefMigrationCompletionRestartState ObserveInstalledExecutionResult('));
+    assert.match(result, /Volatile.Read\(ref executionAttempt\)[\s\S]*?attempt.Owner != owner \|\| attempt.Generation != generation[\s\S]*?cancellation.IsCancellationRequested[\s\S]*?return CefMigrationCompletionRestartState.Unresolved;[\s\S]*?ClassifyInstalled\(store, owner, token, administratorProcess,[\s\S]*?cancellation, attempt.Marker\)/);
+    assert.doesNotMatch(result, /RecordOnce|VerifyOnce|CompleteMigration|ReplaceFlushed|Persist|File.Delete|IsLive\(/);
+    assert.match(reconcile, /expectedExecution is not null && !MatchesExpectedExecution\(execution, expectedExecution\)[\s\S]*?return unresolved;[\s\S]*?var review = execution.Review/);
+    assert.match(reconcile, /MatchesExpectedExecution\(CefMigrationCompletionExecutionRecord actual,\s*CefMigrationCompletionExecutionRecord expected\) =>\s*CryptographicOperations.FixedTimeEquals\(actual.CopyRecord\(\), expected.CopyRecord\(\)\)/);
+    assert.match(reconcile, /InspectExecutionInstalled\(Current, \(execution, retainedExecution\) =>\s*\(expectedExecution is null \|\| MatchesExpectedExecution\(execution, expectedExecution\)\) &&\s*retainedExecution\(\) && CefMigrationRecoveryResumeIntentFile.InspectIntentInstalled[\s\S]*?retainedAll, expectedExecution\)/);
+    assert.match(fixture, /restart-exact-clean-marker[\s\S]*?restart-exact-armed-marker[\s\S]*?restart-other-challenge[\s\S]*?restart-other-signature[\s\S]*?restart-exact-invalid-signature[\s\S]*?Wrong execution marker reached protected observation/);
+    assert.doesNotMatch(broker + protocol, /ObserveInstalledExecutionResult|MatchesExpectedExecution/);
+});
+
