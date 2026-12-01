@@ -81,11 +81,55 @@ internal static class CefRecoveryMaintenanceTransportTests
         }
         await ReuseServer();
         await ClientExchange();
+        await ResultQueryFraming();
         CheckServerPolicy();
         CheckEvidencePublication();
         Console.WriteLine("PASS: native isolated message pipe, first-instance and exact one-message framing");
     }
 
+
+    private static async Task ResultQueryFraming()
+    {
+        foreach (string mode in new[] { "valid", "short", "oversized", "split", "wrong-domain", "zero-challenge", "cancelled" })
+        {
+            Guid fixture = Guid.NewGuid();
+            using var server = CefRecoveryMaintenanceTransport.CreateFixture(fixture);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var waiting = server.WaitForConnectionAsync(deadline.Token);
+            using var client = Connect(fixture);
+            await waiting;
+            client.ReadMode = PipeTransmissionMode.Message;
+            byte[] valid = new byte[CefMigrationCompletionResultQuery.Size];
+            "VEILMFQ1"u8.CopyTo(valid);
+            valid.AsSpan(8).Fill(1);
+            byte[] frame = mode switch
+            {
+                "short" => valid[..^1],
+                "oversized" => [..valid, 0, 0],
+                "split" => valid[..4],
+                _ => valid.ToArray()
+            };
+            if (mode == "wrong-domain") frame[0] ^= 1;
+            if (mode == "zero-challenge") frame.AsSpan(8, 32).Clear();
+            using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            if (mode == "cancelled") cancelled.Cancel();
+            else
+            {
+                await client.WriteAsync(frame.AsMemory(), deadline.Token);
+                if (mode == "split") await client.WriteAsync(valid.AsMemory(4), deadline.Token);
+            }
+            try
+            {
+                var query = await CefRecoveryMaintenanceTransport.ReadResultQueryAsync(server, cancelled.Token);
+                Check(mode == "valid" && query.CopyRecord().SequenceEqual(valid), "Invalid result query admitted: " + mode);
+            }
+            catch (Exception error) when (error is InvalidDataException or OperationCanceledException)
+            {
+                Check(mode != "valid", "Valid result query rejected.");
+            }
+        }
+        Console.WriteLine("PASS: native exact result query framing (7 scenarios)");
+    }
 
     private static async Task ReuseServer()
     {
