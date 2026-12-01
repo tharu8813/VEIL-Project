@@ -499,6 +499,84 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
         finally { retired = true; key?.Revoke(); }
     }
 
+
+    // Only this dormant installed route opens the writer for a fresh
+    // migration completion session; no historical classifier can call it.
+    internal CefLibraryRecoveryFinalizationResult CompleteMigrationInstalled(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, ReadOnlyMemory<byte> registration, CefMigrationCompletionAuthorization session,
+        ClientIdentity owner, Guid generation, CefMigrationRecoveryResumeIntent intent,
+        CefMigrationRecoveryConsumedRecord original, ReadOnlyMemory<byte> request, ReadOnlyMemory<byte> signature,
+        ReadOnlyMemory<byte> publicKey, CefMigrationApproval approval, CefMigrationBoundClaim claim,
+        Func<byte[]> observePin, Func<bool> transactionCurrent)
+    {
+        RequireServiceIdentity();
+        return CompleteMigrationBound(profile, access, registration, session, owner, generation, intent, original,
+            request, signature, publicKey, approval, claim, observePin, transactionCurrent,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check),
+            CefMigrationCompletionExecutionFile.Persist,
+            (check, inspect) => CefMigrationCompletionExecutionFile.InspectExecutionInstalled(check, inspect) ==
+                CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature);
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal CefLibraryRecoveryFinalizationResult CompleteMigrationFixture(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, ReadOnlyMemory<byte> registration, CefMigrationCompletionAuthorization session,
+        ClientIdentity owner, Guid generation, CefMigrationRecoveryResumeIntent intent,
+        CefMigrationRecoveryConsumedRecord original, ReadOnlyMemory<byte> request, ReadOnlyMemory<byte> signature,
+        ReadOnlyMemory<byte> publicKey, CefMigrationApproval approval, CefMigrationBoundClaim claim,
+        Func<byte[]> observePin, Func<bool> transactionCurrent, Guid fixture, SecurityIdentifier sid, string markerDirectory)
+    {
+        if (fixtureSid?.Value != sid.Value) throw new UnauthorizedAccessException("Fixture root identity mismatch.");
+        return CompleteMigrationBound(profile, access, registration, session, owner, generation, intent, original,
+            request, signature, publicKey, approval, claim, observePin, transactionCurrent,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture, sid.Value, store, blob, check),
+            (record, check) => CefMigrationCompletionExecutionFile.PersistFixture(markerDirectory, record, check, sid),
+            (check, inspect) => CefMigrationCompletionExecutionFile.InspectExecutionFixture(markerDirectory, check, inspect, sid) ==
+                CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature);
+    }
+#endif
+
+    private CefLibraryRecoveryFinalizationResult CompleteMigrationBound(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, ReadOnlyMemory<byte> registration, CefMigrationCompletionAuthorization session,
+        ClientIdentity owner, Guid generation, CefMigrationRecoveryResumeIntent intent,
+        CefMigrationRecoveryConsumedRecord original, ReadOnlyMemory<byte> request, ReadOnlyMemory<byte> signature,
+        ReadOnlyMemory<byte> publicKey, CefMigrationApproval approval, CefMigrationBoundClaim claim,
+        Func<byte[]> observePin, Func<bool> transactionCurrent,
+        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease> openJournal,
+        Func<CefMigrationCompletionExecutionRecord, Func<bool>, CefMigrationRecoveryConsumptionResult> persist,
+        Func<Func<bool>, Func<CefMigrationCompletionExecutionRecord, Func<bool>, bool>, bool> inspectMarker)
+    {
+        var receipt = CefLibraryRecoveryFinalizationResult.Refused;
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent() || !session.IsLive(owner, generation)) return false;
+                RequireCurrent();
+                return transactionCurrent() && session.IsLive(owner, generation);
+            }
+            if (!Current() || claim.Request.StoreId != store || registration.Length is <= 0 or > 16384) return receipt;
+            using var journal = openJournal(Current);
+            using var inspection = profile.InspectLibraryRecoveryEvidence(ReadAnchor());
+            inspection.RequireUserAccess(access);
+            receipt = inspection.FinalizeEvidence(Key, store, blob, ReadAnchor, journal, (reviewed, storage, check) =>
+            {
+                receipt = new CefMigrationJournalCompletion().Run(session, owner, generation, intent, original,
+                    request, signature, publicKey, approval, claim, Key, store, blob, registration.Span, storage, journal,
+                    persist, inspect => inspectMarker(check, inspect), observePin, check);
+                return receipt;
+            }, Current);
+            return receipt;
+        }
+        catch when (receipt is CefLibraryRecoveryFinalizationResult.Finalized or
+            CefLibraryRecoveryFinalizationResult.CompletionUncertain or CefLibraryRecoveryFinalizationResult.RecoveryRequired)
+        {
+            return receipt == CefLibraryRecoveryFinalizationResult.Finalized
+                ? CefLibraryRecoveryFinalizationResult.CompletionUncertain : receipt;
+        }
+        finally { retired = true; key?.Revoke(); }
+    }
+
     // One synchronous operation under the external broker gate. The
     // caller must retain verified user/registered profile custody and a
     // stage-safe authority callback (no general tree walk during writes).
