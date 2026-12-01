@@ -8,6 +8,7 @@ internal sealed class CefMigrationReviewSessionSlot<T> where T : class
     private readonly object gate = new();
     private T? retained;
     private Ticket? active;
+    private bool revoked;
 
     internal sealed class Ticket(T scope)
     {
@@ -28,7 +29,31 @@ internal sealed class CefMigrationReviewSessionSlot<T> where T : class
             var ticket = new Ticket(candidate);
             retained = candidate;
             active = ticket;
+            revoked = false;
             return ticket;
+        }
+    }
+
+    // No callbacks or waits under the broker serial gate.
+    internal void Revoke()
+    {
+        lock (gate)
+            if (retained is not null) revoked = true;
+    }
+
+    internal bool Current(Ticket ticket)
+    {
+        lock (gate) return ReferenceEquals(active, ticket) && !revoked;
+    }
+
+    // Signature eligibility and release share one linearization point.
+    // Publication must still revalidate fresh broker authority.
+    internal bool CompleteRun(Ticket ticket, bool drained)
+    {
+        lock (gate)
+        {
+            bool current = !revoked;
+            return Complete(ticket, drained) && drained && current;
         }
     }
 
