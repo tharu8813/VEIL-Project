@@ -3631,3 +3631,17 @@ test('retained resumption intent matches both historical signatures without new 
     assert.doesNotMatch(read, /FileMode.Create|FileAccess.Write|\.Write\(|File.Delete|File.Move|Directory.Delete/);
     assert.doesNotMatch(broker + protocol, /InspectIntentInstalled|MatchesHistoricalIntent/);
 });
+
+test('migration completion prediction retains real armed evidence and only projects a clean journal', async () => {
+    const match = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationTransactionMatch.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const plan = match.slice(match.indexOf('internal static CompletionPlan? PlanCompletion('), match.indexOf('// The real adapter owns retained namespace custody.'));
+    assert.match(plan, /new StableStorage\(storage\)[\s\S]*?Inspect\(claim, key, expectedStore, protectedRoot, stable, Current\)[\s\S]*?!armed.Armed \|\| !armed.Anchor.IsImmediateSuccessor\(anchor\)[\s\S]*?armed.Complete\(anchor\).CopyRecord\(\)/);
+    assert.match(plan, /new CompletionProjection\(stable, anchor, before, after\)[\s\S]*?projected\?.Disposition != CefLibraryRecoveryDisposition.Clean[\s\S]*?var fresh = Inspect[\s\S]*?FixedTimeEquals\(matched.CopyFingerprint\(\), fresh.CopyFingerprint\(\)\)[\s\S]*?var again = CefLibraryRecoveryInspector.Inspect[\s\S]*?FixedTimeEquals\(projected.CopyFingerprint\(\), again.CopyFingerprint\(\)\)[\s\S]*?finally \{ if \(!accepted\) key.Revoke\(\); \}/);
+    assert.match(plan, /!anchor.Matches\(observed\)[\s\S]*?!before.AsSpan\(\).SequenceEqual\(inner.ReadJournal\(\)\)[\s\S]*?return after.ToArray\(\)/);
+    assert.doesNotMatch(plan, /ReplaceFlushed|File.Write|File.Delete|AdvanceAnchor|FinalizeLibraryRecovery/);
+    assert.doesNotMatch(broker + protocol, /PlanCompletion|CompletionProjection/);
+    assert.match(fixture, /Completion projection modified real evidence[\s\S]*?Completion plan binding mismatch[\s\S]*?Predicted clean fingerprint mismatch/);
+});
