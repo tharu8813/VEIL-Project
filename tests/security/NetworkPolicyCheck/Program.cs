@@ -1371,6 +1371,7 @@ CefMigrationTransactionMatchTests.Run();
 CefMigrationSignedRecoveryDecisionTests.Run();
 CefMigrationRecoveryReviewSessionTests.Run();
 CefMigrationRecoveryReviewSignerTests.Run();
+CefMigrationRecoveryConsumptionTests.Run();
 CefMigrationApprovalIssuerTests.Run();
 CefMigrationSignedReviewTests.Run();
 CefLegacyMigrationProjectionTests.Run();
