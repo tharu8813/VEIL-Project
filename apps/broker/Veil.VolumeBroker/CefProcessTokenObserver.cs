@@ -313,41 +313,39 @@ internal static class CefProcessTokenObserver
             }
         }
 
-        // The trusted launcher borrows the primary token only synchronously.
-        // It must create the exact image using that token, never retain it.
-        internal SafeProcessHandle Launch(string fixedImage, string argument,
-            Func<SafeAccessTokenHandle, string, string, CancellationToken, SafeProcessHandle> launch,
-            CancellationToken cancellation)
+#if VEIL_CEF_BROKER
+        // No raw administrator token or arbitrary launch callback leaves
+        // this lease. The caller owns the escrow BEFORE native creation.
+        internal void CreateSuspendedReviewer(Veil.Desktop.CefContainedProcess.CreationCustody custody,
+            Func<bool> filesCurrent, CancellationToken cancellation)
         {
             lock (gate)
             {
                 if (attempted) throw new InvalidOperationException("Administrator launch already attempted.");
                 attempted = true;
-                if (!string.Equals(fixedImage, CefMigrationReviewPeerLease.InstalledReviewerPath, StringComparison.OrdinalIgnoreCase) ||
-                    argument != "--review-migration" || !Current(owner, generation))
-                    throw new UnauthorizedAccessException("Administrator launch refused.");
-                cancellation.ThrowIfCancellationRequested();
-                SafeProcessHandle? child = null;
                 try
                 {
-                    child = launch(duplicate, fixedImage, argument, cancellation);
+                    if (!Current(owner, generation) || !filesCurrent())
+                        throw new UnauthorizedAccessException("Administrator launch refused.");
                     cancellation.ThrowIfCancellationRequested();
-                    if (child is null || child.IsInvalid || !Current(owner, generation))
-                        throw new UnauthorizedAccessException("Created reviewer unavailable.");
-                    var actual = Native.ObserveProcess(child);
-                    CefMigrationReviewerAuthorityPolicy.RequireCreated(original,
-                        ObserveReviewAdministratorPrimary(child, actual), owner, fixedImage);
-                    if (!Current(owner, generation))
-                        throw new UnauthorizedAccessException("Administrator source changed after launch.");
-                    cancellation.ThrowIfCancellationRequested();
-                    var result = child;
-                    child = null;
-                    return result;
+                    Veil.Desktop.CefContainedProcess.CreateRetainedReviewerRoot(duplicate, custody);
+                    custody.VerifyRetainedRoot(child =>
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        if (!Current(owner, generation) || !filesCurrent())
+                            throw new UnauthorizedAccessException("Created reviewer unavailable.");
+                        var actual = Native.ObserveProcess(child);
+                        CefMigrationReviewerAuthorityPolicy.RequireCreated(original,
+                            ObserveReviewAdministratorPrimary(child, actual), owner, CefMigrationReviewPeerLease.InstalledReviewerPath);
+                        if (!Current(owner, generation) || !filesCurrent())
+                            throw new UnauthorizedAccessException("Administrator source changed after launch.");
+                        cancellation.ThrowIfCancellationRequested();
+                    });
                 }
                 catch { retired = true; throw; }
-                finally { child?.Dispose(); }
             }
         }
+#endif
 
         public void Dispose()
         {
