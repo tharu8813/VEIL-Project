@@ -208,6 +208,159 @@ internal static class CefProcessTokenObserver
             before.Token.Restricted, before.Token.AppContainer, administrator);
     }
 
+    // Only a trusted internal authority can supply the actual administrator
+    // process handle and its authorization. No passwords, PID nomination,
+    // elevation, linked-token fallback or arbitrary token selection.
+    internal sealed class ReviewAdministratorLaunchLease : IDisposable
+    {
+        private readonly object gate = new();
+        private readonly SafeProcessHandle source;
+        private readonly SafeAccessTokenHandle duplicate;
+        private readonly CefRecoveryAdministratorObservation original;
+        private readonly CefLaunchTokenSnapshot copied;
+        private readonly ClientIdentity owner;
+        private readonly Guid generation;
+        private readonly Func<bool> authorized;
+        private bool retired, disposed, attempted;
+
+        private ReviewAdministratorLaunchLease(SafeProcessHandle source, SafeAccessTokenHandle duplicate,
+            CefRecoveryAdministratorObservation original, CefLaunchTokenSnapshot copied,
+            ClientIdentity owner, Guid generation, Func<bool> authorized)
+        {
+            this.source = source; this.duplicate = duplicate; this.original = original;
+            this.copied = copied; this.owner = owner; this.generation = generation; this.authorized = authorized;
+        }
+
+        internal static ReviewAdministratorLaunchLease AcquireInstalled(SafeProcessHandle authorizedSource,
+            ClientIdentity owner, Guid generation, Func<bool> authorized)
+        {
+            CefMigrationApprovalLease.RequireService();
+            return Acquire(authorizedSource, owner, generation, authorized);
+        }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+        internal static ReviewAdministratorLaunchLease AcquireFixture(SafeProcessHandle authorizedSource,
+            ClientIdentity owner, Guid generation, Func<bool> authorized) =>
+            Acquire(authorizedSource, owner, generation, authorized);
+#endif
+
+        private static ReviewAdministratorLaunchLease Acquire(SafeProcessHandle authorizedSource,
+            ClientIdentity owner, Guid generation, Func<bool> authorized)
+        {
+            if (generation == Guid.Empty || !authorized())
+                throw new UnauthorizedAccessException("Independent launch authorization unavailable.");
+            var identity = Native.ObserveProcess(authorizedSource);
+            var original = ObserveReviewAdministratorPrimary(authorizedSource, identity);
+            CefRecoveryAdministratorPolicy.Require(original, owner);
+            var retained = Native.OpenForWait(identity, authorizedSource);
+            SafeAccessTokenHandle? copy = null;
+            try
+            {
+                if (retained.IsInvalid || !Native.SameLiveProcess(authorizedSource, retained))
+                    throw new UnauthorizedAccessException("Administrator source handle unavailable.");
+                CefRecoveryAdministratorPolicy.RequireSame(original,
+                    ObserveReviewAdministratorPrimary(retained, identity), owner);
+                using var primary = OpenQueryToken(retained, 0x0008 | 0x0002); // QUERY | DUPLICATE
+                var before = ReadTokenSnapshot(primary, identity, false);
+                if (before.TokenId != original.TokenId || before.ModifiedId != original.ModifiedId ||
+                    before.AuthenticationId != original.AuthenticationId ||
+                    !HasAdministratorGroup(primary, enabledBuiltinOnly: true) || !authorized())
+                    throw new UnauthorizedAccessException("Administrator source token changed.");
+                // QUERY | DUPLICATE | ASSIGN_PRIMARY, no adjust or impersonation.
+                if (!DuplicateTokenEx(primary, 0x000B, IntPtr.Zero, 2, 1, out var created))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    created?.Dispose();
+                    throw new Win32Exception(error);
+                }
+                copy = created;
+                var copied = ReadTokenSnapshot(copy, identity, false);
+                if (copied.Token != before.Token || copied.AuthenticationId != before.AuthenticationId ||
+                    copied.TokenId == 0 || copied.TokenId == before.TokenId ||
+                    !HasAdministratorGroup(copy, enabledBuiltinOnly: true) ||
+                    before != ReadTokenSnapshot(primary, identity, false) ||
+                    copied != ReadTokenSnapshot(copy, identity, false))
+                    throw new UnauthorizedAccessException("Administrator primary duplicate mismatch.");
+                var result = new ReviewAdministratorLaunchLease(retained, copy, original, copied,
+                    owner, generation, authorized);
+                if (!result.Current(owner, generation))
+                    throw new UnauthorizedAccessException("Administrator launch authority changed.");
+                return result;
+            }
+            catch { copy?.Dispose(); retained.Dispose(); throw; }
+        }
+
+        internal bool Current(ClientIdentity expectedOwner, Guid expectedGeneration)
+        {
+            lock (gate)
+            {
+                if (retired || disposed) return false;
+                try
+                {
+                    if (owner != expectedOwner || generation != expectedGeneration || !authorized())
+                        throw new UnauthorizedAccessException("Administrator launch authorization changed.");
+                    CefRecoveryAdministratorPolicy.RequireSame(original,
+                        ObserveReviewAdministratorPrimary(source, original.Identity), owner);
+                    if (copied != ReadTokenSnapshot(duplicate, original.Identity, false) ||
+                        !HasAdministratorGroup(duplicate, enabledBuiltinOnly: true) ||
+                        copied != ReadTokenSnapshot(duplicate, original.Identity, false) || !authorized() ||
+                        retired || disposed)
+                        throw new UnauthorizedAccessException("Retained administrator primary token changed.");
+                    return true;
+                }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                { retired = true; return false; }
+            }
+        }
+
+        // The trusted launcher borrows the primary token only synchronously.
+        // It must create the exact image using that token, never retain it.
+        internal SafeProcessHandle Launch(string fixedImage, string argument,
+            Func<SafeAccessTokenHandle, string, string, CancellationToken, SafeProcessHandle> launch,
+            CancellationToken cancellation)
+        {
+            lock (gate)
+            {
+                if (attempted) throw new InvalidOperationException("Administrator launch already attempted.");
+                attempted = true;
+                if (!string.Equals(fixedImage, CefMigrationReviewPeerLease.InstalledReviewerPath, StringComparison.OrdinalIgnoreCase) ||
+                    argument != "--review-migration" || !Current(owner, generation))
+                    throw new UnauthorizedAccessException("Administrator launch refused.");
+                cancellation.ThrowIfCancellationRequested();
+                SafeProcessHandle? child = null;
+                try
+                {
+                    child = launch(duplicate, fixedImage, argument, cancellation);
+                    cancellation.ThrowIfCancellationRequested();
+                    if (child is null || child.IsInvalid || !Current(owner, generation))
+                        throw new UnauthorizedAccessException("Created reviewer unavailable.");
+                    var actual = Native.ObserveProcess(child);
+                    CefMigrationReviewerAuthorityPolicy.RequireCreated(original,
+                        ObserveReviewAdministratorPrimary(child, actual), owner, fixedImage);
+                    if (!Current(owner, generation))
+                        throw new UnauthorizedAccessException("Administrator source changed after launch.");
+                    cancellation.ThrowIfCancellationRequested();
+                    var result = child;
+                    child = null;
+                    return result;
+                }
+                catch { retired = true; throw; }
+                finally { child?.Dispose(); }
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                if (disposed) return;
+                retired = disposed = true;
+                duplicate.Dispose();
+                source.Dispose();
+            }
+        }
+    }
+
     // Only after a complete message has been read: Windows impersonates
     // the security context of the last message, not a claimed PID or SID.
     internal static void RequireMigrationPipeToken(System.IO.Pipes.NamedPipeServerStream pipe,
