@@ -3749,3 +3749,23 @@ test('historical completion restart classifies exact authenticated armed or clea
     assert.match(fixture, /restart-armed[\s\S]*?restart-clean[\s\S]*?restart-bad-signature[\s\S]*?restart-state-change[\s\S]*?Restart reconciliation modified real evidence/);
     requireInstalledJournalRoutes(root);
 });
+
+test('migration journal execution requires fresh signed durable marker and exact single replacement', async () => {
+    const execute = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationJournalCompletion.cs', 'utf8');
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    assert.match(auth, /internal bool IsLive\(ClientIdentity expectedOwner, Guid expectedGeneration\) =>[\s\S]*?owner == expectedOwner && generation == expectedGeneration[\s\S]*?clock.GetUtcNow\(\) < expires && clock.GetElapsedTime\(started\) < TimeSpan.FromMinutes\(2\)/);
+    assert.match(execute, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?session.IsLive\(owner, generation\)[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)[\s\S]*?session.IsLive\(owner, generation\)/);
+    assert.match(execute, /CefMigrationRecoveryEvidence.Create\(CefMigrationRecoveryDisposition.BoundClaimed,[\s\S]*?approval.CopyRecord\(\), claim.CopyRecord\(\)[\s\S]*?PlanCompletion\(claim, key, store, root, storage, Current\)[\s\S]*?CefMigrationMatchedRecoveryEvidence.Create\(migration, library\)/);
+    assert.match(execute, /session.RecordOnce\([\s\S]*?marker = record.CopyRecord\(\);[\s\S]*?persist\(record, guard\)[\s\S]*?receipt != CefMigrationRecoveryConsumptionResult.Consumed[\s\S]*?inspectMarker\([\s\S]*?FixedTimeEquals\(marker, record.CopyRecord\(\)\)[\s\S]*?!SameArmed\(\) \|\| !JournalMatches\(plan.BeforeJournal\) \|\| !Retained\(\)/);
+    assert.match(execute, /journalAttempted = true;\s*if \(!journal.ReplaceFlushed\(plan.BeforeJournal, plan.AfterJournal\)[\s\S]*?JournalMatches\(plan.AfterJournal\)[\s\S]*?ObserveRestart\(claim, key, store, root, storage, plan, Retained\)[\s\S]*?CleanObserved[\s\S]*?retained && !scopeViolation && finished && journalAttempted && Current\(\)/);
+    assert.match(execute, /!active \|\| entered \|\| Environment.CurrentManagedThreadId != thread[\s\S]*?scopeViolation = true[\s\S]*?retainedFailed = true[\s\S]*?finally \{ active = false; \}[\s\S]*?CompletionUncertain[\s\S]*?finally \{ key.Revoke\(\); \}/);
+    assert.equal([...execute.matchAll(/journal\.ReplaceFlushed\(/g)].length, 1);
+    assert.doesNotMatch(execute, /File\.|Directory\.|AdvanceAnchor|StageNew|PublishNew|OpenInstalled/);
+    assert.doesNotMatch(broker + protocol + root, /CefMigrationJournalCompletion/);
+    assert.match(fixture, /journal-bad-signature[\s\S]*?journal-marker-mismatch[\s\S]*?journal-write-throw-after[\s\S]*?journal-marker-repeat-callback[\s\S]*?Journal mutation preceded exact durable marker[\s\S]*?Journal execution replay or key lifetime escaped/);
+    requireInstalledJournalRoutes(root);
+});
