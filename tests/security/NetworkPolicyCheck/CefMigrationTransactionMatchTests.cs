@@ -25,6 +25,13 @@ internal static class CefMigrationTransactionMatchTests
         }
     }
 
+    private sealed class JournalAdapter(Storage storage, Func<byte[], byte[], bool> replace) : ICefLibraryRecoveryJournalStorage
+    {
+        public byte[]? ReadRecord() => storage.Journal.ToArray();
+        public bool ReplaceFlushed(ReadOnlySpan<byte> expected, ReadOnlySpan<byte> replacement) =>
+            replace(expected.ToArray(), replacement.ToArray());
+    }
+
     private sealed class Clock(DateTimeOffset now) : TimeProvider
     {
         internal DateTimeOffset Now = now;
@@ -418,6 +425,98 @@ internal static class CefMigrationTransactionMatchTests
                 "Restart reconciliation modified real evidence.");
         }
         Console.WriteLine("PASS: historical signed execution restart classification (16 scenarios)");
+
+        foreach (string mode in new[] { "journal-valid", "journal-bad-signature", "journal-expired",
+            "journal-marker-refused", "journal-marker-uncertain", "journal-marker-throw",
+            "journal-marker-missing", "journal-marker-mismatch", "journal-marker-revoked",
+            "journal-expiry-after-marker", "journal-pin-after-marker", "journal-changed-before",
+            "journal-write-refused", "journal-write-throw", "journal-write-throw-after",
+            "journal-readback-mismatch", "journal-revoked-after-write", "journal-corrupt-after-write",
+            "journal-marker-lost-after-write", "journal-inspect-throw-after" })
+        {
+            var clock = new Clock(now);
+            var session = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, original,
+                () => observation, () => pin, () => true, clock) ?? throw new InvalidOperationException("Fixture journal challenge missing.");
+            byte[] exactRequest = session.CopyRequest(), signature = Sign(CefMigrationCompletionAuthorization.SigningMessage(exactRequest));
+            if (mode == "journal-bad-signature") signature[0] ^= 1;
+            if (mode == "journal-expired") clock.Now = now.AddMinutes(2);
+            var storage = new Storage(originalStorage.Anchor, plan.BeforeJournal.ToArray());
+            foreach (var entry in originalStorage.Entries) storage.Entries.Add(entry.Key, entry.Value.ToArray());
+            var entriesBefore = storage.Entries.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray());
+            CefMigrationCompletionExecutionRecord? markerRecord = null;
+            int markerCalls = 0, writes = 0;
+            bool live = true, markerLive = true, pinLive = true;
+            var journal = new JournalAdapter(storage, (before, after) =>
+            {
+                writes++;
+                Check(markerRecord is not null && markerLive && live && storage.Journal.SequenceEqual(before) &&
+                    before.SequenceEqual(plan.BeforeJournal) && after.SequenceEqual(plan.AfterJournal),
+                    "Journal mutation preceded exact durable marker or used wrong bytes.");
+                if (mode == "journal-write-refused") return false;
+                if (mode == "journal-write-throw") throw new IOException("Fixture write failed.");
+                storage.Journal = after.ToArray();
+                if (mode == "journal-write-throw-after") throw new IOException("Fixture write outcome uncertain.");
+                if (mode == "journal-readback-mismatch") storage.Journal[0] ^= 1;
+                if (mode == "journal-revoked-after-write") live = false;
+                if (mode == "journal-marker-lost-after-write") markerLive = false;
+                if (mode == "journal-corrupt-after-write") storage.Entries.Values.Last()[0] ^= 1;
+                return true;
+            });
+            CefMigrationRecoveryConsumptionResult Persist(CefMigrationCompletionExecutionRecord record, Func<bool> guard)
+            {
+                markerCalls++;
+                Check(writes == 0 && guard(), "Execution marker was not fresh.");
+                if (mode == "journal-marker-refused") return CefMigrationRecoveryConsumptionResult.Refused;
+                if (mode == "journal-marker-throw") throw new IOException("Fixture marker write failed.");
+                markerRecord = record;
+                return mode == "journal-marker-uncertain" ? CefMigrationRecoveryConsumptionResult.ConsumptionUncertain :
+                    CefMigrationRecoveryConsumptionResult.Consumed;
+            }
+            bool Inspect(Func<CefMigrationCompletionExecutionRecord, Func<bool>, bool> inspect)
+            {
+                if (markerRecord is null || mode == "journal-marker-missing") return false;
+                var observed = markerRecord;
+                if (mode == "journal-marker-mismatch")
+                {
+                    byte[] invalid = observed.CopySignature(); invalid[0] ^= 1;
+                    observed = CefMigrationCompletionExecutionRecord.Create(observed.Review.CopyRecord(), invalid, observed.CopyPublicKey());
+                }
+                if (mode == "journal-marker-revoked") markerLive = false;
+                if (mode == "journal-expiry-after-marker") clock.Now = now.AddMinutes(2);
+                if (mode == "journal-pin-after-marker") pinLive = false;
+                if (mode == "journal-changed-before") storage.Journal[0] ^= 1;
+                bool result = inspect(observed, () => markerLive);
+                if (mode == "journal-inspect-throw-after") throw new IOException("Fixture retained read failed.");
+                return result && markerLive;
+            }
+            using var executionKey = CefLibraryKeyLease.Open(store, secret, () => true);
+            var operation = new CefMigrationJournalCompletion();
+            CefLibraryRecoveryFinalizationResult Run() => operation.Run(session, owner, generation, intent, original,
+                exactRequest, signature, key, approval, claim, executionKey, store, root, new byte[] { 1 },
+                storage, journal, Persist, Inspect, () => pinLive ? pin : new byte[32], () => live);
+            var result = Run();
+            var expected = mode switch
+            {
+                "journal-valid" => CefLibraryRecoveryFinalizationResult.Finalized,
+                "journal-bad-signature" or "journal-expired" or "journal-marker-refused" => CefLibraryRecoveryFinalizationResult.Refused,
+                "journal-marker-uncertain" or "journal-marker-throw" or "journal-marker-missing" or
+                "journal-marker-mismatch" or "journal-marker-revoked" or "journal-expiry-after-marker" or
+                "journal-pin-after-marker" or "journal-changed-before" => CefLibraryRecoveryFinalizationResult.RecoveryRequired,
+                _ => CefLibraryRecoveryFinalizationResult.CompletionUncertain
+            };
+            Check(result == expected, "Migration journal completion: " + mode + " " + result);
+            Check(markerCalls == (mode is "journal-bad-signature" or "journal-expired" ? 0 : 1) &&
+                writes == (expected is CefLibraryRecoveryFinalizationResult.Finalized or
+                    CefLibraryRecoveryFinalizationResult.CompletionUncertain ? 1 : 0), "Unexpected marker/journal write count.");
+            Check(executionKey.IsRevoked && Run() == CefLibraryRecoveryFinalizationResult.Refused,
+                "Journal execution replay or key lifetime escaped.");
+            Check(storage.Anchor.Matches(originalStorage.Anchor) &&
+                (mode == "journal-corrupt-after-write" || entriesBefore.All(pair => storage.Entries[pair.Key].SequenceEqual(pair.Value))),
+                "Journal execution modified anchor or generation files.");
+            if (mode == "journal-valid") Check(storage.Journal.SequenceEqual(plan.AfterJournal), "Exact clean journal missing.");
+        }
+        Console.WriteLine("PASS: narrow signed migration journal completion (20 scenarios)");
+
 
 
 
