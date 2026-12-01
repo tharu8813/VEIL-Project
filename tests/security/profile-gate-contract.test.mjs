@@ -3068,7 +3068,7 @@ test('reviewer administrator group check uses query-only token and rejects disab
     const observer = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
     const fixture = await readFile('tests/security/CefProcessBindingCheck/CefMigrationReviewerLifetimeTests.cs', 'utf8');
     const start = observer.indexOf('internal static CefRecoveryAdministratorObservation ObserveRecoveryAdministrator(');
-    const end = observer.indexOf('internal static void RequireMigrationPipeToken(', start);
+    const end = observer.indexOf('internal sealed class ReviewAdministratorLaunchLease', start);
     assert.ok(start >= 0 && end > start);
     const primary = observer.slice(start, end);
     assert.equal([...primary.matchAll(/using var primary = OpenQueryToken\(process\);/g)].length, 2);
