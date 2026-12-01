@@ -33,6 +33,7 @@ internal sealed class CefMigrationRecoveryReviewSession
 
     internal byte[] CopyChallenge() => challenge.ToArray();
     internal byte[] CopyEvidence() => reviewed.CopyRecord();
+    internal byte[] CopyReviewRequest() => CefMigrationRecoveryReviewRequest.Create(reviewed, challenge, expires).CopyRecord();
     internal DateTimeOffset Expires => expires;
 
     internal static CefMigrationRecoveryReviewSession? Begin(ClientIdentity owner, Guid generation, Guid store,
@@ -112,6 +113,7 @@ internal sealed class CefInstalledMigrationRecoveryReviewSession
 
     internal byte[] CopyChallenge() => session.CopyChallenge();
     internal byte[] CopyEvidence() => session.CopyEvidence();
+    internal byte[] CopyReviewRequest() => session.CopyReviewRequest();
     internal DateTimeOffset Expires => session.Expires;
 
     private static bool Bound(ClientIdentity owner, CefProcessTokenObserver.LaunchTokenLease token,
