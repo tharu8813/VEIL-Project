@@ -48,6 +48,13 @@ internal sealed class CefMigrationCompletionAuthorization
     internal byte[] CopyRequest() => request.ToArray();
     internal byte[] CopyReviewPackage() => reviewPackage.ToArray();
 
+    // Freshness predicate only, not proof of verification or an execution
+    // capability. The journal coordinator consumes RecordOnce first.
+    internal bool IsLive(ClientIdentity expectedOwner, Guid expectedGeneration) =>
+        owner == expectedOwner && generation == expectedGeneration &&
+        clock.GetUtcNow() < expires && clock.GetElapsedTime(started) < TimeSpan.FromMinutes(2);
+
+
     internal static byte[] SigningMessage(ReadOnlySpan<byte> request)
     {
         if (request.Length != Size || !request[..8].SequenceEqual("VEILMFA1"u8))
