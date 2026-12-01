@@ -34,6 +34,25 @@ internal sealed class CefMigrationReviewSessionSlot<T> where T : class
         }
     }
 
+    // Admission shares the exact broker gate used for owner retirement.
+    // The synchronous authority callback must not reenter that gate.
+    internal async Task<Ticket?> TryStartUnderGateAsync(CefBrokerOperationGate serial, T candidate,
+        Func<bool> current, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(serial);
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentNullException.ThrowIfNull(current);
+        try { await serial.WaitAsync(cancellation).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return null; }
+        try
+        {
+            if (cancellation.IsCancellationRequested || Occupied || !current() ||
+                cancellation.IsCancellationRequested) return null;
+            return TryStart(candidate);
+        }
+        finally { serial.Release(); }
+    }
+
     // No callbacks or waits under the broker serial gate.
     internal void Revoke()
     {
