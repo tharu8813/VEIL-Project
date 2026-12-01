@@ -132,7 +132,7 @@ internal sealed class CefMigrationCompletionAuthorization
         CefMigrationRecoveryResumeIntent intent, CefMigrationRecoveryConsumedRecord original,
         ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
         Func<CefMigrationCompletionObservation?> observe, Func<byte[]> observePin, Func<bool> current,
-        Func<CefMigrationCompletionExecutionRecord, Func<bool>, bool>? persist = null)
+        Func<CefMigrationCompletionExecutionRecord, Func<bool>, bool>? persist = null, bool retainedNativeEvidence = false)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return false;
         try
@@ -157,7 +157,21 @@ internal sealed class CefMigrationCompletionAuthorization
             {
                 if (!historyVerified)
                 {
-                    historyVerified = Match(intent, original, store, planDigest, observe, observePin, Trusted);
+                    if (retainedNativeEvidence)
+                    {
+                        // Historical signatures are over immutable retained
+                        // records. Sample the exact plan before verification,
+                        // verify both historical signatures against that
+                        // sample, then independently resample the real plan.
+                        if (!Trusted() || observe() is not { } first || !Trusted()) return false;
+                        historyVerified = Match(intent, original, store, planDigest, () => first, observePin, Trusted) &&
+                            Trusted() && observe() is { } after &&
+                            CryptographicOperations.FixedTimeEquals(planDigest, DigestPlan(after, store)) &&
+                            CryptographicOperations.FixedTimeEquals(original.Request.Evidence.CopyRecord(), after.Evidence.CopyRecord()) &&
+                            Trusted();
+                    }
+                    else
+                        historyVerified = Match(intent, original, store, planDigest, observe, observePin, Trusted);
                     return historyVerified;
                 }
                 return Trusted() && observe() is { } fresh &&
@@ -205,7 +219,8 @@ internal sealed class CefMigrationCompletionAuthorization
         CefMigrationRecoveryResumeIntent intent, CefMigrationRecoveryConsumedRecord original,
         ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
         Func<CefMigrationCompletionObservation?> observe, Func<byte[]> observePin, Func<bool> current,
-        Func<CefMigrationCompletionExecutionRecord, Func<bool>, CefMigrationRecoveryConsumptionResult> writer)
+        Func<CefMigrationCompletionExecutionRecord, Func<bool>, CefMigrationRecoveryConsumptionResult> writer,
+        bool retainedNativeEvidence = false)
     {
         var receipt = CefMigrationRecoveryConsumptionResult.Refused;
         bool accepted = VerifyOnce(expectedOwner, expectedGeneration, intent, original, reviewed, signature, publicKey,
@@ -214,7 +229,7 @@ internal sealed class CefMigrationCompletionAuthorization
                 receipt = CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
                 receipt = writer(record, guard);
                 return receipt == CefMigrationRecoveryConsumptionResult.Consumed;
-            });
+            }, retainedNativeEvidence);
         return receipt == CefMigrationRecoveryConsumptionResult.Consumed && !accepted
             ? CefMigrationRecoveryConsumptionResult.ConsumptionUncertain : receipt;
     }
