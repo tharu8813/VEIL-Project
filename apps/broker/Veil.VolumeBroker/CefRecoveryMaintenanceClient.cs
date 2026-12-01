@@ -49,6 +49,63 @@ internal static class CefRecoveryMaintenanceClient
     }
 #endif
 
+    internal static async Task<CefMigrationCompletionResultReport?> QueryResultInstalledAsync(
+        CefMigrationCompletionExecutionRecord expected, CancellationToken cancellation)
+    {
+        try
+        {
+            void RequireAdministrator()
+            {
+                using var impersonated = WindowsIdentity.GetCurrent(true);
+                using var identity = WindowsIdentity.GetCurrent();
+                if (impersonated is not null || identity.IsSystem ||
+                    !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) ||
+                    !OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+                    throw new UnauthorizedAccessException("Elevated result reviewer required.");
+            }
+            RequireAdministrator();
+            cancellation.ThrowIfCancellationRequested();
+            using var pipe = Connect(CefRecoveryMaintenanceTransport.ResultPipeName);
+            using var server = CefRecoveryMaintenanceServerLease.Open(pipe);
+            return await ExchangeResultAsync(pipe, expected, () =>
+            {
+                RequireAdministrator();
+                server.RequireCurrent();
+            }, cancellation).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal static Task<CefMigrationCompletionResultReport?> ExchangeResultFixtureAsync(NamedPipeClientStream pipe,
+        CefMigrationCompletionExecutionRecord expected, Action requireServer, CancellationToken cancellation) =>
+        ExchangeResultAsync(pipe, expected, requireServer, cancellation);
+#endif
+
+    private static async Task<CefMigrationCompletionResultReport?> ExchangeResultAsync(NamedPipeClientStream pipe,
+        CefMigrationCompletionExecutionRecord expected, Action requireServer, CancellationToken cancellation)
+    {
+        try
+        {
+            if (!pipe.IsConnected || pipe.ReadMode != PipeTransmissionMode.Message) return null;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            var query = CefMigrationCompletionResultQuery.Create(expected);
+            requireServer();
+            timeout.Token.ThrowIfCancellationRequested();
+            await pipe.WriteAsync(query.CopyRecord().AsMemory(), timeout.Token).ConfigureAwait(false);
+            await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
+            byte[] buffer = new byte[CefMigrationCompletionResultReport.Size + 1];
+            int count = await pipe.ReadAsync(buffer.AsMemory(), timeout.Token).ConfigureAwait(false);
+            if (count != CefMigrationCompletionResultReport.Size || !pipe.IsMessageComplete) return null;
+            var report = query.ParseResponse(buffer.AsSpan(0, count), expected);
+            requireServer();
+            timeout.Token.ThrowIfCancellationRequested();
+            return report;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+
     internal static NamedPipeClientStream ConnectAdministratorInstalled() =>
         Connect(CefRecoveryMaintenanceTransport.AdministratorPipeName);
 
