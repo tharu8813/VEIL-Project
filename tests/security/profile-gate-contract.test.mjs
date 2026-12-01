@@ -3596,3 +3596,20 @@ test('independent resumption signer reviews exact historical proof and fresh bro
     assert.doesNotMatch(broker + protocol, /CefMigrationRecoveryResumeSigner|SignResumeInstalled|CopyReviewPackage/);
     assert.match(fixture, /old-bad-signature[\s\S]*?old-foreign-key[\s\S]*?wrong-proof[\s\S]*?cancel-during[\s\S]*?mutated-review-copy[\s\S]*?Resumption signer\/verifier round trip failed[\s\S]*?Resumption signer replay/);
 });
+
+test('resumption intent persists only exact guarded evidence and never authorizes recovery', async () => {
+    const resume = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryResumeSession.cs', 'utf8');
+    const disk = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryConsumptionFile.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(resume, /VEILMRI1[\s\S]*?package.CopyTo[\s\S]*?signature.CopyTo[\s\S]*?key.CopyTo[\s\S]*?FixedTimeEquals\(result.Review.Proof.CopyPublicKey\(\), result.CopyPublicKey\(\)\)/);
+    assert.match(resume, /!active \|\| failed \|\| Environment.CurrentManagedThreadId != thread[\s\S]*?Trusted\(\) && Same\(\) && Trusted\(\) && Current\(\)[\s\S]*?failed = true[\s\S]*?persist\(intent, Guard\) && Guard\(\)[\s\S]*?finally \{ active = false; \}/);
+    assert.match(resume, /RecordOnce\([\s\S]*?VerifyOnce\([\s\S]*?receipt = CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;\s*receipt = writer\(intent, guard\)[\s\S]*?Consumed && !accepted/);
+    assert.match(resume, /RecordInstalledIntent\([\s\S]*?OpenMigrationRecoveryInstalled\(Current\)[\s\S]*?session.RecordOnce[\s\S]*?CefMigrationRecoveryResumeIntentFile.Persist/);
+    assert.match(disk, /Inventory\(InstalledDirectory, pins\).Length == 0 &&\s*!CefMigrationRecoveryResumeIntentFile.AnyReserved/);
+    assert.match(disk, /names.Length == 0[\s\S]*?!CefMigrationRecoveryResumeIntentFile.AnyReserved\(directory, pins\)/);
+    const intent = disk.slice(disk.indexOf('internal static class CefMigrationRecoveryResumeIntentFile'));
+    assert.match(intent, /migration-resumption.intent[\s\S]*?migration-resumption\*[\s\S]*?FileMode.CreateNew[\s\S]*?FileOptions.WriteThrough[\s\S]*?Flush\(flushToDisk: true\)[\s\S]*?ReadExact\(file, destination, record.Length, sid\)/);
+    assert.doesNotMatch(intent, /File.Delete|File.Move|File.Replace|FileMode.OpenOrCreate|FinalizeLibraryRecovery|AdvanceAnchor/);
+    assert.doesNotMatch(broker + protocol, /RecordInstalledIntent|CefMigrationRecoveryResumeIntent/);
+});
