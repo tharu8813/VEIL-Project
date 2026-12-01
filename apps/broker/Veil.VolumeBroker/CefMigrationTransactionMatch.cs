@@ -66,6 +66,70 @@ internal static class CefMigrationTransactionMatch
         }
     }
 
+    // Detached prediction only: the caller must retain real custody across
+    // the entire observation, and obtain separate fresh execution authority.
+    // The projected journal is never written and is not a completion receipt.
+    internal sealed record CompletionPlan(Guid Store, byte[] ArmedFingerprint, byte[] CleanFingerprint,
+        byte[] Anchor, byte[] BeforeJournal, byte[] AfterJournal);
+
+    internal static CompletionPlan? PlanCompletion(CefMigrationBoundClaim claim, CefLibraryKeyLease key,
+        Guid expectedStore, ReadOnlySpan<byte> protectedRoot, ICefLibraryRecoveryEvidenceStorage storage,
+        Func<bool> current)
+    {
+        bool accepted = false;
+        try
+        {
+            bool Current() => !key.IsRevoked && current() && !key.IsRevoked;
+            var stable = new StableStorage(storage);
+            var matched = Inspect(claim, key, expectedStore, protectedRoot, stable, Current);
+            if (matched is null || !Current()) return null;
+            var anchor = stable.ReadAnchor();
+            var armed = CefLibraryRecoveryJournalRecord.Parse(stable.ReadJournal() ??
+                throw new InvalidDataException("Missing migration journal."));
+            if (!armed.Armed || !armed.Anchor.IsImmediateSuccessor(anchor)) return null;
+            byte[] before = armed.CopyRecord(), after = armed.Complete(anchor).CopyRecord();
+            var projected = CefLibraryRecoveryInspector.Inspect(key, expectedStore, protectedRoot,
+                new CompletionProjection(stable, anchor, before, after), Current);
+            if (projected?.Disposition != CefLibraryRecoveryDisposition.Clean ||
+                projected.Store != expectedStore || !Current()) return null;
+            var fresh = Inspect(claim, key, expectedStore, protectedRoot, stable, Current);
+            if (fresh is null || !CryptographicOperations.FixedTimeEquals(matched.CopyFingerprint(), fresh.CopyFingerprint()) ||
+                !before.AsSpan().SequenceEqual(stable.ReadJournal()) || !anchor.Matches(stable.ReadAnchor()) ||
+                !Current()) return null;
+            var again = CefLibraryRecoveryInspector.Inspect(key, expectedStore, protectedRoot,
+                new CompletionProjection(stable, anchor, before, after), Current);
+            if (again?.Disposition != CefLibraryRecoveryDisposition.Clean || again.Store != expectedStore ||
+                !CryptographicOperations.FixedTimeEquals(projected.CopyFingerprint(), again.CopyFingerprint()) ||
+                !before.AsSpan().SequenceEqual(stable.ReadJournal()) || !anchor.Matches(stable.ReadAnchor()) ||
+                !Current()) return null;
+            accepted = true;
+            return new(expectedStore, matched.CopyFingerprint(), projected.CopyFingerprint(), anchor.CopyRecord(),
+                before.ToArray(), after.ToArray());
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+        finally { if (!accepted) key.Revoke(); }
+    }
+
+    private sealed class CompletionProjection(ICefLibraryRecoveryEvidenceStorage inner,
+        CefLibraryAnchorState anchor, byte[] before, byte[] after) : ICefLibraryRecoveryEvidenceStorage
+    {
+        public CefLibraryAnchorState ReadAnchor()
+        {
+            var observed = inner.ReadAnchor();
+            if (!anchor.Matches(observed)) throw new InvalidDataException("Migration completion anchor changed.");
+            return observed;
+        }
+        public byte[]? ReadJournal()
+        {
+            if (!before.AsSpan().SequenceEqual(inner.ReadJournal()))
+                throw new InvalidDataException("Migration completion journal changed.");
+            _ = ReadAnchor();
+            return after.ToArray();
+        }
+        public IEnumerable<string> ReadNames() => inner.ReadNames();
+        public byte[]? ReadOwnedEntry(string name) => inner.ReadOwnedEntry(name);
+    }
+
     // The real adapter owns retained namespace custody. This wrapper
     // rejects any differing sampled observation, including a changed
     // authenticated envelope during the correlation-only reads.
