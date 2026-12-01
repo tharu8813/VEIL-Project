@@ -54,6 +54,10 @@ internal sealed class CefMigrationRecoveryReviewSession
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }
     }
 
+    internal bool IsLive(ClientIdentity expectedOwner, Guid expectedGeneration) =>
+        owner == expectedOwner && generation == expectedGeneration &&
+        clock.GetUtcNow() < expires && clock.GetElapsedTime(started) < TimeSpan.FromMinutes(2);
+
     // Consume before trust acquisition or any supplied input checks, including
     // refusal, cancellation and exceptions. The trust callback is synchronous.
     internal bool VerifyOnce(ClientIdentity expectedOwner, Guid expectedGeneration,
@@ -100,6 +104,7 @@ internal sealed class CefMigrationRecoveryReviewSession
 internal sealed class CefInstalledMigrationRecoveryReviewSession
 {
     private readonly CefMigrationRecoveryReviewSession session;
+    private readonly CefMigrationRecoveryConsumption consumption = new();
     private readonly Guid store;
     private readonly CefRecoveryAdministratorObservation administrator;
 
@@ -139,16 +144,18 @@ internal sealed class CefInstalledMigrationRecoveryReviewSession
             bool Current() => Bound(owner, token, administratorProcess, administrator, ownerCurrent, administratorCurrent, cancellation);
             if (!Current()) return null;
             using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationRecoveryInstalled(Current);
+            if (!CefMigrationRecoveryConsumptionFile.EmptyInstalled()) return null;
             var result = CefMigrationRecoveryReviewSession.Begin(owner, generation, store,
                 () => CefMigrationJointRecoveryObservation.ReadMatchedInstalled(store, owner, token, administratorProcess,
                     administrator, Current, administratorCurrent, openProfile, cancellation),
                 trust.ReadTrustedDigest, Current);
-            return result is not null && Current() ? new(result, store, administrator) : null;
+            return result is not null && Current() && CefMigrationRecoveryConsumptionFile.EmptyInstalled() && Current()
+                ? new(result, store, administrator) : null;
         }
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }
     }
 
-    internal bool VerifyInstalled(ClientIdentity owner, Guid generation, ReadOnlyMemory<byte> decision,
+    private bool VerifyInstalled(ClientIdentity owner, Guid generation, ReadOnlyMemory<byte> decision,
         ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
         CefProcessTokenObserver.LaunchTokenLease token, SafeProcessHandle administratorProcess,
         Func<bool> ownerCurrent, Func<bool> administratorCurrent,
@@ -164,5 +171,51 @@ internal sealed class CefInstalledMigrationRecoveryReviewSession
                 return verify(trust.ReadTrustedDigest);
             }, Current);
     }
+
+    // Verification alone remains private. Durable consumption is the only
+    // installed outcome, and even Consumed is not permission to finalize.
+    internal CefMigrationRecoveryConsumptionResult ConsumeInstalled(ClientIdentity owner, Guid generation,
+        ReadOnlyMemory<byte> decision, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
+        CefProcessTokenObserver.LaunchTokenLease token, SafeProcessHandle administratorProcess,
+        Func<bool> ownerCurrent, Func<bool> administratorCurrent,
+        Func<Func<bool>, CefRegisteredProfileLease> openProfile, CancellationToken cancellation = default)
+    {
+        var receipt = CefMigrationRecoveryConsumptionResult.Refused;
+        CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease? trust = null;
+        try
+        {
+            bool Current() => session.IsLive(owner, generation) &&
+                Bound(owner, token, administratorProcess, administrator, ownerCurrent, administratorCurrent, cancellation);
+            bool Fresh(CefMigrationRecoveryConsumedRecord proof)
+            {
+                if (!Current() || trust is null) return false;
+                byte[] pin = SHA256.HashData(proof.CopyPublicKey());
+                if (!CryptographicOperations.FixedTimeEquals(pin, trust.ReadTrustedDigest())) return false;
+                var observed = CefMigrationJointRecoveryObservation.ReadMatchedInstalled(store, owner, token,
+                    administratorProcess, administrator, Current, administratorCurrent, openProfile, cancellation);
+                return observed is not null &&
+                    CryptographicOperations.FixedTimeEquals(proof.Request.Evidence.CopyRecord(), observed.CopyRecord()) &&
+                    CryptographicOperations.FixedTimeEquals(pin, trust.ReadTrustedDigest()) && Current();
+            }
+            try
+            {
+                receipt = consumption.Run(session.CopyReviewRequest(), decision, signature, publicKey,
+                    proof =>
+                    {
+                        if (!Current()) return false;
+                        // Hold the same thread-bound protected trust lease through
+                        // verification and consumption. No interactive wait here.
+                        trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationRecoveryInstalled(Current);
+                        return VerifyInstalled(owner, generation, proof.CopyDecision(), proof.CopySignature(), proof.CopyPublicKey(),
+                            token, administratorProcess, ownerCurrent, administratorCurrent, openProfile, cancellation);
+                    }, Fresh, CefMigrationRecoveryConsumptionFile.WriteInstalled);
+                return receipt;
+            }
+            finally { trust?.Dispose(); }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        { return receipt == CefMigrationRecoveryConsumptionResult.Refused ? receipt : CefMigrationRecoveryConsumptionResult.ConsumptionUncertain; }
+    }
+
 }
 #endif
