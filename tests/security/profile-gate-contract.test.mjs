@@ -3807,3 +3807,18 @@ test('completion revalidates live armed evidence without recursive full plan rec
     assert.match(fixture, /journal-corrupt-during-marker[\s\S]*?journal-corrupt-before-write[\s\S]*?Invalid signature triggered generation scans[\s\S]*?Excessive repeated completion generation scans/);
     assert.match(native, /DIAGNOSTIC: native migration completion invalidSignature=[\s\S]*?elapsedMs=[\s\S]*?live=/);
 });
+
+test('native retained marker stage uses bounded live custody without relaxing full pre/post evidence', async () => {
+    const execute = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationJournalCompletion.cs', 'utf8');
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    assert.match(execute, /bool retainedNativeMarkerCustody = false/);
+    assert.match(execute, /if \(!retainedNativeMarkerCustody\)\s*result = persist\(record, guard\);[\s\S]*?if \(!activeMarker \|\| markerFailed \|\| Environment.CurrentManagedThreadId != thread\)[\s\S]*?Current\(\) && JournalMatches\(plan.BeforeJournal\) && Current\(\)[\s\S]*?markerFailed = true;[\s\S]*?persist\(record, MarkerCurrent\)[\s\S]*?ConsumptionUncertain[\s\S]*?finally \{ activeMarker = false; \}/);
+    assert.match(auth, /if \(!Guard\(\)\) return false;[\s\S]*?return Guard\(\) && persist\(record, Guard\) && Guard\(\);/);
+    assert.match(execute, /!SameArmed\(\) \|\| !JournalMatches\(plan.BeforeJournal\) \|\| !Retained\(\)[\s\S]*?journal.ReplaceFlushed/);
+    assert.match(root, /inspection.FinalizeEvidence[\s\S]*?new CefMigrationJournalCompletion\(\).Run[\s\S]*?retainedNativeMarkerCustody: true/);
+    assert.equal([...root.matchAll(/retainedNativeMarkerCustody: true/g)].length, 1);
+    assert.match(fixture, /foreach \(bool retainedNativeMarkerCustody in new\[\] \{ false, true \}\)[\s\S]*?journal-pin-during-marker[\s\S]*?journal-marker-guard-latched[\s\S]*?journal-marker-guard-thread[\s\S]*?Marker guard escaped its write scope/);
+});
+
