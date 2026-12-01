@@ -8,15 +8,16 @@ namespace Veil.VolumeBroker;
 
 // Dormant one-shot orchestration. A trusted launch authority must provide
 // the actual process handle from a separately authorized elevated reviewer
-// launch. No credentials, token acquisition, PID nomination, elevation,
-// shell execution, listener registration or retry is implemented here.
+// launch. The administrator source and authorization must come from trusted
+// custody; no credentials, PID nomination, elevation or shell fallback.
 internal sealed class CefMigrationReviewerLaunchScope
 {
     private int attempted;
 
     internal async Task<CefMigrationReviewSignature?> RunInstalledAsync(ClientIdentity owner, Guid generation,
         ReadOnlyMemory<byte> package, Func<bool> ownerCurrent,
-        Func<string, string, CancellationToken, SafeProcessHandle> launchAuthorizedReviewer,
+        SafeProcessHandle authorizedAdministrator, Func<bool> administratorAuthorized,
+        Func<SafeAccessTokenHandle, string, string, CancellationToken, SafeProcessHandle> launchAuthorizedReviewer,
         CancellationToken cancellation)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0 ||
@@ -32,6 +33,9 @@ internal sealed class CefMigrationReviewerLaunchScope
                 !operation.IsCancellationRequested;
             if (!OwnerCurrent()) return null;
             _ = CefMigrationReviewExport.Read(owned, owner, generation, DateTimeOffset.UtcNow);
+            bool Authorized() => OwnerCurrent() && administratorAuthorized() && OwnerCurrent();
+            using var authority = CefProcessTokenObserver.ReviewAdministratorLaunchLease.AcquireInstalled(
+                authorizedAdministrator, owner, generation, Authorized);
             using var files = ReviewerFiles.Open();
             // Create first-instance pipe before launching; client connects once.
             using var pipe = CefRecoveryMaintenanceTransport.CreateReviewInstalled();
@@ -42,14 +46,14 @@ internal sealed class CefMigrationReviewerLaunchScope
             connection.Token.ThrowIfCancellationRequested();
             // Trusted internal launcher owns separate-account authorization
             // and transfers the actual created process handle to this scope.
-            using var launched = launchAuthorizedReviewer(
-                CefMigrationReviewPeerLease.InstalledReviewerPath, "--review-migration", connection.Token);
+            using var launched = authority.Launch(
+                CefMigrationReviewPeerLease.InstalledReviewerPath, "--review-migration", launchAuthorizedReviewer, connection.Token);
             connection.Token.ThrowIfCancellationRequested();
             bool BoundOwner()
             {
-                if (!OwnerCurrent()) return false;
+                if (!OwnerCurrent() || !authority.Current(owner, generation)) return false;
                 files.RequireCurrent();
-                return OwnerCurrent();
+                return authority.Current(owner, generation) && OwnerCurrent();
             }
             using var lifetime = CefMigrationReviewerLifetime.AcquireInstalled(launched, owner, generation, BoundOwner);
             bool Current() => lifetime.Current(owner, generation);
