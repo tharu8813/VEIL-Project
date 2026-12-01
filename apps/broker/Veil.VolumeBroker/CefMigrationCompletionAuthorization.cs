@@ -572,6 +572,67 @@ internal sealed class CefInstalledMigrationCompletionAuthorization
                 administrator, Current, administratorCurrent, openProfile, cancellation, attempt.Marker), Current);
     }
 
+    // Dormant one-connection server. Caller owns the broker serialization
+    // and captured owner/token for the entire exchange; never register this
+    // as a normal owner command. Own and close the connected pipe, even on
+    // refusal, and never dispatch a second request on it.
+    internal async Task ServeInstalledExecutionReportAsync(System.IO.Pipes.NamedPipeServerStream pipe,
+        ClientIdentity owner, Guid generation, CefProcessTokenObserver.LaunchTokenLease token,
+        Func<bool> ownerCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        using (pipe)
+        {
+            try
+            {
+                CefMigrationApprovalLease.RequireService();
+                var query = await CefRecoveryMaintenanceTransport.ReadResultQueryAsync(pipe, cancellation).ConfigureAwait(false);
+                var attempt = Volatile.Read(ref executionAttempt);
+                if (attempt is null || attempt.Owner != owner || attempt.Generation != generation ||
+                    !query.Matches(attempt.Marker)) return;
+                var (identity, process) = Native.Identify(pipe);
+                using (process)
+                {
+                    CefRecoveryAdministratorPolicy.RequireSame(administrator,
+                        CefProcessTokenObserver.ObserveRecoveryAdministrator(pipe, process, identity), owner);
+                    bool failed = false;
+                    bool Current()
+                    {
+                        if (failed) return false;
+                        try
+                        {
+                            CefMigrationApprovalLease.RequireService();
+                            token.RequireCurrent();
+                            if (!cancellation.IsCancellationRequested && ownerCurrent() &&
+                                token.VerifiedMigrationOwner() == owner &&
+                                ReferenceEquals(attempt, Volatile.Read(ref executionAttempt)) &&
+                                Native.MatchesPipeClient(pipe, process, identity))
+                            {
+                                CefRecoveryAdministratorPolicy.RequireSame(administrator,
+                                    CefProcessTokenObserver.ObserveReviewAdministratorPrimary(process, identity), owner);
+                                if (Native.MatchesPipeClient(pipe, process, identity) &&
+                                    ownerCurrent() && !cancellation.IsCancellationRequested) return true;
+                            }
+                        }
+                        catch (Exception error) when (error is not OutOfMemoryException) { }
+                        failed = true;
+                        return false;
+                    }
+                    if (!Current()) return;
+                    var report = ObserveInstalledExecutionReport(owner, generation, query.CopyChallenge(), token,
+                        process, ownerCurrent, Current, openProfile, cancellation);
+                    if (report is null || !Current()) return;
+                    await CefRecoveryMaintenanceTransport.WriteResultReportAsync(pipe, report, cancellation).ConfigureAwait(false);
+                    // Delivery is observational, not an atomic authority
+                    // guarantee. Keep the pipe/process open while the peer
+                    // verifies the broker and discard any second message.
+                    await CefRecoveryMaintenanceTransport.AwaitClientCloseAsync(pipe, cancellation).ConfigureAwait(false);
+                }
+            }
+            catch (Exception error) when (error is not OutOfMemoryException) { }
+        }
+    }
+
     // Read-only post-attempt diagnosis under a new retained observation.
     // The original session may have expired; this never restores authority.
     // The caller must continue to serialize broker operations and preserve
