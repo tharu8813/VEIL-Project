@@ -3498,7 +3498,7 @@ test('independent migration recovery signer requires explicit exact review and i
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
     const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
     assert.match(request, /VEILMRQ1[\s\S]*?evidence.CopyRecord\(\).CopyTo\(bytes, 8\)[\s\S]*?challenge.CopyTo[\s\S]*?expires.UtcTicks/);
-    assert.match(request, /bytes.Length != Size[\s\S]*?IndexOfAnyExcept\(\(byte\)0\) < 0[\s\S]*?expiry <= 0 \|\| expiry > DateTimeOffset.MaxValue.UtcTicks[\s\S]*?CefMigrationMatchedRecoveryEvidence.Parse[\s\S]*?new\(bytes.ToArray\(\)\)/);
+    assert.match(request, /bytes.Length != Size[\s\S]*?byte\[\] owned = bytes.ToArray\(\);[\s\S]*?IndexOfAnyExcept\(\(byte\)0\) < 0[\s\S]*?expiry <= 0 \|\| expiry > DateTimeOffset.MaxValue.UtcTicks[\s\S]*?CefMigrationMatchedRecoveryEvidence.Parse\(owned.AsSpan[\s\S]*?new\(owned\)/);
     assert.match(request, /Fresh\(DateTimeOffset now\) => Expires > now && Expires - now <= TimeSpan.FromMinutes\(2\)/);
     assert.match(session, /CopyReviewRequest\(\) => CefMigrationRecoveryReviewRequest.Create\(reviewed, challenge, expires\).CopyRecord\(\)/);
     assert.match(signer, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?CefMigrationRecoveryReviewRequest.Parse\(package\)[\s\S]*?clock.GetElapsedTime\(started\) < TimeSpan.FromMinutes\(2\)/);
