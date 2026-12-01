@@ -355,14 +355,14 @@ internal static class CefLibraryInitializationWindowsFixture
                             "Bound recovery review did not observe anchored successor.");
                         foreach (string mode in new[] { "completion-valid", "completion-revoked", "completion-wrong-claim" })
                         {
-                            var claim = completionClaim;
+                            var fixtureCompletionClaim = completionClaim;
                             if (mode == "completion-wrong-claim")
                             {
                                 var wrongRequest = Veil.Shared.CefMigrationWireRequest.Create(Guid.NewGuid(), store,
                                     last.Generation, (ulong)last.Generation, last.CopyRecord(), Candidate(3, destructive: true));
                                 var wrongApproval = CefMigrationApproval.Create(Guid.NewGuid(), wrongRequest, completionOwner,
                                     Guid.NewGuid(), DateTimeOffset.UtcNow.AddMinutes(-1));
-                                claim = CefMigrationBoundClaim.Create(wrongApproval, wrongRequest);
+                                fixtureCompletionClaim = CefMigrationBoundClaim.Create(wrongApproval, wrongRequest);
                             }
                             using var completionProfile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
                                 () => status, () => true);
@@ -370,7 +370,7 @@ internal static class CefLibraryInitializationWindowsFixture
                                 bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes));
                             var before = Directory.EnumerateFiles(layout.LibraryGenerationRoot).ToDictionary(p => p, File.ReadAllBytes);
                             var plan = completionRoot.InspectMigrationCompletionFixture(completionProfile, identity.AccessToken,
-                                () => mode != "completion-revoked", claim, fixture, sid.Value);
+                                () => mode != "completion-revoked", fixtureCompletionClaim, fixture, sid.Value);
                             Check((plan is not null) == (mode == "completion-valid"), "Protected completion projection: " + mode);
                             if (plan is not null)
                                 Check(plan.ArmedFingerprint.SequenceEqual(reviewed.CopyFingerprint()) &&
