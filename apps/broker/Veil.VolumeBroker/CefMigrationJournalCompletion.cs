@@ -51,6 +51,16 @@ internal sealed class CefMigrationJournalCompletion
                 failed = true;
                 return false;
             }
+            // Native storage and the root key independently revalidate their
+            // retained handles on every access. Avoid recursively re-running
+            // the complete outer custody graph from each read-only scan step.
+            // This guard is never used for marker or journal mutation. All
+            // scans are bracketed by the full Current/Retained checks.
+            bool ScanCurrent() => retainedNativeMarkerCustody
+                ? !failed && Environment.CurrentManagedThreadId == thread &&
+                    !key.IsRevoked && session.IsLive(owner, generation)
+                : Current();
+
             bool JournalMatches(byte[] bytes) => bytes.AsSpan().SequenceEqual(journal.ReadRecord()) &&
                 bytes.AsSpan().SequenceEqual(storage.ReadJournal()) &&
                 plan.Anchor.AsSpan().SequenceEqual(storage.ReadAnchor().CopyRecord());
@@ -66,7 +76,9 @@ internal sealed class CefMigrationJournalCompletion
                 if (!Current() || !JournalMatches(plan.BeforeJournal)) return null;
                 if (authenticatedPlan is null)
                 {
-                    var actual = CefMigrationTransactionMatch.PlanCompletion(claim, key, store, root, storage, Current);
+                    var actual = retainedNativeMarkerCustody
+                        ? CefMigrationTransactionMatch.PlanCompletion(claim, key, store, root, storage, ScanCurrent)
+                        : CefMigrationTransactionMatch.PlanCompletion(claim, key, store, root, storage, Current);
                     if (actual is null || !JournalMatches(plan.BeforeJournal) || !Current()) return null;
                     var library = CefLibraryRecoveryReviewExport.Create(new CefLibraryRecoveryEvidence(store,
                         CefLibraryRecoveryDisposition.ArmedAnchored, actual.ArmedFingerprint), registered);
@@ -76,7 +88,9 @@ internal sealed class CefMigrationJournalCompletion
                     authenticatedPlan = actual;
                     return observation;
                 }
-                var evidence = CefLibraryRecoveryInspector.Inspect(key, store, root, storage, Current);
+                var evidence = retainedNativeMarkerCustody
+                    ? CefLibraryRecoveryInspector.Inspect(key, store, root, storage, ScanCurrent)
+                    : CefLibraryRecoveryInspector.Inspect(key, store, root, storage, Current);
                 if (evidence?.Disposition != CefLibraryRecoveryDisposition.ArmedAnchored ||
                     !CryptographicOperations.FixedTimeEquals(authenticatedPlan.ArmedFingerprint, evidence.CopyFingerprint()) ||
                     !JournalMatches(plan.BeforeJournal) || !Current()) return null;
@@ -128,7 +142,7 @@ internal sealed class CefMigrationJournalCompletion
                     }
                     if (result == CefMigrationRecoveryConsumptionResult.Refused) markerPossible = false;
                     return result;
-                });
+                }, retainedNativeMarkerCustody);
             if (receipt != CefMigrationRecoveryConsumptionResult.Consumed)
                 return markerPossible || receipt == CefMigrationRecoveryConsumptionResult.ConsumptionUncertain
                     ? CefLibraryRecoveryFinalizationResult.RecoveryRequired : CefLibraryRecoveryFinalizationResult.Refused;
@@ -161,7 +175,11 @@ internal sealed class CefMigrationJournalCompletion
                     journalAttempted = true;
                     if (!journal.ReplaceFlushed(plan.BeforeJournal, plan.AfterJournal) ||
                         !JournalMatches(plan.AfterJournal) || !Retained()) return false;
-                    var clean = CefMigrationTransactionMatch.ObserveRestart(claim, key, store, root, storage, plan, Retained);
+                    // The actual clean chain is still fully authenticated.
+                    // Retained brackets the scan and is required for success.
+                    var clean = retainedNativeMarkerCustody
+                        ? CefMigrationTransactionMatch.ObserveRestart(claim, key, store, root, storage, plan, ScanCurrent)
+                        : CefMigrationTransactionMatch.ObserveRestart(claim, key, store, root, storage, plan, Retained);
                     finished = clean?.State == CefMigrationCompletionRestartState.CleanObserved &&
                         JournalMatches(plan.AfterJournal) && Retained();
                     return finished;
