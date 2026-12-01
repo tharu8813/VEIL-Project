@@ -360,6 +360,8 @@ internal sealed class CefInstalledMigrationCompletionAuthorization
     private readonly Guid store;
     private readonly CefRecoveryAdministratorObservation administrator;
     private int attempted;
+    private sealed record ExecutionAttempt(ClientIdentity Owner, Guid Generation, CefMigrationCompletionExecutionRecord Marker);
+    private ExecutionAttempt? executionAttempt;
 
     private CefInstalledMigrationCompletionAuthorization(CefMigrationCompletionAuthorization session,
         Guid store, CefRecoveryAdministratorObservation administrator)
@@ -500,8 +502,20 @@ internal sealed class CefInstalledMigrationCompletionAuthorization
                         {
                             if (!retainedClaim() || claim.Request.StoreId != store) return false;
                             using var profile = openProfile(retainedClaim);
+                            if (reviewed.Length != CefMigrationCompletionAuthorization.Size ||
+                                signature.Length != CefMigrationSignedRecoveryDecision.SignatureSize ||
+                                publicKey.Length != CefMigrationSignedRecoveryDecision.PublicKeySize) return false;
+                            byte[] exactRequest = reviewed.ToArray(), exactSignature = signature.ToArray(),
+                                exactKey = publicKey.ToArray();
+                            if (!CryptographicOperations.FixedTimeEquals(session.CopyRequest(), exactRequest))
+                                return false;
+                            var expected = CefMigrationCompletionExecutionRecord.Create(session.CopyReviewPackage(),
+                                exactSignature, exactKey);
+                            // Remember only this exact attempted execution, not
+                            // the result of a detached or historical verification.
+                            Volatile.Write(ref executionAttempt, new ExecutionAttempt(owner, generation, expected));
                             receipt = profile.CompleteMigration(token, session, owner, generation, intent, proof,
-                                reviewed, signature, publicKey, approval, claim, trust.ReadTrustedDigest, retainedClaim);
+                                exactRequest, exactSignature, exactKey, approval, claim, trust.ReadTrustedDigest, retainedClaim);
                             return receipt == CefLibraryRecoveryFinalizationResult.Finalized && retainedClaim();
                         });
                     return migration?.Disposition == CefMigrationRecoveryDisposition.BoundClaimed &&
@@ -517,6 +531,24 @@ internal sealed class CefInstalledMigrationCompletionAuthorization
             return receipt == CefLibraryRecoveryFinalizationResult.Finalized
                 ? CefLibraryRecoveryFinalizationResult.CompletionUncertain : receipt;
         }
+    }
+
+    // Read-only post-attempt diagnosis under a new retained observation.
+    // The original session may have expired; this never restores authority.
+    // The caller must continue to serialize broker operations and preserve
+    // quarantine irrespective of the returned state.
+    internal CefMigrationCompletionRestartState ObserveInstalledExecutionResult(ClientIdentity owner, Guid generation,
+        CefProcessTokenObserver.LaunchTokenLease token,
+        Microsoft.Win32.SafeHandles.SafeProcessHandle administratorProcess, Func<bool> ownerCurrent,
+        Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        var attempt = Volatile.Read(ref executionAttempt);
+        if (attempt is null || attempt.Owner != owner || attempt.Generation != generation ||
+            cancellation.IsCancellationRequested)
+            return CefMigrationCompletionRestartState.Unresolved;
+        return CefMigrationCompletionReconciliation.ClassifyInstalled(store, owner, token, administratorProcess,
+            administrator, ownerCurrent, administratorCurrent, openProfile, cancellation, attempt.Marker);
     }
 
 }
