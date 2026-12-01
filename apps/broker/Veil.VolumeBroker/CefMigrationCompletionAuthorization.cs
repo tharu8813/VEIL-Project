@@ -230,3 +230,91 @@ internal sealed class CefMigrationCompletionReview
         return result;
     }
 }
+
+#if VEIL_CEF_BROKER || VEIL_CEF_PROFILE_ACCESS_TEST
+// Dormant installed read-only adapter. The trusted caller owns broker serial
+// and the authenticated owner/admin process handles throughout each call.
+// Never retain an observation or authority callback beyond its file scope.
+internal sealed class CefInstalledMigrationCompletionAuthorization
+{
+    private readonly CefMigrationCompletionAuthorization session;
+    private readonly Guid store;
+    private readonly CefRecoveryAdministratorObservation administrator;
+    private int attempted;
+
+    private CefInstalledMigrationCompletionAuthorization(CefMigrationCompletionAuthorization session,
+        Guid store, CefRecoveryAdministratorObservation administrator)
+    {
+        this.session = session;
+        this.store = store;
+        this.administrator = administrator;
+    }
+
+    internal byte[] CopyReviewPackage() => session.CopyReviewPackage();
+
+    private static bool WithEvidence(Guid store, ClientIdentity owner, CefProcessTokenObserver.LaunchTokenLease token,
+        Microsoft.Win32.SafeHandles.SafeProcessHandle administratorProcess, CefRecoveryAdministratorObservation administrator,
+        Func<bool> ownerCurrent, Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation,
+        Func<CefMigrationRecoveryResumeIntent, CefMigrationRecoveryConsumedRecord,
+            Func<CefMigrationCompletionObservation?>, Func<byte[]>, Func<bool>, bool> inspect)
+    {
+        try
+        {
+            bool Current()
+            {
+                if (cancellation.IsCancellationRequested || !ownerCurrent() || !administratorCurrent()) return false;
+                CefMigrationApprovalLease.RequireService();
+                token.RequireCurrent();
+                if (token.VerifiedMigrationOwner() != owner) return false;
+                CefRecoveryAdministratorPolicy.RequireSame(administrator,
+                    CefProcessTokenObserver.ObserveReviewAdministratorPrimary(administratorProcess, administrator.Identity), owner);
+                return ownerCurrent() && administratorCurrent() && !cancellation.IsCancellationRequested;
+            }
+            if (store == Guid.Empty || !Current()) return false;
+            using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationRecoveryInstalled(Current);
+            return CefMigrationRecoveryResumeIntentFile.InspectIntentInstalled(Current, (intent, retainedIntent) =>
+                CefMigrationRecoveryConsumptionFile.InspectInstalled(retainedIntent, (proof, retainedBoth) =>
+                {
+                    CefMigrationCompletionObservation? Observe() => retainedBoth()
+                        ? CefMigrationJointRecoveryObservation.ReadCompletionInstalled(store, owner, token,
+                            administratorProcess, administrator, retainedBoth, administratorCurrent, openProfile, cancellation)
+                        : null;
+                    return retainedBoth() && inspect(intent, proof, Observe, trust.ReadTrustedDigest, retainedBoth) &&
+                        retainedBoth();
+                }) == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature)
+                == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return false; }
+    }
+
+    internal static CefInstalledMigrationCompletionAuthorization? BeginInstalled(Guid store, ClientIdentity owner,
+        Guid generation, CefProcessTokenObserver.LaunchTokenLease token,
+        Microsoft.Win32.SafeHandles.SafeProcessHandle administratorProcess, CefRecoveryAdministratorObservation administrator,
+        Func<bool> ownerCurrent, Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        CefMigrationCompletionAuthorization? session = null;
+        bool matched = WithEvidence(store, owner, token, administratorProcess, administrator, ownerCurrent,
+            administratorCurrent, openProfile, cancellation, (intent, proof, observe, pin, retained) =>
+            {
+                session = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, proof, observe, pin, retained);
+                return session is not null;
+            });
+        return matched && session is not null ? new(session, store, administrator) : null;
+    }
+
+    internal bool VerifyInstalled(ClientIdentity owner, Guid generation, ReadOnlyMemory<byte> reviewed,
+        ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey, CefProcessTokenObserver.LaunchTokenLease token,
+        Microsoft.Win32.SafeHandles.SafeProcessHandle administratorProcess, Func<bool> ownerCurrent,
+        Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        // Consume even when opening the protected evidence or trust fails.
+        if (Interlocked.Exchange(ref attempted, 1) != 0) return false;
+        return WithEvidence(store, owner, token, administratorProcess, administrator, ownerCurrent, administratorCurrent,
+            openProfile, cancellation, (intent, proof, observe, pin, retained) =>
+                session.VerifyOnce(owner, generation, intent, proof, reviewed, signature, publicKey, observe, pin, retained));
+    }
+}
+#endif
