@@ -20,7 +20,8 @@ internal static class CefMigrationRecoveryConsumptionFile
     {
         CefMigrationApprovalLease.RequireService();
         using var pins = CefMigrationApprovalPublisher.DirectoryPins.Open(InstalledDirectory, null);
-        return Inventory(InstalledDirectory, pins).Length == 0;
+        return Inventory(InstalledDirectory, pins).Length == 0 &&
+            !CefMigrationRecoveryResumeIntentFile.AnyReserved(InstalledDirectory, pins);
     }
 
     internal static CefMigrationRecoveryConsumptionResult WriteInstalled(CefMigrationRecoveryConsumedRecord proof, Func<bool> current)
@@ -79,7 +80,8 @@ internal static class CefMigrationRecoveryConsumptionFile
             if (names.Length == 0)
             {
                 identity();
-                return current() && Inventory(directory, pins).Length == 0 && current()
+                return current() && Inventory(directory, pins).Length == 0 &&
+                    !CefMigrationRecoveryResumeIntentFile.AnyReserved(directory, pins) && current()
                     ? CefMigrationRecoveryReconciliationResult.Empty : unresolved;
             }
             if (!names.SequenceEqual(new[] { Name }, StringComparer.Ordinal)) return unresolved;
@@ -144,7 +146,8 @@ internal static class CefMigrationRecoveryConsumptionFile
                 pins.RequireCurrent();
             }
             Require();
-            if (Inventory(directory, pins).Length != 0) return CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
+            if (Inventory(directory, pins).Length != 0 || CefMigrationRecoveryResumeIntentFile.AnyReserved(directory, pins))
+                return CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
             byte[] record = proof.CopyRecord();
             string destination = Path.Combine(directory, Name);
             var security = new FileSecurity();
@@ -162,7 +165,8 @@ internal static class CefMigrationRecoveryConsumptionFile
                 CefMigrationApprovalLease.ReadExact(file, destination, record.Length, sid)))
                 throw new InvalidDataException("Recovery consumption readback mismatch.");
             Require();
-            if (!Inventory(directory, pins).SequenceEqual(new[] { Name }, StringComparer.Ordinal))
+            if (!Inventory(directory, pins).SequenceEqual(new[] { Name }, StringComparer.Ordinal) ||
+                CefMigrationRecoveryResumeIntentFile.AnyReserved(directory, pins))
                 throw new InvalidDataException("Recovery consumption namespace changed.");
             Require();
             return CefMigrationRecoveryConsumptionResult.Consumed;
@@ -181,6 +185,8 @@ internal static class CefMigrationRecoveryConsumptionFile
 internal static class CefMigrationRecoveryResumeIntentFile
 {
     internal const string Name = "migration-resumption.intent";
+    internal static bool AnyReserved(string directory, CefMigrationApprovalPublisher.DirectoryPins pins) =>
+        Inventory(directory, pins).Length != 0;
     private static string InstalledDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL");
 
