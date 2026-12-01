@@ -2531,7 +2531,15 @@ test('maintenance transport is a separate local one-message endpoint with disabl
     assert.match(transport, /CreateInstalled\(\)[\s\S]*?WindowsIdentity.GetCurrent\(true\)[\s\S]*?!identity.IsSystem[\s\S]*?Environment.ProcessPath, installed[\s\S]*?return Create\(PipeName, Descriptor\)/);
     assert.match(transport, /CreateNamedPipeW\([\s\S]*?Duplex \| First \| Overlapped,\s*Message \| ReadMessage \| RejectRemote, 1, 4096, 4096/);
     assert.match(transport, /ReadRequestAsync[\s\S]*?CancelAfter\(TimeSpan.FromSeconds\(5\)\)[\s\S]*?PipeTransmissionMode.Message[\s\S]*?new byte\[CefRecoveryMaintenanceRequest.Size \+ 1\][\s\S]*?ReadAsync[\s\S]*?count != CefRecoveryMaintenanceRequest.Size \|\| !pipe.IsMessageComplete[\s\S]*?CefRecoveryMaintenanceRequest.Parse\(exact\)/);
-    assert.equal([...transport.matchAll(/pipe\.ReadAsync\(/g)].length, 2);
+    // Count each approved read site separately; the result endpoint is not
+    // an extra read on the existing maintenance connection.
+    const maintenanceRead = transport.slice(transport.indexOf('internal static async Task<byte[]> ReadRequestAsync('), transport.indexOf('internal static async Task WriteReplyAsync('));
+    const closeRead = transport.slice(transport.indexOf('internal static async Task AwaitClientCloseAsync('), transport.indexOf('[StructLayout'));
+    const resultRead = transport.slice(transport.indexOf('internal static async Task<CefMigrationCompletionResultQuery> ReadResultQueryAsync('), transport.indexOf('internal static async Task WriteResultReportAsync('));
+    assert.equal([...maintenanceRead.matchAll(/pipe\.ReadAsync\(/g)].length, 1);
+    assert.equal([...closeRead.matchAll(/pipe\.ReadAsync\(/g)].length, 1);
+    assert.equal([...resultRead.matchAll(/pipe\.ReadAsync\(/g)].length, 1);
+    assert.equal([...transport.matchAll(/pipe\.ReadAsync\(/g)].length, 3);
     assert.match(reply, /HeaderSize = 9[\s\S]*?MaximumSize = HeaderSize \+ CefLibraryRecoveryReviewExport.Size[\s\S]*?VEILMNR1/);
     const endpoint = broker.slice(broker.indexOf('private async Task ServeRecoveryMaintenanceOnceAsync('), broker.indexOf('private static string? LockCode'));
     assert.match(endpoint, /ReadRequestAsync\(pipe, stop\)[\s\S]*?CefRecoveryMaintenanceConnection.Open\(pipe, request\)[\s\S]*?DispatchRecoveryMaintenanceAsync\(connection, stop\)[\s\S]*?FromResult\(operation, result.Export, result.Finalization\)[\s\S]*?CompletionUncertain[\s\S]*?WriteReplyAsync\(pipe, reply\)/);
@@ -2554,8 +2562,14 @@ test('maintenance client authenticates installed service before one send and pre
     assert.match(server, /QueryServiceConfigW[\s\S]*?config.Type != 0x10[\s\S]*?config.Account\) != "LocalSystem"/);
     assert.match(client, /Connect\(CefRecoveryMaintenanceTransport.PipeName\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?ExchangeAsync\(pipe, operation, server.RequireCurrent/);
     assert.match(client, /requireServer\(\);\s*timeout.Token.ThrowIfCancellationRequested\(\);\s*attempted = true;[\s\S]*?pipe.WriteAsync[\s\S]*?pipe.ReadAsync[\s\S]*?CefRecoveryMaintenanceReply.Parse[\s\S]*?requireServer\(\);[\s\S]*?return new\(reply, attempted\)/);
-    assert.equal([...client.matchAll(/pipe\.WriteAsync\(/g)].length, 1);
-    assert.equal([...client.matchAll(/pipe\.ReadAsync\(/g)].length, 1);
+    const maintenanceExchange = client.slice(client.indexOf('private static async Task<CefRecoveryMaintenanceClientResult> ExchangeAsync('), client.indexOf('[DllImport'));
+    const resultExchange = client.slice(client.indexOf('private static async Task<CefMigrationCompletionResultReport?> ExchangeResultAsync('), client.indexOf('internal static NamedPipeClientStream ConnectAdministratorInstalled()'));
+    for (const exchange of [maintenanceExchange, resultExchange]) {
+        assert.equal([...exchange.matchAll(/pipe\.WriteAsync\(/g)].length, 1);
+        assert.equal([...exchange.matchAll(/pipe\.ReadAsync\(/g)].length, 1);
+    }
+    assert.equal([...client.matchAll(/pipe\.WriteAsync\(/g)].length, 2);
+    assert.equal([...client.matchAll(/pipe\.ReadAsync\(/g)].length, 2);
     assert.doesNotMatch(client, /while\s*\(|foreach\s*\(|Thread.Sleep\(/);
     assert.match(program, /args is \["--cef-recovery-export", "--confirm-maintenance"\][\s\S]*?RunAsync\(CefRecoveryMaintenanceOperation.ExportReview\)[\s\S]*?args is \["--cef-recovery-finalize", "--confirm-maintenance"\][\s\S]*?RunAsync\(CefRecoveryMaintenanceOperation.Finalize\)/);
     assert.match(command, /RequestAttempted[\s\S]*?do not retry automatically[\s\S]*?CompletionUncertain/);
