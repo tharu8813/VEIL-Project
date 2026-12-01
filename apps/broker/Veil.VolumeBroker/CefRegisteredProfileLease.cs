@@ -550,6 +550,52 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         finally { retired = true; }
     }
 
+
+    // The registered owner/profile and duplicated access token stay bound
+    // while the root owns the journal writer and terminal native inspection.
+    internal CefLibraryRecoveryFinalizationResult CompleteMigration(
+        CefProcessTokenObserver.LaunchTokenLease token, CefMigrationCompletionAuthorization session,
+        ClientIdentity owner, Guid generation, CefMigrationRecoveryResumeIntent intent,
+        CefMigrationRecoveryConsumedRecord original, ReadOnlyMemory<byte> request, ReadOnlyMemory<byte> signature,
+        ReadOnlyMemory<byte> publicKey, CefMigrationApproval approval, CefMigrationBoundClaim claim,
+        Func<byte[]> observePin, Func<bool> transactionCurrent)
+    {
+        var receipt = CefLibraryRecoveryFinalizationResult.Refused;
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent() || !session.IsLive(owner, generation)) return false;
+                RequireCurrent();
+                token.RequireCurrent();
+                return token.VerifiedMigrationOwner() == owner && transactionCurrent();
+            }
+            if (!Current()) return receipt;
+            using var library = CefLibraryRegistrationLease.OpenInstalled(volumeId, volumeGuid, registeredRoot, Current);
+            using var root = library.OpenExistingRoot();
+            byte[] registrationBytes = library.CopyRecoveryRegistration();
+            return token.WithLibraryRecoveryToken((access, checkToken) =>
+            {
+                bool Bound()
+                {
+                    if (!Current() || !checkToken()) return false;
+                    library.RequireCurrent();
+                    return Current() && checkToken();
+                }
+                receipt = root.CompleteMigrationInstalled(profile, access, registrationBytes, session, owner,
+                    generation, intent, original, request, signature, publicKey, approval, claim, observePin, Bound);
+                return receipt;
+            });
+        }
+        catch when (receipt is CefLibraryRecoveryFinalizationResult.Finalized or
+            CefLibraryRecoveryFinalizationResult.CompletionUncertain or CefLibraryRecoveryFinalizationResult.RecoveryRequired)
+        {
+            return receipt == CefLibraryRecoveryFinalizationResult.Finalized
+                ? CefLibraryRecoveryFinalizationResult.CompletionUncertain : receipt;
+        }
+        finally { retired = true; }
+    }
+
     // Disconnected read-only bridge. Caller supplies independently trusted
     // root-bound anchor/key and serializes with broker ownership changes.
     internal CefLibraryRecoveryObservation ObserveLibraryRecovery(
