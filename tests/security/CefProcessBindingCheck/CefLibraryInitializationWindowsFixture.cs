@@ -27,7 +27,7 @@ internal static class CefLibraryInitializationWindowsFixture
         using var software = hive.OpenSubKey("SOFTWARE", writable: true)!;
         foreach (string fault in new[] { "success", "denied", "legacy", "existing-directory",
             "existing-root", "existing-anchor", "partial-claim", "after-claim",
-            "after-provision", "after-root", "journal-success", "journal-existing",
+            "after-provision", "after-root", "journal-success", "journal-migration-completion", "journal-existing",
             "journal-missing", "journal-after-create", "journal-after-write" })
         {
             Guid fixture = Guid.NewGuid(), store = Guid.NewGuid();
@@ -129,10 +129,10 @@ internal static class CefLibraryInitializationWindowsFixture
                             });
                     }
                     var result = Attempt(true);
-                    Check(result == (fault is "success" or "journal-success" ? CefLibraryEnrollmentResult.Enrolled :
+                    Check(result == (fault is "success" or "journal-success" or "journal-migration-completion" ? CefLibraryEnrollmentResult.Enrolled :
                         fault == "denied" ? CefLibraryEnrollmentResult.Refused : CefLibraryEnrollmentResult.RecoveryRequired),
                         "Integrated Windows receipt mismatch: " + fault);
-                    bool journalMutation = fault is "journal-success" or "journal-after-create" or "journal-after-write";
+                    bool journalMutation = fault is "journal-success" or "journal-migration-completion" or "journal-after-create" or "journal-after-write";
                     bool claim = journalMutation || fault is "success" or "partial-claim" or "after-claim" or "after-provision" or "after-root";
                     bool generations = journalMutation || fault is "success" or "existing-directory" or "after-provision" or "after-root";
                     bool rootPresent = journalMutation || fault is "success" or "existing-root" or "after-root";
@@ -161,7 +161,7 @@ internal static class CefLibraryInitializationWindowsFixture
                         beforeJournal = leaf?.GetValue("Journal") as byte[];
                         if (fault == "journal-existing") Check(beforeJournal!.SequenceEqual(sentinel), "Prior journal overwritten.");
                         if (fault == "journal-after-create") Check(leaf is not null && leaf.ValueCount == 0, "Partial journal erased or repaired.");
-                        if (fault is "journal-success" or "journal-after-write")
+                        if (fault is "journal-success" or "journal-migration-completion" or "journal-after-write")
                         {
                             var expected = CefLibraryRecoveryJournalRecord.CleanGenesis(CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, beforeRoot!));
                             Check(expected.Matches(CefLibraryRecoveryJournalRecord.Parse(beforeJournal!)), "Integrated journal genesis mismatch.");
@@ -183,7 +183,7 @@ internal static class CefLibraryInitializationWindowsFixture
                             Check((leaf is not null) == journalPresent && (beforeJournal is null ? after is null : after is not null && beforeJournal.SequenceEqual(after)), "Retry changed journal evidence.");
                         }
                     }
-                    if (fault == "journal-success")
+                    if (fault is "journal-success" or "journal-migration-completion")
                     {
                         using var journal = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture, sid.Value, store, beforeRoot!, () => true);
                         var observed = CefLibraryRecoveryJournalRecord.Parse(journal.ReadRecord()!);
@@ -353,6 +353,7 @@ internal static class CefLibraryInitializationWindowsFixture
                                 () => true, fixture, sid.Value) ?? throw new InvalidOperationException("Missing bound review evidence.");
                         Check(anchored.Generation == 3 && reviewed.Disposition == CefLibraryRecoveryDisposition.ArmedAnchored,
                             "Bound recovery review did not observe anchored successor.");
+                        CefMigrationTransactionMatch.CompletionPlan? nativeCompletionPlan = null;
                         foreach (string mode in new[] { "completion-valid", "completion-revoked", "completion-wrong-claim" })
                         {
                             var fixtureCompletionClaim = completionClaim;
@@ -373,8 +374,11 @@ internal static class CefLibraryInitializationWindowsFixture
                                 () => mode != "completion-revoked", fixtureCompletionClaim, fixture, sid.Value);
                             Check((plan is not null) == (mode == "completion-valid"), "Protected completion projection: " + mode);
                             if (plan is not null)
+                            {
+                                nativeCompletionPlan = plan;
                                 Check(plan.ArmedFingerprint.SequenceEqual(reviewed.CopyFingerprint()) &&
                                     plan.Anchor.SequenceEqual(anchored.CopyRecord()), "Protected completion plan binding mismatch.");
+                            }
                             bool retired = false;
                             try { _ = completionRoot.Key; }
                             catch (UnauthorizedAccessException) { retired = true; }
@@ -383,6 +387,79 @@ internal static class CefLibraryInitializationWindowsFixture
                                 "Completion observation mutated generation files.");
                         }
                         CryptographicOperations.ZeroMemory(completionPayload);
+
+                        if (fault == "journal-migration-completion")
+                        {
+                            var exactPlan = nativeCompletionPlan ?? throw new InvalidOperationException("Native completion plan missing.");
+                            var matched = CefMigrationMatchedRecoveryEvidence.Create(
+                                CefMigrationRecoveryEvidence.Create(CefMigrationRecoveryDisposition.BoundClaimed,
+                                    completionApproval.CopyRecord(), completionClaim.CopyRecord()),
+                                CefLibraryRecoveryReviewExport.Create(reviewed, registration));
+                            var completionObservation = new CefMigrationCompletionObservation(matched, exactPlan);
+                            using var migrationSigner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                            byte[] migrationKey = migrationSigner.ExportSubjectPublicKeyInfo(), migrationPin = SHA256.HashData(migrationKey);
+                            byte[] SignMigration(byte[] message) => migrationSigner.SignData(message, HashAlgorithmName.SHA256,
+                                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                            Guid migrationGeneration = Guid.NewGuid();
+                            var oldRequest = CefMigrationRecoveryReviewRequest.Create(matched, RandomNumberGenerator.GetBytes(32),
+                                DateTimeOffset.UtcNow.AddMinutes(-10));
+                            byte[] oldDecision = oldRequest.CreateDecision();
+                            var oldProof = CefMigrationRecoveryConsumedRecord.Create(oldRequest.CopyRecord(), oldDecision,
+                                SignMigration(CefMigrationSignedRecoveryDecision.SigningMessage(oldDecision)), migrationKey);
+                            var resume = CefMigrationRecoveryResumeSession.Begin(completionOwner, migrationGeneration, store,
+                                () => oldProof, () => migrationPin, () => true) ?? throw new InvalidOperationException("Native resumption missing.");
+                            var intent = CefMigrationRecoveryResumeIntent.Create(resume.CopyReviewPackage(),
+                                SignMigration(CefMigrationRecoveryResumeSession.SigningMessage(resume.CopyRequest())), migrationKey);
+                            string markerDirectory = Path.Combine(temp, "completion-marker");
+                            var markerAcl = new DirectorySecurity();
+                            markerAcl.SetSecurityDescriptorSddlForm("O:" + sid.Value + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" +
+                                (extra.Length == 0 ? "" : "(A;OICI;FA;;;" + sid.Value + ")"));
+                            Directory.CreateDirectory(markerDirectory).SetAccessControl(markerAcl);
+                            Check(CefMigrationRecoveryConsumptionFile.WriteFixture(markerDirectory, oldProof, () => true, sid) ==
+                                CefMigrationRecoveryConsumptionResult.Consumed &&
+                                CefMigrationRecoveryResumeIntentFile.PersistFixture(markerDirectory, intent, () => true, sid) ==
+                                CefMigrationRecoveryConsumptionResult.Consumed, "Native historical records unavailable.");
+                            var immutable = Directory.EnumerateFiles(layout.LibraryGenerationRoot).ToDictionary(p => p, File.ReadAllBytes);
+                            foreach (bool invalidSignature in new[] { true, false })
+                            {
+                                var session = CefMigrationCompletionAuthorization.Begin(completionOwner, migrationGeneration, store,
+                                    intent, oldProof, () => completionObservation, () => migrationPin, () => true)
+                                    ?? throw new InvalidOperationException("Native completion session missing.");
+                                byte[] freshRequest = session.CopyRequest();
+                                byte[] freshSignature = SignMigration(CefMigrationCompletionAuthorization.SigningMessage(freshRequest));
+                                if (invalidSignature) freshSignature[0] ^= 1;
+                                var receipt = CefLibraryRecoveryFinalizationResult.Refused;
+                                var retained = CefMigrationRecoveryResumeIntentFile.InspectIntentFixture(markerDirectory, () => true,
+                                    (retainedIntent, intentCurrent) => CefMigrationRecoveryConsumptionFile.InspectFixture(markerDirectory,
+                                        intentCurrent, (retainedProof, bothCurrent) =>
+                                        {
+                                            using var executionProfile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
+                                                () => status, bothCurrent);
+                                            using var executionRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, bothCurrent,
+                                                bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes));
+                                            receipt = executionRoot.CompleteMigrationFixture(executionProfile, identity.AccessToken, registration,
+                                                session, completionOwner, migrationGeneration, retainedIntent, retainedProof,
+                                                freshRequest, freshSignature, migrationKey, completionApproval, completionClaim,
+                                                () => migrationPin, bothCurrent, fixture, sid, markerDirectory);
+                                            return bothCurrent();
+                                        }, sid) == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature, sid);
+                                Check(retained == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature &&
+                                    receipt == (invalidSignature ? CefLibraryRecoveryFinalizationResult.Refused :
+                                        CefLibraryRecoveryFinalizationResult.Finalized), "Native migration journal completion receipt: " + receipt);
+                                Check(File.Exists(Path.Combine(markerDirectory, CefMigrationCompletionExecutionFile.Name)) == !invalidSignature,
+                                    "Native migration marker ordering failed.");
+                                using var observedJournal = CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(
+                                    fixture, sid.Value, store, beforeRoot!, () => true, readOnly: true);
+                                Check(observedJournal.ReadRecord()!.SequenceEqual(invalidSignature ? exactPlan.BeforeJournal : exactPlan.AfterJournal),
+                                    "Native migration journal exact transition mismatch.");
+                            }
+                            Check(immutable.Count == Directory.GetFiles(layout.LibraryGenerationRoot).Length &&
+                                immutable.All(pair => File.ReadAllBytes(pair.Key).SequenceEqual(pair.Value)) &&
+                                anchored.Matches(CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, beforeRoot!)),
+                                "Native migration execution modified immutable evidence.");
+                        }
+                        else
+                        {
                         string trustName = "VEIL.CefLibraryReviewer.AclFixture." + fixture.ToString("N");
                         string recoveryClaimName = "VEIL.CefLibraryClaim.AclFixture." + fixture.ToString("N");
                         try
@@ -434,6 +511,7 @@ internal static class CefLibraryInitializationWindowsFixture
                         {
                             software.DeleteSubKeyTree(recoveryClaimName, throwOnMissingSubKey: false);
                             software.DeleteSubKeyTree(trustName, throwOnMissingSubKey: false);
+                        }
                         }
                     }
                     if (fault == "success")
