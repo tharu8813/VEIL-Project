@@ -66,6 +66,19 @@ internal static partial class CefLibraryAnchorRegistryReader
             catch { writer.Dispose(); throw; }
         }
 
+        // Recovery decisions are independently provisioned and cannot use
+        // either the generic library recovery or ordinary migration trust.
+        internal static RecoveryReviewerTrustLease OpenMigrationRecoveryInstalled(Func<bool> current)
+        {
+            if (!OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != Architecture.X64 ||
+                RuntimeInformation.ProcessArchitecture != Architecture.X64)
+                throw new PlatformNotSupportedException("Expected native Windows x64.");
+            RequireSystem();
+            var writer = CefSystemBaselineWriterLock.AcquireLibraryAnchor();
+            try { return OpenCore(RegistryHive.LocalMachine, "VEIL.CefLibraryMigrationRecoveryTrust", null, RequireSystem, current, writer); }
+            catch { writer.Dispose(); throw; }
+        }
+
         // Read the same pre-provisioned migration pin from the independent
         // elevated reviewer. Never grant ordinary owners registry access.
         // This lease is synchronous and must be disposed on its opening thread.
