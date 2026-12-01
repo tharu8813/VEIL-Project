@@ -43,6 +43,36 @@ internal static class CefMigrationRecoveryReconciliation
         catch (Exception error) when (error is not OutOfMemoryException) { return false; }
     }
 
+
+    // Historical matching is diagnostic even when both signatures are valid.
+    // The historical generation/expiry are signed evidence, not live authority.
+    internal static bool MatchesHistoricalIntent(CefMigrationRecoveryResumeIntent intent,
+        CefMigrationRecoveryConsumedRecord original, Guid expectedStore,
+        Func<CefMigrationMatchedRecoveryEvidence?> observeMatched, Func<byte[]> observePin, Func<bool> current)
+    {
+        try
+        {
+            if (expectedStore == Guid.Empty || !current()) return false;
+            var review = intent.Review;
+            byte[] key = intent.CopyPublicKey(), pin = SHA256.HashData(key);
+            if (review.Store != expectedStore || original.Request.Store != expectedStore ||
+                !CryptographicOperations.FixedTimeEquals(review.Proof.CopyRecord(), original.CopyRecord()) ||
+                !CryptographicOperations.FixedTimeEquals(key, original.CopyPublicKey())) return false;
+            bool Trusted() => current() && CryptographicOperations.FixedTimeEquals(pin, observePin()) && current();
+            bool Historical() => MatchesHistoricalSignature(original, expectedStore, observeMatched, observePin, current);
+            if (!Trusted() || !Historical() || !Trusted()) return false;
+            using var verifier = ECDsa.Create();
+            verifier.ImportSubjectPublicKeyInfo(key, out int consumed);
+            if (consumed != key.Length || verifier.KeySize != 256 ||
+                verifier.ExportParameters(false).Curve.Oid.Value != "1.2.840.10045.3.1.7" ||
+                !key.AsSpan().SequenceEqual(verifier.ExportSubjectPublicKeyInfo()) ||
+                !verifier.VerifyData(CefMigrationRecoveryResumeSession.SigningMessage(review.CopyRequest()),
+                    intent.CopySignature(), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)) return false;
+            return Trusted() && Historical() && Trusted() && current();
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return false; }
+    }
+
 #if VEIL_CEF_BROKER || VEIL_CEF_PROFILE_ACCESS_TEST
     // Dormant diagnostic adapter. Caller holds broker serial and retained
     // authenticated owner and independent administrator custody.
@@ -77,5 +107,39 @@ internal static class CefMigrationRecoveryReconciliation
         catch (Exception error) when (error is not OutOfMemoryException)
         { return CefMigrationRecoveryReconciliationResult.Unresolved; }
     }
+    // Both records stay open through the fresh evidence and pin checks.
+    // No detached record can resume a live session or clear quarantine.
+    internal static CefMigrationRecoveryReconciliationResult InspectIntentInstalled(Guid expectedStore, ClientIdentity owner,
+        CefProcessTokenObserver.LaunchTokenLease token, SafeProcessHandle administratorProcess,
+        CefRecoveryAdministratorObservation administrator, Func<bool> ownerCurrent,
+        Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        try
+        {
+            bool Current()
+            {
+                if (cancellation.IsCancellationRequested || !ownerCurrent() || !administratorCurrent()) return false;
+                CefMigrationApprovalLease.RequireService();
+                token.RequireCurrent();
+                if (token.VerifiedMigrationOwner() != owner) return false;
+                CefRecoveryAdministratorPolicy.RequireSame(administrator,
+                    CefProcessTokenObserver.ObserveReviewAdministratorPrimary(administratorProcess, administrator.Identity), owner);
+                return ownerCurrent() && administratorCurrent() && !cancellation.IsCancellationRequested;
+            }
+            if (expectedStore == Guid.Empty || !Current()) return CefMigrationRecoveryReconciliationResult.Unresolved;
+            using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationRecoveryInstalled(Current);
+            return CefMigrationRecoveryResumeIntentFile.InspectIntentInstalled(Current, (intent, retainedIntent) =>
+                CefMigrationRecoveryConsumptionFile.InspectInstalled(retainedIntent, (proof, retainedBoth) =>
+                    MatchesHistoricalIntent(intent, proof, expectedStore,
+                        () => CefMigrationJointRecoveryObservation.ReadMatchedInstalled(expectedStore, owner, token,
+                            administratorProcess, administrator, retainedBoth, administratorCurrent, openProfile, cancellation),
+                        trust.ReadTrustedDigest, retainedBoth))
+                == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        { return CefMigrationRecoveryReconciliationResult.Unresolved; }
+    }
+
 #endif
 }
