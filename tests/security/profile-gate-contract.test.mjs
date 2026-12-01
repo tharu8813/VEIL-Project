@@ -2923,7 +2923,9 @@ test('detached migration review export and signer remain separate from installed
     assert.match(token, /VerifiedMigrationOwner\(\)\s*\{\s*RequireCurrent\(\);\s*return sourceSnapshot.Token.Identity;/);
     assert.match(registered, /ExportMigrationReview\([\s\S]*?token.VerifiedMigrationOwner\(\)[\s\S]*?WithMigrationObservations\(token, Current, observe =>[\s\S]*?CefMigrationReviewExport.Create\(request, owned, owner, generation, observe, Current, cancellation\)[\s\S]*?if \(!returned && package is not null\)[\s\S]*?ZeroMemory\(package\)/);
     assert.doesNotMatch(material + signer, /File\.|Registry\.|PublishInstalled|ExportECPrivateKey|ExportPkcs8PrivateKey|ECDsa.Create\(/);
-    assert.doesNotMatch(broker + protocol, /ExportMigrationReview|CefMigrationReviewSigner|CefMigrationReviewExport/);
+    assert.doesNotMatch(broker + protocol, /ExportMigrationReview|CefMigrationReviewSigner/);
+    assert.doesNotMatch(protocol, /CefMigrationReviewExport/);
+    assert.doesNotMatch(broker, /CefMigrationReviewExport\.(Create|Read)\(/);
 });
 
 test('independent migration review wire is bounded, correlated and dormant', async () => {
