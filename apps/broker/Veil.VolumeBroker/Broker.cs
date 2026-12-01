@@ -83,6 +83,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             RetryUnresolvedCefStops();
             if (diagnosticSession.Occupied)
                 throw new InvalidOperationException("CEF diagnostic lifetime remains unconfirmed; service cleanup refused.");
+            if (CefMigrationReviewerLaunchScope.SessionOccupied)
+                throw new InvalidOperationException("CEF reviewer lifetime remains unconfirmed; service cleanup refused.");
             if (!TryCompleteDiagnosticRelock())
                 throw new InvalidOperationException("CEF diagnostic relock remains unconfirmed; service cleanup refused.");
             var status = backend.Status();
@@ -324,8 +326,11 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             if (unresolvedCefStops.Count != 0 &&
                 request.Command is BrokerCommand.Detach or BrokerCommand.Unlock or BrokerCommand.StageCefChild)
                 return Protocol.Error("CefExitUnconfirmed");
-            if (diagnosticSession.CleanupPending)
+            if (diagnosticSession.CleanupPending || CefMigrationReviewerLaunchScope.SessionOccupied)
                 RetryUnresolvedCefStops();
+            if (CefMigrationReviewerLaunchScope.SessionOccupied &&
+                request.Command is BrokerCommand.Lock or BrokerCommand.Detach or BrokerCommand.Unlock or BrokerCommand.StageCefChild)
+                return Protocol.Error("CefExitUnconfirmed");
             if (diagnosticSession.Occupied &&
                 request.Command is BrokerCommand.Lock or BrokerCommand.Detach or BrokerCommand.Unlock or BrokerCommand.StageCefChild)
                 return Protocol.Error("CefExitUnconfirmed");
@@ -350,6 +355,9 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                 return Protocol.Error("VolumeMismatch");
             // Revocation above can create a new unresolved stop after the
             // first guard. Do not admit a new candidate in that same request.
+            if (CefMigrationReviewerLaunchScope.SessionOccupied &&
+                request.Command is BrokerCommand.Lock or BrokerCommand.Detach or BrokerCommand.Unlock or BrokerCommand.StageCefChild)
+                return Protocol.Error("CefExitUnconfirmed");
             if (unresolvedCefStops.Count != 0 &&
                 request.Command is BrokerCommand.Detach or BrokerCommand.Unlock or BrokerCommand.StageCefChild)
                 return Protocol.Error("CefExitUnconfirmed");
@@ -1307,6 +1315,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
     private void ClearAuthenticatedOwner()
     {
         // Retire authorization before stopping candidates: cleanup can fail.
+        CefMigrationReviewerLaunchScope.RevokeSessionInstalled();
         // Keep unlockOwner for the independent crash-relock watcher.
         // Latch before cleanup: even immediate release cannot erase the
         // obligation to relock the volume after a diagnostic retirement.
@@ -1323,8 +1332,13 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         CefOwnerRevocationCleanup.Run(diagnosticSession.Retire, RevokePendingCefChild,
             RetryDiagnosticSession, () =>
             {
-                if (unresolvedCefStops.Count != 0 || diagnosticSession.CleanupPending || diagnosticRelock.Pending)
-                    EnsureCefStopRetry();
+                try { RetryReviewSession(); }
+                finally
+                {
+                    if (unresolvedCefStops.Count != 0 || diagnosticSession.CleanupPending || diagnosticRelock.Pending ||
+                        CefMigrationReviewerLaunchScope.SessionOccupied)
+                        EnsureCefStopRetry();
+                }
             });
     }
 
@@ -1422,6 +1436,22 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         }
     }
 
+    // Active reviewer cancellation is owned by its watcher. Do not wait
+    // for an asynchronous review under the broker serial gate.
+    private void RetryReviewSession()
+    {
+        if (!CefMigrationReviewerLaunchScope.SessionOccupied) return;
+        try
+        {
+            if (CefMigrationReviewerLaunchScope.TryDrainPendingInstalled())
+                log.Write("cef-reviewer-stop", new { result = "Released" });
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            log.Write("cef-reviewer-stop", new { result = "ReleaseUnconfirmed", type = error.GetType().Name });
+        }
+    }
+
     private bool ReleaseCandidate(CandidateStop candidate, bool exitAlreadyConfirmed = false)
     {
         try
@@ -1437,6 +1467,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
 
     private void RetryUnresolvedCefStops()
     {
+        RetryReviewSession();
         RetryDiagnosticSession();
         for (int i = unresolvedCefStops.Count - 1; i >= 0; --i)
         {
@@ -1456,7 +1487,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         {
             if (!diagnosticRelock.TryComplete(unlockOwner,
                 authenticatedGeneration is null && !diagnosticSession.Occupied &&
-                unresolvedCefStops.Count == 0 && pendingCefChild is null && completedPreflight is null,
+                unresolvedCefStops.Count == 0 && pendingCefChild is null && completedPreflight is null &&
+                 !CefMigrationReviewerLaunchScope.SessionOccupied,
                 () =>
                 {
                     var status = backend.Status();
@@ -1494,12 +1526,15 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                     () => TryCompleteDiagnosticRelock());
                 if (failure is not null)
                     log.Write("cef-stop-retry", new { result = "AttemptUnconfirmed", type = failure.GetType().Name });
-                bool pending = unresolvedCefStops.Count != 0 || diagnosticSession.CleanupPending || diagnosticRelock.Pending;
+                bool pending = unresolvedCefStops.Count != 0 || diagnosticSession.CleanupPending || diagnosticRelock.Pending ||
+                    CefMigrationReviewerLaunchScope.SessionOccupied;
                 continueRetry = CefStopRetryPolicy.ShouldContinue(attempt, 30, pending, failure);
                 if (!continueRetry)
                 {
                     if (unresolvedCefStops.Count != 0 || diagnosticSession.CleanupPending)
                         log.Write("cef-child-stop", new { result = "RetryExhausted" });
+                    if (CefMigrationReviewerLaunchScope.SessionOccupied)
+                        log.Write("cef-reviewer-stop", new { result = "RetryExhausted" });
                     if (diagnosticRelock.Pending)
                         log.Write("cef-diagnostic-relock", new { result = "RetryExhausted" });
                     if (failure is not null)
@@ -1662,6 +1697,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                     RetryUnresolvedCefStops();
                     if (diagnosticSession.Occupied)
                         throw new InvalidOperationException("CEF diagnostic lifetime remains unconfirmed; crash relock deferred.");
+                    if (CefMigrationReviewerLaunchScope.SessionOccupied)
+                        throw new InvalidOperationException("CEF reviewer lifetime remains unconfirmed; crash relock deferred.");
                     if (!TryCompleteDiagnosticRelock())
                         throw new InvalidOperationException("CEF diagnostic relock remains unconfirmed.");
                     if (!ReferenceEquals(unlockOwner, ownership)) return;
