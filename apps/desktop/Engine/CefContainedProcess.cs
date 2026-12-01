@@ -95,6 +95,44 @@ internal sealed class CefContainedProcess : IDisposable
     }
 #endif
 
+#if VEIL_CEF_BROKER
+    // Fixed installed interactive reviewer, separate from the browser root.
+    // The caller holds administrator authorization and protected image pins.
+    internal static void CreateRetainedReviewerRoot(SafeAccessTokenHandle token, CreationCustody custody)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(custody);
+        if (token.IsInvalid || token.IsClosed)
+            throw new UnauthorizedAccessException("Invalid reviewer launch token.");
+        string image = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "VEIL", "Tools", "Veil.MigrationReviewer.exe");
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!Path.IsPathFullyQualified(windows) || windows.StartsWith(@"\\", StringComparison.Ordinal) ||
+            !string.Equals(windows, Path.GetFullPath(windows), StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Invalid system directory.");
+        // No inherited service or user environment, CLR startup hooks, PATH
+        // overrides, profile paths, or secrets. No token or desktop ACL edits.
+        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["SystemRoot"] = windows, ["WINDIR"] = windows,
+        };
+        _ = CreateSuspendedCore(image, environment, null, token, custody, reviewer: true);
+    }
+#endif
+
+#if VEIL_CEF_CONTAINMENT_TEST
+    // Same-user synthetic apphost; no privileged token creation in hosted CI.
+    internal static void CreateRetainedReviewerFixture(string image,
+        IReadOnlyDictionary<string, string?> environment, CreationCustody custody, bool injectFailure = false)
+    {
+        ArgumentNullException.ThrowIfNull(custody);
+        if (!string.Equals(image, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Invalid reviewer fixture.");
+        _ = CreateSuspendedCore(image, environment, null, custody: custody,
+            injectFailure: injectFailure, reviewer: true);
+    }
+#endif
+
     // One-shot serialized ownership escrow. The caller retains this object
     // from BEFORE creation until either verified transfer or confirmed
     // exit. No IDisposable shortcut or raw handle export on refusal.
@@ -182,7 +220,7 @@ internal sealed class CefContainedProcess : IDisposable
     private static CefContainedProcess CreateSuspendedCore(string image,
         IReadOnlyDictionary<string, string?> environment, SafeFileHandle[]? additionalJobs,
         SafeAccessTokenHandle? userToken = null, CreationCustody? custody = null,
-        bool injectFailure = false, bool injectAllocationFailure = false)
+        bool injectFailure = false, bool injectAllocationFailure = false, bool reviewer = false)
     {
         custody?.Begin();
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
@@ -220,12 +258,19 @@ internal sealed class CefContainedProcess : IDisposable
                 Attributes = attributes.Pointer,
             };
             var command = new StringBuilder("\"" + image + "\"");
+            if (reviewer) command.Append(" --review-migration");
             const uint flags = 0x00000004 | 0x00000400 | 0x00080000;
             // CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT
             IntPtr env = Marshal.StringToHGlobalUni(block);
+            IntPtr desktop = IntPtr.Zero;
             ProcessInformation info;
             try
             {
+                if (reviewer && userToken is not null)
+                {
+                    desktop = Marshal.StringToHGlobalUni(@"winsta0\default");
+                    startup.Startup.Desktop = desktop;
+                }
 #if VEIL_CEF_CONTAINMENT_TEST || VEIL_CEF_BROKER
                 if (userToken is not null)
                 {
@@ -250,7 +295,11 @@ internal sealed class CefContainedProcess : IDisposable
                     throw new OutOfMemoryException("Synthetic allocation failure immediately after capture.");
 #endif
             }
-            finally { Marshal.FreeHGlobal(env); }
+            finally
+            {
+                if (desktop != IntPtr.Zero) Marshal.FreeHGlobal(desktop);
+                Marshal.FreeHGlobal(env);
+            }
             if (process.IsInvalid || thread.IsInvalid)
                 throw new InvalidOperationException("CEF native creation returned invalid handles.");
 #if VEIL_CEF_CONTAINMENT_TEST
@@ -453,6 +502,7 @@ internal sealed class CefContainedProcess : IDisposable
         }
         if (!WaitForExit(0)) _ = TerminateProcess(process, ForcedTerminationExit);
         int remaining = (int)Math.Max(0L, milliseconds - started.ElapsedMilliseconds);
+        if (retainedPeerJobs.Length == 0) return WaitForNaturalJobExit(remaining);
         return WaitForRetainedCreationExit(remaining);
     }
 
