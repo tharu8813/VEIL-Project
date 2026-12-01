@@ -3579,3 +3579,20 @@ test('migration recovery resumption requires a new domain and exact retained his
     assert.doesNotMatch(broker + protocol, /CefMigrationRecoveryResumeSession|CefInstalledMigrationRecoveryResumeSession/);
     assert.match(fixture, /foreign-request[\s\S]*?old-signature[\s\S]*?old-domain[\s\S]*?late-change[\s\S]*?Resumption replay[\s\S]*?Unsafe resumption challenge issued/);
 });
+
+test('independent resumption signer reviews exact historical proof and fresh broker challenge', async () => {
+    const resume = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryResumeSession.cs', 'utf8');
+    const signer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryResumeSigner.cs', 'utf8');
+    const key = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewerKey.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationRecoveryResumeSignerTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(resume, /this.proof = CefMigrationRecoveryConsumedRecord.Parse\(proof.CopyRecord\(\)\);\s*proofDigest = SHA256.HashData\(this.proof.CopyRecord\(\)\);[\s\S]*?CopyReviewPackage\(\) => CefMigrationRecoveryResumeReview.Create\(request, proof\).CopyRecord\(\)/);
+    assert.match(signer, /VEILMRP1[\s\S]*?request.CopyTo[\s\S]*?proof.CopyRecord\(\).CopyTo[\s\S]*?byte\[\] owned = bytes.ToArray\(\);[\s\S]*?VEILMRS1[\s\S]*?IndexOfAnyExcept\(\(byte\)0\)[\s\S]*?expiry <= 0[\s\S]*?proof.Request.Store != result.Store[\s\S]*?FixedTimeEquals\(owned.AsSpan\(48, 32\), SHA256.HashData\(proof.CopyRecord\(\)\)\)/);
+    assert.match(signer, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?reviewed.Store == expectedStore[\s\S]*?reviewed.Generation == expectedGeneration[\s\S]*?reviewed.Fresh\(clock.GetUtcNow\(\)\)[\s\S]*?clock.GetElapsedTime\(started\) < TimeSpan.FromMinutes\(2\)/);
+    assert.match(signer, /FixedTimeEquals\(pin, observePin\(\)\)[\s\S]*?FixedTimeEquals\(key, proof.CopyPublicKey\(\)\)[\s\S]*?VerifyData\(CefMigrationSignedRecoveryDecision.SigningMessage\(proof.CopyDecision\(\)\),[\s\S]*?!approve\(reviewed\)[\s\S]*?CefMigrationRecoveryResumeSession.SigningMessage\(request\)[\s\S]*?signer.SignData[\s\S]*?verifier.VerifyData\(message, signature/);
+    assert.match(key, /SignResumeInstalled\([\s\S]*?WindowsIdentity.GetCurrent\(true\)[\s\S]*?InstalledReviewerPath[\s\S]*?CefRecoveryAdministratorPolicy.RequireSame\(administrator,[\s\S]*?OpenMigrationRecoveryReviewerInstalled\(owner, administrator, Current\)[\s\S]*?CngKey.Open\(KeyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.None\)[\s\S]*?key.ExportPolicy != CngExportPolicies.None \|\| key.KeyUsage != CngKeyUsages.Signing[\s\S]*?CefMigrationRecoveryResumeSigner\(\).Sign\(package, expectedStore, expectedGeneration, signer,/);
+    assert.doesNotMatch(signer + key, /CngKey.Create\(|CngKey.Import\(|\.Delete\(|ExportECPrivateKey|ExportPkcs8PrivateKey|File.Write|FinalizeLibraryRecovery/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationRecoveryResumeSigner|SignResumeInstalled|CopyReviewPackage/);
+    assert.match(fixture, /old-bad-signature[\s\S]*?old-foreign-key[\s\S]*?wrong-proof[\s\S]*?cancel-during[\s\S]*?mutated-review-copy[\s\S]*?Resumption signer\/verifier round trip failed[\s\S]*?Resumption signer replay/);
+});
