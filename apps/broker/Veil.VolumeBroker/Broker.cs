@@ -830,6 +830,66 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         }
     }
 
+    // Dormant administrator request server, not registered with the SCM
+    // lifetime or the normal broker command handler. Retain one first
+    // instance for its entire invocation and dispatch only one frame per peer.
+    private async Task RunMigrationAdministratorRequestsAsync(CancellationToken stop)
+    {
+        if (config.Development || stop.IsCancellationRequested) return;
+        using var pipe = CefRecoveryMaintenanceTransport.CreateAdministratorInstalled();
+        while (!stop.IsCancellationRequested)
+        {
+            await pipe.WaitForConnectionAsync(stop).ConfigureAwait(false);
+            try
+            {
+                await ServeMigrationAdministratorOnceAsync(pipe, stop).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                System.ComponentModel.Win32Exception or OperationCanceledException)
+            {
+                // No retry or reply to malformed or unauthenticated peers.
+            }
+            finally { pipe.Disconnect(); }
+        }
+    }
+
+    private async Task ServeMigrationAdministratorOnceAsync(NamedPipeServerStream pipe, CancellationToken stop)
+    {
+        byte[] frame = await CefMigrationAdministratorTransport.ReadRequestAsync(pipe, stop).ConfigureAwait(false);
+        var request = CefMigrationAdministratorRequest.Parse(frame);
+        using var connection = CefMigrationAdministratorConnection.OpenInstalled(pipe, frame);
+        CefMigrationApprovalPublicationResult result = CefMigrationApprovalPublicationResult.Refused;
+        object? generation = null;
+        await serial.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            if (!stop.IsCancellationRequested && !config.Development &&
+                unlockOwner is { } currentGeneration && CandidateAuthorityCurrent(currentGeneration))
+                generation = currentGeneration;
+        }
+        finally { serial.Release(); }
+        if (generation is not null)
+        {
+            // Once dispatch begins, an unexpected failure must not be
+            // reported as safe refusal: a protected write may have occurred.
+            try
+            {
+                result = await ReviewAndPublishRegisteredMigrationAsync(generation, request, connection, stop)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                result = CefMigrationApprovalPublicationResult.PublicationUncertain;
+                await serial.WaitAsync().ConfigureAwait(false);
+                try { migrationReview.MarkPublicationUncertain(); }
+                finally { serial.Release(); }
+            }
+        }
+        // Preserve exact result even if cancellation raced with publication.
+        await CefMigrationAdministratorTransport.WriteReceiptAsync(pipe, request, result).ConfigureAwait(false);
+        await CefRecoveryMaintenanceTransport.AwaitClientCloseAsync(pipe, stop).ConfigureAwait(false);
+    }
+
     // Dormant trusted internal bridge only. The caller supplies the exact
     // detached proposal, independently authorized administrator and proposal
     // generation from retained review material, never a browser nomination.
@@ -1054,7 +1114,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                 bool IdleOwner() => !config.Development && !diagnosticRelock.Pending &&
                     !diagnosticSession.Occupied && pendingCefChild is null && completedPreflight is null &&
                     unresolvedCefStops.Count == 0 && CandidateAuthorityCurrent(expectedGeneration) &&
-                    (migration is null || (!migrationReview.BlocksMigration &&
+                    (migration is null || (!migrationReview.BlocksMigration && !migrationProposal.ClaimOccupied &&
                         peerCurrent!() && ReferenceEquals(unlockOwner, expectedGeneration)));
                 if (cancellation.IsCancellationRequested || !ReferenceEquals(unlockOwner, expectedGeneration) ||
                     libraryCommitCoordinator is not { } coordinator || !IdleOwner() ||
@@ -1780,6 +1840,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             try
             {
                 if (!ReferenceEquals(authenticatedGeneration, expected)) return;
+                migrationProposal.Expire();
                 if (!RefreshAuthenticatedOwner(backend.Status())) return;
                 // Only an already registered internal diagnostic session can
                 // reach this path. Observation failure retires the owner and

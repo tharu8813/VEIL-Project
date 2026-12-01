@@ -24,7 +24,9 @@ internal sealed class CefMigrationPendingProposal(TimeProvider? time = null)
     private Claim? pending, active;
     private bool revoked;
 
-    private void Expire()
+    internal bool ClaimOccupied => active is not null;
+
+    internal void Expire()
     {
         if (pending is { } item && clock.GetElapsedTime(item.Timestamp) >= Lifetime)
         {

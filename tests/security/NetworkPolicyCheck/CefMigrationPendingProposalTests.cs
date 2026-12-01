@@ -53,9 +53,25 @@ internal static class CefMigrationPendingProposalTests
         slot.Complete(first);
         Check(slot.Current(second) && second.Candidate.SequenceEqual(candidate), "Stale completion released current claim");
         slot.Complete(second);
-        Check(Stage(), "Cannot stage after completion");
-        clock.Advance(TimeSpan.FromMinutes(5));
+        byte[]? expiring = null;
+        Check(slot.TryStage(generation, owner, approval, request, candidate, bytes =>
+            { expiring = bytes; return true; }), "Cannot stage after completion");
+        clock.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromTicks(1));
+        slot.Expire();
+        Check(expiring!.SequenceEqual(candidate), "Premature proactive expiry");
+        clock.Advance(TimeSpan.FromTicks(1));
+        slot.Expire();
+        Check(expiring!.All(b => b == 0), "Idle expired bytes not wiped");
         Check(slot.TryClaim(generation, owner, approval, request) is null && Stage(), "Expired proposal accepted or stranded");
+        var held = slot.TryClaim(generation, owner, approval, request) ?? throw new InvalidOperationException("Active expiry fixture");
+        clock.Advance(TimeSpan.FromMinutes(10));
+        slot.Expire();
+        Check(slot.ClaimOccupied && slot.Current(held) && held.Candidate.SequenceEqual(candidate),
+            "Idle expiry released an active claim");
+        slot.Revoke();
+        Check(slot.ClaimOccupied && !slot.Current(held), "Revoked active claim must block commits");
+        slot.Complete(held);
+        Check(!slot.ClaimOccupied && Stage(), "Active claim cleanup failed");
         slot.Revoke();
         Check(!slot.Matches(generation, owner, approval, request) && Stage(), "Pending revocation failed");
         slot.Revoke();

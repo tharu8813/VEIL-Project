@@ -2702,7 +2702,7 @@ test('migration local endpoint shares the retained owner gate and remains uncall
     assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 2);
     assert.match(broker, /AcceptRegisteredMigrationOnceAsync\([\s\S]*?CreateInstalled\(config.UserSid\)[\s\S]*?WaitForConnectionAsync\(connect.Token\)[\s\S]*?await serial.WaitAsync\(stop\)[\s\S]*?CandidateAuthorityCurrent\(currentGeneration\)[\s\S]*?Native.OpenForWait\(owner, currentHandle\)[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?CefMigrationPeerLease.Open\(pipe, owner, retained, generation\)[\s\S]*?CommitRegisteredMigrationAsync\(generation, request, payload, current, cancellation\)[\s\S]*?AwaitClientCloseAsync\(pipe, stop\)/);
     assert.match(broker, /migration is not null && \(allowedUrl is null \|\| peerCurrent is null \|\| !migration.MatchesPayload\(payload.Span\)\)/);
-    assert.match(broker, /CandidateAuthorityCurrent\(expectedGeneration\) &&\s*\(migration is null \|\| \(!migrationReview\.BlocksMigration &&\s*peerCurrent!\(\) && ReferenceEquals\(unlockOwner, expectedGeneration\)\)\)[\s\S]*?coordinator.CommitOwnedUnderGate\(IdleOwner, current =>/);
+    assert.match(broker, /CandidateAuthorityCurrent\(expectedGeneration\) &&\s*\(migration is null \|\| \(!migrationReview\.BlocksMigration && !migrationProposal\.ClaimOccupied &&\s*peerCurrent!\(\) && ReferenceEquals\(unlockOwner, expectedGeneration\)\)\)[\s\S]*?coordinator.CommitOwnedUnderGate\(IdleOwner, current =>/);
     assert.doesNotMatch(protocol, /AcceptRegisteredMigration|CefMigrationLocalEndpoint|CommitRegisteredMigration/);
     assert.match(fixture, /Migration duplicate endpoint admitted[\s\S]*?Foreign migration owner admitted[\s\S]*?Foreign migration generation admitted[\s\S]*?Native migration receipt or dispatch mismatch[\s\S]*?Second migration message reached dispatch[\s\S]*?Unauthenticated migration server received bytes/);
     assert.match(program, /await CefMigrationLocalEndpointTests.Run\(\);/);
@@ -3239,8 +3239,8 @@ test('dormant broker orchestration binds export, review and publication to one u
     assert.match(flow, /if \(receipt != refused\) receipt = uncertain;[\s\S]*?if \(receipt == uncertain\) PublicationUncertain = true;/);
     assert.match(flow, /ZeroMemory\(owned\)[\s\S]*?ZeroMemory\(package\)[\s\S]*?if \(reserved\)[\s\S]*?await serial.WaitAsync\(\)[\s\S]*?Active = false;/);
     assert.match(flow, /BlocksMigration => Active \|\| PublicationUncertain;/);
-    assert.match(broker, /migration is null \|\| \(!migrationReview\.BlocksMigration &&\s*peerCurrent!\(\)/);
-    assert.equal((broker.match(/ReviewAndPublishRegisteredMigrationAsync\(/g) ?? []).length, 1);
+    assert.match(broker, /migration is null \|\| \(!migrationReview\.BlocksMigration && !migrationProposal\.ClaimOccupied &&\s*peerCurrent!\(\)/);
+    assert.equal((broker.match(/ReviewAndPublishRegisteredMigrationAsync\(/g) ?? []).length, 2);
     assert.doesNotMatch(protocol, /ReviewAndPublishRegisteredMigrationAsync|CefMigrationReviewOrchestration/);
     assert.doesNotMatch(flow, /File\.|Registry\.|LaunchTokenLease|DuplicateTokenEx|Process.Start/);
 });
@@ -3260,7 +3260,7 @@ test('migration administrator connection binds exact proposal and live retained 
     assert.match(broker, /ReviewAndPublishRegisteredMigrationAsync\([\s\S]*?CefMigrationAdministratorConnection administrator,[\s\S]*?administrator.Current\(expectedGeneration, owner, reviewGeneration, request\)[\s\S]*?administrator.RunReviewAsync\(expectedGeneration, owner!, reviewGeneration, request,[\s\S]*?administrator.Begin\(expectedGeneration, capturedOwner, reviewGeneration, request\)[\s\S]*?try \{ if \(bound\) administrator.Retire\(\); \}/);
     assert.doesNotMatch(connection, /CreateNamedPipe|CreateReviewInstalled|WaitForConnection|Process.Start|DuplicateTokenEx|RunAsClient/);
     assert.doesNotMatch(protocol, /CefMigrationAdministratorConnection|CefMigrationAdministratorAdmission|CefMigrationAdministratorRequest/);
-    assert.doesNotMatch(broker, /CefMigrationAdministratorConnection.OpenInstalled/);
+    assert.equal((broker.match(/CefMigrationAdministratorConnection\.OpenInstalled\(/g) ?? []).length, 1);
 });
 
 
@@ -3279,7 +3279,8 @@ test('administrator request has a separate dormant endpoint and exact publicatio
     assert.match(wire, /requireServer\(\);\s*timeout.Token.ThrowIfCancellationRequested\(\);\s*attempted = true;[\s\S]*?pipe.WriteAsync[\s\S]*?CefMigrationAdministratorReceipt.Parse\(request, buffer.AsSpan\(0, count\)\);\s*requireServer\(\)/);
     assert.match(wire, /OutcomeUncertain => RequestAttempted &&[\s\S]*?Receipt is null \|\| Receipt == CefMigrationApprovalPublicationResult.PublicationUncertain/);
     assert.match(receipt, /VEILMAR1[\s\S]*?request.Digest\(\).CopyTo\(frame, 8\)[\s\S]*?FixedTimeEquals\(frame.Slice\(8, 32\), request.Digest\(\)\)/);
-    assert.doesNotMatch(broker + protocol, /CreateAdministratorInstalled|CefMigrationAdministratorTransport|ConnectAdministratorInstalled/);
+    assert.doesNotMatch(protocol, /CreateAdministratorInstalled|CefMigrationAdministratorTransport|ConnectAdministratorInstalled/);
+    assert.doesNotMatch(broker, /ConnectAdministratorInstalled/);
     assert.doesNotMatch(wire, /WaitForConnectionAsync|WaitNamedPipe|ReviewAndPublishRegisteredMigrationAsync|CommitRegisteredMigrationAsync/);
 });
 
@@ -3302,4 +3303,26 @@ test('pending owner proposal is memory-only exact and one-shot under broker gate
     assert.equal((broker.match(/StageRegisteredMigrationProposalAsync\(/g) ?? []).length, 1);
     assert.doesNotMatch(protocol, /CefMigrationPendingProposal|StageRegisteredMigrationProposalAsync/);
     assert.doesNotMatch(slot, /File\.|Registry\.|NamedPipe|Process.Start/);
+});
+
+
+test('dormant administrator dispatcher retains exact receipt and expires idle pending proposal', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const flow = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewOrchestration.cs', 'utf8');
+    const slot = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationPendingProposal.cs', 'utf8');
+    const start = broker.indexOf('private async Task RunMigrationAdministratorRequestsAsync(');
+    const end = broker.indexOf('private async Task<CefMigrationReviewSignature?> RunRegisteredMigrationReviewAsync(', start);
+    assert.ok(start >= 0 && end > start);
+    const dispatch = broker.slice(start, end);
+    assert.match(dispatch, /using var pipe = CefRecoveryMaintenanceTransport.CreateAdministratorInstalled\(\);\s*while \(!stop.IsCancellationRequested\)[\s\S]*?WaitForConnectionAsync\(stop\)[\s\S]*?ServeMigrationAdministratorOnceAsync\(pipe, stop\)[\s\S]*?finally \{ pipe.Disconnect\(\); \}/);
+    assert.match(dispatch, /ReadRequestAsync\(pipe, stop\)[\s\S]*?CefMigrationAdministratorRequest.Parse\(frame\)[\s\S]*?CefMigrationAdministratorConnection.OpenInstalled\(pipe, frame\)[\s\S]*?await serial.WaitAsync\(stop\)[\s\S]*?CandidateAuthorityCurrent\(currentGeneration\)[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?ReviewAndPublishRegisteredMigrationAsync\(generation, request, connection, stop\)/);
+    assert.match(dispatch, /catch \(Exception error\) when \(error is not OutOfMemoryException\)[\s\S]*?result = CefMigrationApprovalPublicationResult.PublicationUncertain;[\s\S]*?await serial.WaitAsync\(\)[\s\S]*?migrationReview.MarkPublicationUncertain\(\);[\s\S]*?finally \{ serial.Release\(\); \}/);
+    assert.match(dispatch, /WriteReceiptAsync\(pipe, request, result\)[\s\S]*?AwaitClientCloseAsync\(pipe, stop\)/);
+    assert.match(flow, /MarkPublicationUncertain\(\) => PublicationUncertain = true;/);
+    assert.match(slot, /ClaimOccupied => active is not null;/);
+    assert.match(broker, /MonitorAuthenticatedGenerationAsync\(CefAuthenticatedGeneration expected\)[\s\S]*?Task.Delay\(TimeSpan.FromSeconds\(1\)\)[\s\S]*?await serial.WaitAsync\(\);[\s\S]*?if \(!ReferenceEquals\(authenticatedGeneration, expected\)\) return;\s*migrationProposal.Expire\(\);/);
+    assert.equal((broker.match(/RunMigrationAdministratorRequestsAsync\(/g) ?? []).length, 1);
+    assert.equal((broker.match(/ServeMigrationAdministratorOnceAsync\(/g) ?? []).length, 2);
+    assert.doesNotMatch(protocol, /RunMigrationAdministratorRequestsAsync|ServeMigrationAdministratorOnceAsync/);
 });

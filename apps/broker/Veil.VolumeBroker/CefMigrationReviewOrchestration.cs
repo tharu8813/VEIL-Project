@@ -13,6 +13,9 @@ internal sealed class CefMigrationReviewOrchestration
     internal bool PublicationUncertain { get; private set; }
     internal bool BlocksMigration => Active || PublicationUncertain;
 
+    // Caller holds the broker gate; an unexpected dispatch failure is sticky.
+    internal void MarkPublicationUncertain() => PublicationUncertain = true;
+
     internal async Task<CefMigrationApprovalPublicationResult> RunAsync(
         CefBrokerOperationGate serial, ReadOnlyMemory<byte> candidate,
         Func<byte[], Action<byte[]>, bool> export, Func<bool> current,
