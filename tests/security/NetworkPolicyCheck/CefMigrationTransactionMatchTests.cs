@@ -433,7 +433,8 @@ internal static class CefMigrationTransactionMatchTests
             "journal-write-refused", "journal-write-throw", "journal-write-throw-after",
             "journal-readback-mismatch", "journal-revoked-after-write", "journal-corrupt-after-write",
             "journal-marker-lost-after-write", "journal-inspect-throw-after",
-            "journal-marker-skipped-callback", "journal-marker-repeat-callback" })
+            "journal-marker-skipped-callback", "journal-marker-repeat-callback",
+            "journal-corrupt-during-marker", "journal-corrupt-before-write" })
         {
             var clock = new Clock(now);
             var session = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, original,
@@ -470,6 +471,7 @@ internal static class CefMigrationTransactionMatchTests
                 if (mode == "journal-marker-refused") return CefMigrationRecoveryConsumptionResult.Refused;
                 if (mode == "journal-marker-throw") throw new IOException("Fixture marker write failed.");
                 markerRecord = record;
+                if (mode == "journal-corrupt-during-marker") storage.Entries.Values.Last()[0] ^= 1;
                 return mode == "journal-marker-uncertain" ? CefMigrationRecoveryConsumptionResult.ConsumptionUncertain :
                     CefMigrationRecoveryConsumptionResult.Consumed;
             }
@@ -487,6 +489,7 @@ internal static class CefMigrationTransactionMatchTests
                 if (mode == "journal-expiry-after-marker") clock.Now = now.AddMinutes(2);
                 if (mode == "journal-pin-after-marker") pinLive = false;
                 if (mode == "journal-changed-before") storage.Journal[0] ^= 1;
+                if (mode == "journal-corrupt-before-write") storage.Entries.Values.Last()[0] ^= 1;
                 bool result = inspect(observed, () => markerLive);
                 if (mode == "journal-marker-repeat-callback")
                     Check(!inspect(observed, () => markerLive), "Repeated marker callback admitted.");
@@ -505,7 +508,8 @@ internal static class CefMigrationTransactionMatchTests
                 "journal-bad-signature" or "journal-expired" or "journal-marker-refused" => CefLibraryRecoveryFinalizationResult.Refused,
                 "journal-marker-uncertain" or "journal-marker-throw" or "journal-marker-missing" or
                 "journal-marker-mismatch" or "journal-marker-revoked" or "journal-expiry-after-marker" or
-                "journal-pin-after-marker" or "journal-changed-before" or "journal-marker-skipped-callback" => CefLibraryRecoveryFinalizationResult.RecoveryRequired,
+                "journal-pin-after-marker" or "journal-changed-before" or "journal-marker-skipped-callback" or
+                "journal-corrupt-during-marker" or "journal-corrupt-before-write" => CefLibraryRecoveryFinalizationResult.RecoveryRequired,
                 _ => CefLibraryRecoveryFinalizationResult.CompletionUncertain
             };
             Check(result == expected, "Migration journal completion: " + mode + " " + result);
@@ -515,11 +519,16 @@ internal static class CefMigrationTransactionMatchTests
             Check(executionKey.IsRevoked && Run() == CefLibraryRecoveryFinalizationResult.Refused,
                 "Journal execution replay or key lifetime escaped.");
             Check(storage.Anchor.Matches(originalStorage.Anchor) &&
-                (mode == "journal-corrupt-after-write" || entriesBefore.All(pair => storage.Entries[pair.Key].SequenceEqual(pair.Value))),
+                (mode is "journal-corrupt-after-write" or "journal-corrupt-during-marker" or "journal-corrupt-before-write" || entriesBefore.All(pair => storage.Entries[pair.Key].SequenceEqual(pair.Value))),
                 "Journal execution modified anchor or generation files.");
-            if (mode == "journal-valid") Check(storage.Journal.SequenceEqual(plan.AfterJournal), "Exact clean journal missing.");
+            if (mode == "journal-bad-signature") Check(storage.Reads == 0, "Invalid signature triggered generation scans.");
+            if (mode == "journal-valid")
+            {
+                Check(storage.Journal.SequenceEqual(plan.AfterJournal), "Exact clean journal missing.");
+                Check(storage.Reads <= 300, "Excessive repeated completion generation scans: " + storage.Reads);
+            }
         }
-        Console.WriteLine("PASS: narrow signed migration journal completion (22 scenarios)");
+        Console.WriteLine("PASS: narrow signed migration journal completion (24 scenarios)");
 
 
 
