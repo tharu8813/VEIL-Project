@@ -625,6 +625,34 @@ internal sealed class CefProtectedProfileLease : IDisposable
             catch { accessVerified = false; owner.retired = true; key.Revoke(); throw; }
         }
 
+        internal CefMigrationTransactionMatch.CompletionPlan? InspectMigrationCompletion(CefMigrationBoundClaim claim,
+            CefLibraryKeyLease key, Guid store, ReadOnlySpan<byte> protectedRoot,
+            Func<CefLibraryAnchorState> readAnchor, Func<byte[]?> readJournal, Func<bool> current)
+        {
+            try
+            {
+                RequireCurrent();
+                if (!accessVerified) throw new UnauthorizedAccessException("Migration recovery user access not verified.");
+                accessVerified = false;
+                bool Current()
+                {
+                    if (!current()) return false;
+                    RequireCurrent();
+                    return current();
+                }
+                var result = CefMigrationTransactionMatch.PlanCompletion(claim, key, store, protectedRoot,
+                    new EvidenceStorage(snapshot, readAnchor, readJournal), Current);
+                if (result is null) owner.retired = true;
+                else
+                {
+                    RequireCurrent();
+                    if (!Current()) { owner.retired = true; key.Revoke(); return null; }
+                }
+                return result;
+            }
+            catch { accessVerified = false; owner.retired = true; key.Revoke(); throw; }
+        }
+
         // One verified read-only generation snapshot for the entire
         // recovery operation. No stage or append access is granted.
         internal CefLibraryRecoveryFinalizationResult FinalizeEvidence(CefLibraryKeyLease key, Guid store,
