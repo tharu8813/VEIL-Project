@@ -83,13 +83,14 @@ internal static class CefMigrationReviewEndpointTests
                 var endpoint = new CefMigrationReviewClient();
                 int contexts = 0;
                 var receive = endpoint.ReceiveContextFixtureAsync(client, () => server.IsConnected,
-                    (context, channel, stop) =>
+                    async (context, channel, stop) =>
                     {
                         contexts++;
                         Check(context.Owner == owner && context.Generation == generation,
                             "Authenticated review context mismatch.");
-                        return new CefMigrationReviewExchange().ReceiveAsync(channel, context.Owner, context.Generation,
-                            () => pin, () => server.IsConnected, Review, stop);
+                        if (!await new CefMigrationReviewExchange().ReceiveAsync(channel, context.Owner, context.Generation,
+                            () => pin, () => server.IsConnected, Review, stop)) return false;
+                        return await CefMigrationReviewCompletion.ReadAsync(channel, () => server.IsConnected, stop);
                     }, deadline.Token);
                 using var peer = await open;
                 if (mode == "revoked") live = false;
@@ -100,6 +101,8 @@ internal static class CefMigrationReviewEndpointTests
                 if (completed == receive && !await receive) client.Dispose();
                 var result = await send;
                 if (result is null) server.Dispose();
+                else await CefMigrationReviewCompletion.WriteAsync(CefMigrationPipeChannel.Open(server),
+                    () => live && server.IsConnected, deadline.Token);
                 bool received = await receive;
                 Check((result is not null) == (mode == "valid"), "Native review send result: " + mode);
                 if (mode == "valid") Check(received, "Native reviewer did not complete.");
