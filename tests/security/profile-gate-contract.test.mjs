@@ -3702,3 +3702,24 @@ test('installed completion observation derives exact plan under protected read-o
     assert.match(fixture, /Unanchored completion plan admitted[\s\S]*?completion-valid[\s\S]*?completion-revoked[\s\S]*?completion-wrong-claim[\s\S]*?Completion root lifetime remained usable[\s\S]*?Completion observation mutated generation files/);
     requireInstalledJournalRoutes(root);
 });
+
+test('completion execution record consumes exact fresh signed approval before any journal mutation', async () => {
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const disk = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryConsumptionFile.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const native = await readFile('tests/security/CefProcessBindingCheck/CefMigrationRecoveryConsumptionWindowsTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const execution = disk.slice(disk.indexOf('internal static class CefMigrationCompletionExecutionFile'));
+    assert.match(auth, /VEILMFE1[\s\S]*?review.CopyTo[\s\S]*?signature.CopyTo[\s\S]*?key.CopyTo[\s\S]*?FixedTimeEquals\(result.Review.Intent.CopyPublicKey\(\), result.CopyPublicKey\(\)\)/);
+    assert.match(auth, /!active \|\| failed \|\| Environment.CurrentManagedThreadId != thread[\s\S]*?Trusted\(\) && Same\(\) && Trusted\(\) && Current\(\)[\s\S]*?failed = true[\s\S]*?CefMigrationCompletionExecutionRecord.Create\(CopyReviewPackage\(\), signed, key\)[\s\S]*?persist\(record, Guard\) && Guard\(\)[\s\S]*?finally \{ active = false; \}/);
+    assert.match(auth, /RecordOnce\([\s\S]*?VerifyOnce\([\s\S]*?receipt = CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;\s*receipt = writer\(record, guard\)[\s\S]*?Consumed && !accepted/);
+    assert.match(auth, /RecordInstalledExecution\([\s\S]*?Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?WithEvidence[\s\S]*?!CefMigrationCompletionExecutionFile.EmptyInstalled\(\)[\s\S]*?session.RecordOnce[\s\S]*?CefMigrationCompletionExecutionFile.Persist[\s\S]*?Consumed && !matched/);
+    assert.match(disk, /!CefMigrationRecoveryResumeIntentFile.AnyReserved\(InstalledDirectory, pins\) &&\s*!CefMigrationCompletionExecutionFile.AnyReserved\(InstalledDirectory, pins\)/);
+    assert.match(execution, /migration-finalization.execution[\s\S]*?migration-finalization\*[\s\S]*?FileMode.CreateNew[\s\S]*?FileOptions.WriteThrough[\s\S]*?Flush\(flushToDisk: true\)[\s\S]*?ReadExact\(file, destination, record.Length, sid\)/);
+    assert.match(execution, /FileMode.Open, FileAccess.Read, FileShare.Read[\s\S]*?CefMigrationCompletionExecutionRecord.Parse\(exact\)[\s\S]*?finally \{ active = false; \}/);
+    assert.doesNotMatch(execution, /File.Delete|File.Move|File.Replace|FileMode.OpenOrCreate|FinalizeLibraryRecovery|AdvanceAnchor|ReplaceFlushed/);
+    assert.doesNotMatch(broker + protocol, /RecordInstalledExecution|CefMigrationCompletionExecutionRecord|VEILMFE1/);
+    assert.match(fixture, /execution-bad-signature[\s\S]*?execution-guard-latched[\s\S]*?Execution guard escaped[\s\S]*?Completion execution replay admitted/);
+    assert.match(native, /execution-partial[\s\S]*?execution-orphan[\s\S]*?Execution record readback mismatch[\s\S]*?Orphan execution marker admitted earlier stage[\s\S]*?Restart admitted existing execution marker/);
+});
