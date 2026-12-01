@@ -23,11 +23,14 @@ internal static class CefMigrationRecoveryObservationTests
         var approval = CefMigrationApproval.Create(Guid.NewGuid(), request, owner, Guid.NewGuid(), DateTimeOffset.UtcNow.AddMinutes(-1));
         byte[] record = approval.CopyRecord();
         byte[] claim = approval.ClaimRecord();
+        byte[] bound = CefMigrationBoundClaim.Create(approval, request).CopyRecord();
+        byte[] corrupt = bound.ToArray(); corrupt[8] ^= 1;
+        byte[] foreign = bound.ToArray(); foreign[^1] ^= 1;
         string stem = "library-migration-" + approval.Id.ToString("N");
         string extra = sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;OICI;FA;;;" + sid.Value + ")";
         string fileExtra = sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid.Value + ")";
         foreach (string mode in new[] { "empty", "stage", "published", "claimed", "partial", "wrong-stage",
-            "wrong-claim", "orphan-claim", "mixed", "unknown", "same-user", "token-change", "owner-revoked", "inventory-change" })
+            "wrong-claim", "orphan-claim", "mixed", "unknown", "same-user", "token-change", "owner-revoked", "inventory-change", "bound-claim", "bound-corrupt", "bound-partial", "bound-foreign" })
         {
             string directory = Directory.CreateTempSubdirectory("veil-migration-observation-").FullName;
             var ds = new DirectorySecurity();
@@ -53,6 +56,14 @@ internal static class CefMigrationRecoveryObservationTests
                     Add("library-migration.approval", record);
                 if (mode is "claimed" or "wrong-claim" or "orphan-claim")
                     Add(stem + ".claim", mode == "wrong-claim" ? new byte[32] : claim);
+                if (mode.StartsWith("bound-", StringComparison.Ordinal))
+                    Add(stem + ".claim", mode switch
+                    {
+                        "bound-claim" => bound,
+                        "bound-corrupt" => corrupt,
+                        "bound-partial" => bound[..^1],
+                        _ => foreign
+                    });
                 if (mode == "unknown") Add("library-migration-unknown", [1]);
                 int samples = 0;
                 var initial = mode == "same-user" ? observation with { Identity = admin with { UserSid = owner.UserSid } } : observation;
@@ -70,6 +81,7 @@ internal static class CefMigrationRecoveryObservationTests
                     "stage" => CefMigrationRecoveryDisposition.StagedOnly,
                     "published" => CefMigrationRecoveryDisposition.PublishedOnly,
                     "claimed" => CefMigrationRecoveryDisposition.Claimed,
+                    "bound-claim" => CefMigrationRecoveryDisposition.BoundClaimed,
                     _ => null
                 };
                 Check(result?.Disposition == expected, "Recovery observation: " + mode);
@@ -89,6 +101,6 @@ internal static class CefMigrationRecoveryObservationTests
             }
             finally { Directory.Delete(directory, true); }
         }
-        Console.WriteLine("PASS: read-only migration recovery evidence (14 scenarios)");
+        Console.WriteLine("PASS: read-only migration recovery evidence (18 scenarios)");
     }
 }

@@ -52,6 +52,40 @@ internal static class CefMigrationApprovalPolicyTests
         Check(parsed.ClaimRecord().Length == 32 && parsed.ClaimRecord().SequenceEqual(approval.ClaimRecord()),
             "Claim record mismatch.");
 
+        var bound = CefMigrationBoundClaim.Create(approval, request);
+        var boundBytes = bound.CopyRecord();
+        Check(boundBytes.Length == 160 &&
+            CefMigrationBoundClaim.Parse(approval, boundBytes).Request.CopyRecord().SequenceEqual(request.CopyRecord()),
+            "Bound claim lost exact consumed request.");
+        var newNonce = Request();
+        Check(CefMigrationBoundClaim.Create(approval, newNonce).Request.RequestId == newNonce.RequestId,
+            "Claim must retain actual consumed nonce.");
+        foreach (var foreign in new[] { Request(destination: Guid.NewGuid()), Request(position: 1),
+            Request(position: 1, revision: 1), Request(root: [..new byte[91], 1]), Request(payload: [1, 2, 4]) })
+        {
+            bool denied = false;
+            try { _ = CefMigrationBoundClaim.Create(approval, foreign); }
+            catch (InvalidDataException) { denied = true; }
+            Check(denied, "Foreign candidate bound to claim.");
+        }
+        foreach (int offset in new[] { 0, 8, 40, 64, 80, 92, 124, 128, 159 })
+        {
+            byte[] corrupt = boundBytes.ToArray(); corrupt[offset] ^= 1;
+            bool denied = false;
+            try { _ = CefMigrationBoundClaim.Parse(approval, corrupt); }
+            catch (InvalidDataException) { denied = true; }
+            Check(denied, "Corrupt bound claim accepted at " + offset);
+        }
+        foreach (byte[] invalid in new[] { boundBytes[..^1], [..boundBytes, 0], approval.ClaimRecord() })
+        {
+            bool denied = false;
+            try { _ = CefMigrationBoundClaim.Parse(approval, invalid); }
+            catch (InvalidDataException) { denied = true; }
+            Check(denied, "Malformed or legacy claim accepted as bound.");
+        }
+        boundBytes[0] ^= 1;
+        Check(bound.CopyRecord()[0] == (byte)'V', "Bound claim buffer exposed.");
+
         foreach (byte[] invalid in new[] { record[..^1], [..record, 0], new byte[96] })
         {
             bool refused = false;

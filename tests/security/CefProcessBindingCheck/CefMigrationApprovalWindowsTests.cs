@@ -81,7 +81,7 @@ internal static class CefMigrationApprovalWindowsTests
                 if (File.Exists(claim))
                 {
                     byte[] observed = File.ReadAllBytes(claim);
-                    Check(mode == "partial" ? observed.Length == 0 : observed.SequenceEqual(approval.ClaimRecord()),
+                    Check(mode == "partial" ? observed.Length == 0 : observed.SequenceEqual(CefMigrationBoundClaim.Create(approval, request).CopyRecord()),
                         "Migration claim changed.");
                     Reject(() =>
                     {

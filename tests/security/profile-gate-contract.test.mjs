@@ -3398,3 +3398,17 @@ test('joint migration recovery samples both protected evidence domains without g
     assert.doesNotMatch(broker + protocol, /CefMigrationJointRecoveryEvidence|CefMigrationJointRecoveryObservation/);
     assert.match(fixture, /middle-change[\s\S]*?last-change[\s\S]*?foreign-store[\s\S]*?registration-change[\s\S]*?anchor-change[\s\S]*?late-cancel[\s\S]*?Joint observation order[\s\S]*?Foreign joint evidence domain accepted/);
 });
+
+
+test('durable migration claim retains exact consumed request while legacy evidence remains nonbinding', async () => {
+    const approval = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApproval.cs', 'utf8');
+    const lease = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApprovalLease.cs', 'utf8');
+    const recovery = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryObservation.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationApprovalPolicyTests.cs', 'utf8');
+    assert.match(approval, /CefMigrationBoundClaim[\s\S]*?Size = 8 \+ 32 \+ CefMigrationWireRequest.Size[\s\S]*?VEILMCL2[\s\S]*?approval.ClaimRecord\(\).CopyTo\(bytes, 8\)[\s\S]*?request.CopyRecord\(\).CopyTo\(bytes, 40\)/);
+    assert.match(approval, /FixedTimeEquals\(bytes.Slice\(8, 32\), approval.ClaimRecord\(\)\)[\s\S]*?CefMigrationWireRequest.Parse\(bytes\[40\.\.\]\)[\s\S]*?!approval.MatchesCandidate\(request\)/);
+    assert.match(lease, /record.Matches\(request, owner, generation, DateTimeOffset.UtcNow\)[\s\S]*?CefMigrationBoundClaim.Create\(record, request\).CopyRecord\(\)[\s\S]*?FileMode.CreateNew[\s\S]*?claim.Write\(claimed\);\s*claim.Flush\(flushToDisk: true\)/);
+    assert.match(recovery, /length != 32 && length != CefMigrationBoundClaim.Size[\s\S]*?ReadExact\(claimFile, claimPath!, \(int\)length, sid\)[\s\S]*?if \(bound\) _ = CefMigrationBoundClaim.Parse\(approval, claim\);[\s\S]*?FixedTimeEquals\(claim, approval.ClaimRecord\(\)\)/);
+    assert.match(recovery, /bound \? CefMigrationRecoveryDisposition.BoundClaimed :\s*claimFile is not null \? CefMigrationRecoveryDisposition.Claimed/);
+    assert.match(fixture, /Foreign candidate bound to claim[\s\S]*?Corrupt bound claim accepted[\s\S]*?Malformed or legacy claim accepted as bound/);
+});

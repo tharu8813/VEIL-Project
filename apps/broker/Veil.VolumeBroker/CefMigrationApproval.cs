@@ -73,5 +73,42 @@ internal sealed class CefMigrationApproval
         CryptographicOperations.FixedTimeEquals(bytes.AsSpan(24, 32), CandidateDigest(request)) &&
         CryptographicOperations.FixedTimeEquals(bytes.AsSpan(56, 32), OwnerDigest(owner, generation));
 
+    // Recovery correlation only: intentionally ignores expiry and owner
+    // authority. Never use this predicate to authorize a new claim.
+    internal bool MatchesCandidate(CefMigrationWireRequest request) =>
+        CryptographicOperations.FixedTimeEquals(bytes.AsSpan(24, 32), CandidateDigest(request));
+
     internal byte[] ClaimRecord() => SHA256.HashData(bytes);
+}
+
+// Versioned durable consumption evidence. The request nonce is recorded
+// exactly as consumed; approval intentionally binds the other fields only.
+// This record is not a new approval, transaction receipt or retry permit.
+internal sealed class CefMigrationBoundClaim
+{
+    internal const int Size = 8 + 32 + CefMigrationWireRequest.Size;
+    private readonly byte[] record;
+    private CefMigrationBoundClaim(byte[] record) => this.record = record;
+    internal byte[] CopyRecord() => record.ToArray();
+    internal CefMigrationWireRequest Request => CefMigrationWireRequest.Parse(record.AsSpan(40));
+
+    internal static CefMigrationBoundClaim Create(CefMigrationApproval approval, CefMigrationWireRequest request)
+    {
+        byte[] bytes = new byte[Size];
+        "VEILMCL2"u8.CopyTo(bytes);
+        approval.ClaimRecord().CopyTo(bytes, 8);
+        request.CopyRecord().CopyTo(bytes, 40);
+        return Parse(approval, bytes);
+    }
+
+    internal static CefMigrationBoundClaim Parse(CefMigrationApproval approval, ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != Size || !bytes[..8].SequenceEqual("VEILMCL2"u8) ||
+            !CryptographicOperations.FixedTimeEquals(bytes.Slice(8, 32), approval.ClaimRecord()))
+            throw new InvalidDataException("Invalid bound migration claim.");
+        var request = CefMigrationWireRequest.Parse(bytes[40..]);
+        if (!approval.MatchesCandidate(request))
+            throw new InvalidDataException("Bound claim candidate mismatch.");
+        return new(bytes.ToArray());
+    }
 }

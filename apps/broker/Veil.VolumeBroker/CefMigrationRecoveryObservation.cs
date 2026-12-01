@@ -7,7 +7,7 @@ namespace Veil.VolumeBroker;
 
 internal enum CefMigrationRecoveryDisposition : byte
 {
-    Empty, StagedOnly, PublishedOnly, Claimed
+    Empty, StagedOnly, PublishedOnly, Claimed, BoundClaimed
 }
 
 // Detached evidence only. A claimed approval does NOT prove the library
@@ -27,8 +27,14 @@ internal sealed class CefMigrationRecoveryEvidence
             (disposition == CefMigrationRecoveryDisposition.Empty
                 ? approval.Length != 0 || claim.Length != 0
                 : approval.Length != CefMigrationApproval.Size ||
-                  claim.Length != (disposition == CefMigrationRecoveryDisposition.Claimed ? 32 : 0)))
+                  claim.Length != (disposition == CefMigrationRecoveryDisposition.BoundClaimed ? CefMigrationBoundClaim.Size :
+                      disposition == CefMigrationRecoveryDisposition.Claimed ? 32 : 0)))
             throw new InvalidDataException("Invalid migration recovery evidence.");
+        if (disposition == CefMigrationRecoveryDisposition.BoundClaimed)
+            _ = CefMigrationBoundClaim.Parse(CefMigrationApproval.Parse(approval), claim);
+        else if (disposition == CefMigrationRecoveryDisposition.Claimed &&
+            !CryptographicOperations.FixedTimeEquals(claim, CefMigrationApproval.Parse(approval).ClaimRecord()))
+            throw new InvalidDataException("Legacy claim digest mismatch.");
         byte[] bytes = new byte[Size];
         "VEILMRE1"u8.CopyTo(bytes);
         bytes[8] = (byte)disposition;
@@ -43,7 +49,7 @@ internal sealed class CefMigrationRecoveryEvidence
     internal static CefMigrationRecoveryEvidence Parse(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length != Size || !bytes[..8].SequenceEqual("VEILMRE1"u8) ||
-            bytes[8] > (byte)CefMigrationRecoveryDisposition.Claimed ||
+            bytes[8] > (byte)CefMigrationRecoveryDisposition.BoundClaimed ||
             bytes[9..].IndexOfAnyExcept((byte)0) < 0)
             throw new InvalidDataException("Invalid migration recovery evidence record.");
         return new(bytes.ToArray());
@@ -131,9 +137,17 @@ internal static class CefMigrationRecoveryObservation
             string? claimPath = claimName is null ? null : Path.Combine(directory, claimName);
             using var claimFile = claimPath is null ? null :
                 new FileStream(claimPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            byte[] claim = claimFile is null ? [] : CefMigrationApprovalLease.ReadExact(claimFile, claimPath!, 32, sid);
-            if (claimFile is not null && !CryptographicOperations.FixedTimeEquals(claim, approval.ClaimRecord()))
-                return null;
+            byte[] claim = [];
+            bool bound = false;
+            if (claimFile is not null)
+            {
+                long length = claimFile.Length;
+                if (length != 32 && length != CefMigrationBoundClaim.Size) return null;
+                claim = CefMigrationApprovalLease.ReadExact(claimFile, claimPath!, (int)length, sid);
+                bound = length == CefMigrationBoundClaim.Size;
+                if (bound) _ = CefMigrationBoundClaim.Parse(approval, claim);
+                else if (!CryptographicOperations.FixedTimeEquals(claim, approval.ClaimRecord())) return null;
+            }
             Require();
             if (!Inventory().SequenceEqual(names, StringComparer.Ordinal) ||
                 !CefMigrationApprovalLease.ReadExact(approvalFile, approvalPath, record.Length, sid).AsSpan().SequenceEqual(record) ||
@@ -141,7 +155,8 @@ internal static class CefMigrationRecoveryObservation
                     .AsSpan().SequenceEqual(claim))) return null;
             Require();
             if (!Inventory().SequenceEqual(names, StringComparer.Ordinal)) return null;
-            return CefMigrationRecoveryEvidence.Create(claimFile is not null ? CefMigrationRecoveryDisposition.Claimed :
+            return CefMigrationRecoveryEvidence.Create(bound ? CefMigrationRecoveryDisposition.BoundClaimed :
+                claimFile is not null ? CefMigrationRecoveryDisposition.Claimed :
                 stage ? CefMigrationRecoveryDisposition.StagedOnly : CefMigrationRecoveryDisposition.PublishedOnly, record, claim);
         }
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }

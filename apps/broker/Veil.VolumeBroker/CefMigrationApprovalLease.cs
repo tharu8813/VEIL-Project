@@ -91,7 +91,7 @@ internal sealed class CefMigrationApprovalLease : IDisposable
             if (!ReadExact(approval, approvalPath, exact.Length, sid).AsSpan().SequenceEqual(exact))
                 throw new UnauthorizedAccessException("Migration approval changed.");
             string claimPath = Path.Combine(directory, "library-migration-" + record.Id.ToString("N") + ".claim");
-            byte[] claimed = record.ClaimRecord();
+            byte[] claimed = CefMigrationBoundClaim.Create(record, request).CopyRecord();
             var security = new FileSecurity();
             string fileOwner = sid?.Value ?? "BA";
             string extra = sid is null || sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid.Value + ")";
