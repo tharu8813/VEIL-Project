@@ -124,7 +124,8 @@ internal sealed class CefMigrationCompletionAuthorization
     internal bool VerifyOnce(ClientIdentity expectedOwner, Guid expectedGeneration,
         CefMigrationRecoveryResumeIntent intent, CefMigrationRecoveryConsumedRecord original,
         ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
-        Func<CefMigrationCompletionObservation?> observe, Func<byte[]> observePin, Func<bool> current)
+        Func<CefMigrationCompletionObservation?> observe, Func<byte[]> observePin, Func<bool> current,
+        Func<CefMigrationCompletionExecutionRecord, Func<bool>, bool>? persist = null)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) return false;
         try
@@ -149,10 +150,50 @@ internal sealed class CefMigrationCompletionAuthorization
                 !key.AsSpan().SequenceEqual(verifier.ExportSubjectPublicKeyInfo()) ||
                 !verifier.VerifyData(SigningMessage(exact), signed, HashAlgorithmName.SHA256,
                     DSASignatureFormat.IeeeP1363FixedFieldConcatenation)) return false;
-            return Trusted() && Same() && Trusted() && Current();
+            if (persist is null) return Trusted() && Same() && Trusted() && Current();
+            int thread = Environment.CurrentManagedThreadId;
+            bool active = true, failed = false;
+            bool Guard()
+            {
+                if (!active || failed || Environment.CurrentManagedThreadId != thread) return false;
+                try
+                {
+                    if (Trusted() && Same() && Trusted() && Current()) return true;
+                }
+                catch (Exception error) when (error is not OutOfMemoryException) { }
+                failed = true;
+                return false;
+            }
+            try
+            {
+                if (!Guard()) return false;
+                var record = CefMigrationCompletionExecutionRecord.Create(CopyReviewPackage(), signed, key);
+                return Guard() && persist(record, Guard) && Guard();
+            }
+            finally { active = false; }
         }
         catch (Exception error) when (error is not OutOfMemoryException) { return false; }
     }
+    // A durable execution marker is evidence of a consumed authorization,
+    // never a write permit or proof that the journal was changed.
+    internal CefMigrationRecoveryConsumptionResult RecordOnce(ClientIdentity expectedOwner, Guid expectedGeneration,
+        CefMigrationRecoveryResumeIntent intent, CefMigrationRecoveryConsumedRecord original,
+        ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
+        Func<CefMigrationCompletionObservation?> observe, Func<byte[]> observePin, Func<bool> current,
+        Func<CefMigrationCompletionExecutionRecord, Func<bool>, CefMigrationRecoveryConsumptionResult> writer)
+    {
+        var receipt = CefMigrationRecoveryConsumptionResult.Refused;
+        bool accepted = VerifyOnce(expectedOwner, expectedGeneration, intent, original, reviewed, signature, publicKey,
+            observe, observePin, current, (record, guard) =>
+            {
+                receipt = CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
+                receipt = writer(record, guard);
+                return receipt == CefMigrationRecoveryConsumptionResult.Consumed;
+            });
+        return receipt == CefMigrationRecoveryConsumptionResult.Consumed && !accepted
+            ? CefMigrationRecoveryConsumptionResult.ConsumptionUncertain : receipt;
+    }
+
 }
 
 // Detached review package contains the exact plan, not just its digest.
@@ -231,6 +272,44 @@ internal sealed class CefMigrationCompletionReview
     }
 }
 
+// Structural parsing only; exact historical authorization for diagnostics.
+internal sealed class CefMigrationCompletionExecutionRecord
+{
+    private const int SignatureOffset = 8 + CefMigrationCompletionReview.Size;
+    private const int KeyOffset = SignatureOffset + CefMigrationSignedRecoveryDecision.SignatureSize;
+    internal const int Size = KeyOffset + CefMigrationSignedRecoveryDecision.PublicKeySize;
+    private readonly byte[] record;
+    private CefMigrationCompletionExecutionRecord(byte[] record) => this.record = record;
+    internal byte[] CopyRecord() => record.ToArray();
+    internal CefMigrationCompletionReview Review => CefMigrationCompletionReview.Parse(record.AsSpan(8, CefMigrationCompletionReview.Size));
+    internal byte[] CopySignature() => record.AsSpan(SignatureOffset, CefMigrationSignedRecoveryDecision.SignatureSize).ToArray();
+    internal byte[] CopyPublicKey() => record.AsSpan(KeyOffset).ToArray();
+
+    internal static CefMigrationCompletionExecutionRecord Create(ReadOnlySpan<byte> review, ReadOnlySpan<byte> signature,
+        ReadOnlySpan<byte> key)
+    {
+        if (review.Length != CefMigrationCompletionReview.Size || signature.Length != CefMigrationSignedRecoveryDecision.SignatureSize ||
+            key.Length != CefMigrationSignedRecoveryDecision.PublicKeySize)
+            throw new InvalidDataException("Invalid completion execution record size.");
+        byte[] bytes = new byte[Size];
+        "VEILMFE1"u8.CopyTo(bytes);
+        review.CopyTo(bytes.AsSpan(8));
+        signature.CopyTo(bytes.AsSpan(SignatureOffset));
+        key.CopyTo(bytes.AsSpan(KeyOffset));
+        return Parse(bytes);
+    }
+
+    internal static CefMigrationCompletionExecutionRecord Parse(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != Size || !bytes[..8].SequenceEqual("VEILMFE1"u8))
+            throw new InvalidDataException("Invalid completion execution record domain.");
+        var result = new CefMigrationCompletionExecutionRecord(bytes.ToArray());
+        if (!CryptographicOperations.FixedTimeEquals(result.Review.Intent.CopyPublicKey(), result.CopyPublicKey()))
+            throw new InvalidDataException("Completion execution key mismatch.");
+        return result;
+    }
+}
+
 #if VEIL_CEF_BROKER || VEIL_CEF_PROFILE_ACCESS_TEST
 // Dormant installed read-only adapter. The trusted caller owns broker serial
 // and the authenticated owner/admin process handles throughout each call.
@@ -298,6 +377,7 @@ internal sealed class CefInstalledMigrationCompletionAuthorization
         bool matched = WithEvidence(store, owner, token, administratorProcess, administrator, ownerCurrent,
             administratorCurrent, openProfile, cancellation, (intent, proof, observe, pin, retained) =>
             {
+                if (!CefMigrationCompletionExecutionFile.EmptyInstalled()) return false;
                 session = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, proof, observe, pin, retained);
                 return session is not null;
             });
@@ -314,7 +394,33 @@ internal sealed class CefInstalledMigrationCompletionAuthorization
         if (Interlocked.Exchange(ref attempted, 1) != 0) return false;
         return WithEvidence(store, owner, token, administratorProcess, administrator, ownerCurrent, administratorCurrent,
             openProfile, cancellation, (intent, proof, observe, pin, retained) =>
+                CefMigrationCompletionExecutionFile.EmptyInstalled() &&
                 session.VerifyOnce(owner, generation, intent, proof, reviewed, signature, publicKey, observe, pin, retained));
     }
+    internal CefMigrationRecoveryConsumptionResult RecordInstalledExecution(ClientIdentity owner, Guid generation,
+        ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
+        CefProcessTokenObserver.LaunchTokenLease token,
+        Microsoft.Win32.SafeHandles.SafeProcessHandle administratorProcess, Func<bool> ownerCurrent,
+        Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        if (Interlocked.Exchange(ref attempted, 1) != 0) return CefMigrationRecoveryConsumptionResult.Refused;
+        var receipt = CefMigrationRecoveryConsumptionResult.Refused;
+        bool matched = WithEvidence(store, owner, token, administratorProcess, administrator, ownerCurrent,
+            administratorCurrent, openProfile, cancellation, (intent, proof, observe, pin, retained) =>
+            {
+                if (!CefMigrationCompletionExecutionFile.EmptyInstalled())
+                {
+                    receipt = CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
+                    return false;
+                }
+                receipt = session.RecordOnce(owner, generation, intent, proof, reviewed, signature, publicKey,
+                    observe, pin, retained, CefMigrationCompletionExecutionFile.Persist);
+                return receipt == CefMigrationRecoveryConsumptionResult.Consumed;
+            });
+        return receipt == CefMigrationRecoveryConsumptionResult.Consumed && !matched
+            ? CefMigrationRecoveryConsumptionResult.ConsumptionUncertain : receipt;
+    }
+
 }
 #endif
