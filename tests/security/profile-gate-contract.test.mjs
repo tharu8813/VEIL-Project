@@ -3363,3 +3363,20 @@ test('migration restart retains interrupted publication evidence and refuses con
     assert.doesNotMatch(publisher + lease, /File.Delete|Directory.Delete|File.Move\([^;]*overwrite: true/);
     assert.match(fixture, /orphan-stage[\s\S]*?orphan-claim[\s\S]*?unknown-evidence[\s\S]*?approval-with-stage[\s\S]*?Restart evidence classification[\s\S]*?Restart evidence was modified[\s\S]*?New publisher admitted unresolved evidence/);
 });
+
+
+test('migration recovery observation authenticates independently and exports evidence without mutation', async () => {
+    const recovery = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryObservation.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefMigrationRecoveryObservationTests.cs', 'utf8');
+    assert.match(recovery, /ReadInstalled\([\s\S]*?CefMigrationApprovalLease.RequireService\(\);[\s\S]*?ObserveReviewAdministratorPrimary\(/);
+    assert.match(recovery, /void Require\(\)[\s\S]*?identity\(\);[\s\S]*?!ownerCurrent\(\)[\s\S]*?CefRecoveryAdministratorPolicy.RequireSame\(administrator, observe\(\), owner\)[\s\S]*?!ownerCurrent\(\)[\s\S]*?identity\(\);/);
+    assert.match(recovery, /DirectoryPins.Open\(directory, sid\)[\s\S]*?EnumerateFileSystemEntries\(directory, "library-migration\*", SearchOption.TopDirectoryOnly\)[\s\S]*?Take\(3\)[\s\S]*?names.Length > 2/);
+    assert.match(recovery, /new FileStream\(approvalPath, FileMode.Open, FileAccess.Read, FileShare.Read\)[\s\S]*?ReadExact\(approvalFile, approvalPath, CefMigrationApproval.Size, sid\)[\s\S]*?CefMigrationApproval.Parse\(record\)[\s\S]*?approval.Id.ToString\("N"\)[\s\S]*?claimName != stem \+ ".claim"/);
+    assert.match(recovery, /FixedTimeEquals\(claim, approval.ClaimRecord\(\)\)[\s\S]*?Require\(\);\s*if \(!Inventory\(\).SequenceEqual\(names, StringComparer.Ordinal\)[\s\S]*?ReadExact\(approvalFile[\s\S]*?ReadExact\(claimFile[\s\S]*?Require\(\);[\s\S]*?Inventory\(\).SequenceEqual/);
+    assert.match(recovery, /VEILMRE1[\s\S]*?digest.AppendData\(approval\);[\s\S]*?digest.AppendData\(claim\);/);
+    assert.doesNotMatch(recovery, /File.Delete|Directory.Delete|File.Move|FileMode.Create|FileAccess.Write|ClaimInstalled|PublishInstalled|WaitForConnection/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationRecoveryObservation|CefMigrationRecoveryEvidence/);
+    assert.match(fixture, /wrong-stage[\s\S]*?wrong-claim[\s\S]*?same-user[\s\S]*?token-change[\s\S]*?owner-revoked[\s\S]*?inventory-change[\s\S]*?Recovery observation altered evidence/);
+});
