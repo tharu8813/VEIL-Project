@@ -320,6 +320,19 @@ internal static class CefLibraryInitializationWindowsFixture
                                 () => true, fixture, sid, approvalDir) == CefLibraryRecoveryFinalizationResult.Refused,
                                 "Unanchored bound recovery did not refuse.");
                         }
+                        var completionPayload = Candidate(3);
+                        var completionRequest = Veil.Shared.CefMigrationWireRequest.Create(Guid.NewGuid(), store,
+                            last.Generation, (ulong)last.Generation, last.CopyRecord(), completionPayload);
+                        var completionOwner = new ClientIdentity(101, 1, "S-1-5-21-1-2-3-1001", @"C:\fixture\owner.exe", 123);
+                        var completionApproval = CefMigrationApproval.Create(Guid.NewGuid(), completionRequest, completionOwner,
+                            Guid.NewGuid(), DateTimeOffset.UtcNow.AddMinutes(-1));
+                        var completionClaim = CefMigrationBoundClaim.Create(completionApproval, completionRequest);
+                        using (var pendingProfile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
+                            () => status, () => true))
+                        using (var pendingRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                            bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
+                            Check(pendingRoot.InspectMigrationCompletionFixture(pendingProfile, identity.AccessToken,
+                                () => true, completionClaim, fixture, sid.Value) is null, "Unanchored completion plan admitted.");
                         // Fixture-only unjournaled commit models a crash AFTER
                         // the anchored successor, leaving the already armed
                         // journal intact. Production never uses this bypass.
@@ -328,7 +341,7 @@ internal static class CefLibraryInitializationWindowsFixture
                         using (var seedRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
                             bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes)))
                         using (var append = seedProfile.AuthorizeLibraryAppend(identity.AccessToken, seedRoot.ReadAnchor()))
-                            Check(seedRoot.CommitFixture(append, "anchored fixture payload"u8, () => true, fixture, sid.Value) ==
+                            Check(seedRoot.CommitFixture(append, completionPayload, () => true, fixture, sid.Value) ==
                                 CefLibraryCommitResult.Committed, "Cannot seed anchored recovery fixture.");
                         var anchored = CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, beforeRoot!);
                         CefLibraryRecoveryEvidence reviewed;
@@ -340,6 +353,36 @@ internal static class CefLibraryInitializationWindowsFixture
                                 () => true, fixture, sid.Value) ?? throw new InvalidOperationException("Missing bound review evidence.");
                         Check(anchored.Generation == 3 && reviewed.Disposition == CefLibraryRecoveryDisposition.ArmedAnchored,
                             "Bound recovery review did not observe anchored successor.");
+                        foreach (string mode in new[] { "completion-valid", "completion-revoked", "completion-wrong-claim" })
+                        {
+                            var claim = completionClaim;
+                            if (mode == "completion-wrong-claim")
+                            {
+                                var wrongRequest = Veil.Shared.CefMigrationWireRequest.Create(Guid.NewGuid(), store,
+                                    last.Generation, (ulong)last.Generation, last.CopyRecord(), Candidate(3, destructive: true));
+                                var wrongApproval = CefMigrationApproval.Create(Guid.NewGuid(), wrongRequest, completionOwner,
+                                    Guid.NewGuid(), DateTimeOffset.UtcNow.AddMinutes(-1));
+                                claim = CefMigrationBoundClaim.Create(wrongApproval, wrongRequest);
+                            }
+                            using var completionProfile = CefProtectedProfileLease.OpenExclusive(product, volume, windows,
+                                () => status, () => true);
+                            using var completionRoot = CefLibraryProtectedRootLease.OpenFixture(root, store, sid, () => true,
+                                bytes => CefLibraryAnchorRegistryReader.ReadFixture(fixture, sid.Value, store, bytes));
+                            var before = Directory.EnumerateFiles(layout.LibraryGenerationRoot).ToDictionary(p => p, File.ReadAllBytes);
+                            var plan = completionRoot.InspectMigrationCompletionFixture(completionProfile, identity.AccessToken,
+                                () => mode != "completion-revoked", claim, fixture, sid.Value);
+                            Check((plan is not null) == (mode == "completion-valid"), "Protected completion projection: " + mode);
+                            if (plan is not null)
+                                Check(plan.ArmedFingerprint.SequenceEqual(reviewed.CopyFingerprint()) &&
+                                    plan.Anchor.SequenceEqual(anchored.CopyRecord()), "Protected completion plan binding mismatch.");
+                            bool retired = false;
+                            try { _ = completionRoot.Key; }
+                            catch (UnauthorizedAccessException) { retired = true; }
+                            Check(retired, "Completion root lifetime remained usable.");
+                            Check(before.All(pair => File.ReadAllBytes(pair.Key).SequenceEqual(pair.Value)),
+                                "Completion observation mutated generation files.");
+                        }
+                        CryptographicOperations.ZeroMemory(completionPayload);
                         string trustName = "VEIL.CefLibraryReviewer.AclFixture." + fixture.ToString("N");
                         string recoveryClaimName = "VEIL.CefLibraryClaim.AclFixture." + fixture.ToString("N");
                         try
