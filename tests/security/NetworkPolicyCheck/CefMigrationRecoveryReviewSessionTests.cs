@@ -40,8 +40,8 @@ internal static class CefMigrationRecoveryReviewSessionTests
         {
             var clock = new Clock(now);
             var session = CefMigrationRecoveryReviewSession.Begin(owner, generation, store,
-                () => matched, () => pin, () => true, clock)!;
-            Check(session is not null, "Begin failed");
+                () => matched, () => pin, () => true, clock)
+                ?? throw new InvalidOperationException("Begin failed");
             byte[] challenge = session.CopyChallenge();
             byte[] decision = CefMigrationSignedRecoveryDecision.Create(matched,
                 mode == "foreign-challenge" ? RandomNumberGenerator.GetBytes(32) : challenge,
@@ -81,8 +81,10 @@ internal static class CefMigrationRecoveryReviewSessionTests
                 () => mode != "revoked");
             Check(session is null, "Unsafe challenge issued: " + mode);
         }
-        var first = CefMigrationRecoveryReviewSession.Begin(owner, generation, store, () => matched, () => pin, () => true)!;
-        var second = CefMigrationRecoveryReviewSession.Begin(owner, generation, store, () => matched, () => pin, () => true)!;
+        var first = CefMigrationRecoveryReviewSession.Begin(owner, generation, store, () => matched, () => pin, () => true)
+            ?? throw new InvalidOperationException("First challenge unavailable.");
+        var second = CefMigrationRecoveryReviewSession.Begin(owner, generation, store, () => matched, () => pin, () => true)
+            ?? throw new InvalidOperationException("Second challenge unavailable.");
         byte[] original = first.CopyChallenge(), copy = first.CopyChallenge();
         copy[0] ^= 1;
         Check(first.CopyChallenge().SequenceEqual(original) && !original.SequenceEqual(second.CopyChallenge()), "Challenge custody");
