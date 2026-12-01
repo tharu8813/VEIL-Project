@@ -36,6 +36,7 @@ if (Environment.GetEnvironmentVariable("VEIL_SYNTHETIC_CHILD_MARKER") is { } mar
         return 0;
     }
     File.WriteAllText(marker, "started");
+    if (args is ["--review-migration"] && Environment.GetEnvironmentVariable("VEIL_SYNTHETIC_REVIEW_EXIT") == "0") return 0;
     if (Environment.GetEnvironmentVariable("VEIL_SYNTHETIC_EXIT") == "29") return 29;
     Thread.Sleep(Timeout.Infinite);
     return 0;
@@ -101,6 +102,69 @@ try
         Check(observer.WaitForExit(10000), "Child survived job close.");
     }
     File.Delete(markerPath);
+    // Reviewer-specific fixed argument, suspended single Job and exact
+    // retained creation handles. Hosted CI uses only a same-user apphost.
+    foreach (string mode in new[] { "creation-failure", "verification-refusal", "natural", "forced" })
+    {
+        var reviewEnvironment = new Dictionary<string, string?>(environment, StringComparer.OrdinalIgnoreCase);
+        if (mode == "natural") reviewEnvironment["VEIL_SYNTHETIC_REVIEW_EXIT"] = "0";
+        var reviewCustody = new CefContainedProcess.CreationCustody();
+        CefContainedProcess? reviewer = null;
+        Microsoft.Win32.SafeHandles.SafeProcessHandle? retained = null;
+        try
+        {
+            bool rejected = false;
+            try
+            {
+                CefContainedProcess.CreateRetainedReviewerFixture(image, reviewEnvironment, reviewCustody,
+                    injectFailure: mode == "creation-failure");
+                reviewCustody.VerifyRetainedRoot(root =>
+                {
+                    Check(!File.Exists(markerPath), "Reviewer ran before verification.");
+                    if (mode == "verification-refusal") throw new InvalidOperationException("Synthetic reviewer refusal.");
+                    retained = Native.OpenForWait(Native.ObserveProcess(root), root);
+                    Check(!retained.IsInvalid && Native.SameLiveProcess(root, retained), "Reviewer handle mismatch.");
+                });
+            }
+            catch (InvalidOperationException error) when (error.Message is "Synthetic post-create verification failure." or "Synthetic reviewer refusal.")
+            { rejected = true; }
+            Check(rejected == (mode is "creation-failure" or "verification-refusal"), "Unexpected reviewer refusal.");
+            Check(reviewCustody.HasRetainedProcess && !File.Exists(markerPath), "Reviewer escrow lost or resumed.");
+            if (rejected)
+            {
+                Reject(() => reviewCustody.TakeVerified());
+                Check(reviewCustody.TryDrainAndRelease(5000) && !reviewCustody.HasRetainedProcess &&
+                    !File.Exists(markerPath), "Refused reviewer did not drain without execution.");
+                continue;
+            }
+            reviewer = reviewCustody.TakeVerified();
+            reviewer.ResumeRetainedRoot(retained!);
+            Check(SpinWait.SpinUntil(() => File.Exists(markerPath), TimeSpan.FromSeconds(10)), "Reviewer fixture did not run.");
+            if (mode == "natural")
+                Check(reviewer.WaitForNaturalJobExit(5000) && reviewer.ReadExitCode() == 0,
+                    "Reviewer fixed argument or natural exit not verified.");
+            else
+            {
+                Check(!reviewer.WaitForNaturalJobExit(0), "Live reviewer incorrectly reported natural exit.");
+                reviewer.TerminateAndDrain(5000);
+                Check(reviewer.WaitForNaturalJobExit(0) && reviewer.ReadExitCode() == CefContainedProcess.ForcedTerminationExit,
+                    "Reviewer forced drain not confirmed.");
+            }
+            Reject(() => CefContainedProcess.CreateRetainedReviewerFixture(image, reviewEnvironment, reviewCustody));
+        }
+        finally
+        {
+            try { if (reviewer is not null) reviewer.TerminateAndDrain(5000); }
+            finally
+            {
+                reviewer?.Dispose();
+                retained?.Dispose();
+                Check(reviewCustody.TryDrainAndRelease(5000) || reviewer is not null, "Reviewer fixture cleanup unconfirmed.");
+                File.Delete(markerPath);
+            }
+        }
+    }
+    Console.WriteLine("PASS: fixed reviewer argument, suspended creation, refusal, natural and forced exit (4 scenarios)");
     // Inject a failure AFTER native creation but BEFORE verification.
     // The escrow, not a guessed PID, retains the original process handles.
     foreach (bool injectFailure in new[] { true, false })
