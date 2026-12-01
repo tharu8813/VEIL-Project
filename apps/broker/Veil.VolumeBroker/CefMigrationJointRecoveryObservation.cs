@@ -73,6 +73,44 @@ internal static class CefMigrationJointRecoveryObservation
             Library, Current, cancellation);
     }
 
+    // Stronger bound-claim route: retain both handles throughout library
+    // correlation. The returned record remains review evidence only.
+    internal static CefMigrationJointRecoveryEvidence? ReadMatchedInstalled(Guid expectedStore, ClientIdentity owner,
+        CefProcessTokenObserver.LaunchTokenLease token, SafeProcessHandle administratorProcess,
+        CefRecoveryAdministratorObservation administrator, Func<bool> ownerCurrent,
+        Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        CefMigrationApprovalLease.RequireService();
+        try
+        {
+            bool Current()
+            {
+                if (cancellation.IsCancellationRequested || !ownerCurrent() || !administratorCurrent()) return false;
+                token.RequireCurrent();
+                if (token.VerifiedMigrationOwner() != owner) return false;
+                CefRecoveryAdministratorPolicy.RequireSame(administrator,
+                    CefProcessTokenObserver.ObserveReviewAdministratorPrimary(administratorProcess, administrator.Identity), owner);
+                return ownerCurrent() && administratorCurrent() && !cancellation.IsCancellationRequested;
+            }
+            if (expectedStore == Guid.Empty || !Current()) return null;
+            CefLibraryRecoveryReviewExport? library = null;
+            var migration = CefMigrationRecoveryObservation.WithConsumedEvidenceInstalled(owner, administratorProcess,
+                administrator, Current, (claim, evidenceCurrent) =>
+                {
+                    if (claim.Request.StoreId != expectedStore || !evidenceCurrent()) return false;
+                    using var profile = openProfile(evidenceCurrent);
+                    library = profile.ExportLibraryRecoveryReview(token, evidenceCurrent, claim);
+                    return library is not null && library.Store == expectedStore && library.EligibleForReview &&
+                        evidenceCurrent();
+                });
+            if (migration?.Disposition != CefMigrationRecoveryDisposition.BoundClaimed || library is null ||
+                !Current()) return null;
+            return CefMigrationJointRecoveryEvidence.Create(migration, library);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+
     // Sandwich each library observation between approval observations.
     // This detects sampled changes, not undetectable ABA or future writes.
     internal static CefMigrationJointRecoveryEvidence? Observe(Guid expectedStore,

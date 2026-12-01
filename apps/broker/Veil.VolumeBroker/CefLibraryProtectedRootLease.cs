@@ -208,11 +208,11 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
     // Dormant read-only evidence bridge. Caller must retain registered
     // profile, verified access token and external serialized owner authority.
     internal CefLibraryRecoveryEvidence? InspectRecoveryEvidenceInstalled(CefProtectedProfileLease profile,
-        SafeAccessTokenHandle access, Func<bool> transactionCurrent)
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent, CefMigrationBoundClaim? claim = null)
     {
         RequireServiceIdentity();
         return InspectRecoveryEvidenceBound(profile, access, transactionCurrent,
-            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check, readOnly: true));
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check, readOnly: true), claim);
     }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
@@ -227,7 +227,8 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
 
     private CefLibraryRecoveryEvidence? InspectRecoveryEvidenceBound(CefProtectedProfileLease profile,
         SafeAccessTokenHandle access, Func<bool> transactionCurrent,
-        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease> openJournal)
+        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease> openJournal,
+        CefMigrationBoundClaim? claim = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(transactionCurrent);
@@ -244,7 +245,9 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
             var observed = ReadAnchor();
             using var inspection = profile.InspectLibraryRecoveryEvidence(observed);
             inspection.RequireUserAccess(access);
-            return inspection.InspectEvidence(Key, store, blob, ReadAnchor, journal.ReadRecord, Current);
+            return claim is null
+                ? inspection.InspectEvidence(Key, store, blob, ReadAnchor, journal.ReadRecord, Current)
+                : inspection.InspectMatchedMigration(claim, Key, store, blob, ReadAnchor, journal.ReadRecord, Current);
         }
         finally
         {

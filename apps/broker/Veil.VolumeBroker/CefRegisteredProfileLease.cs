@@ -402,7 +402,8 @@ internal sealed class CefRegisteredProfileLease : IDisposable
     // Detached, read-only evidence export. The registered profile and
     // root remain operation-local; no key or registration bytes escape.
     internal CefLibraryRecoveryReviewExport? ExportLibraryRecoveryReview(
-        CefProcessTokenObserver.LaunchTokenLease token, Func<bool> transactionCurrent)
+        CefProcessTokenObserver.LaunchTokenLease token, Func<bool> transactionCurrent,
+        CefMigrationBoundClaim? claim = null)
     {
         ArgumentNullException.ThrowIfNull(token);
         ArgumentNullException.ThrowIfNull(transactionCurrent);
@@ -427,7 +428,8 @@ internal sealed class CefRegisteredProfileLease : IDisposable
                     library.RequireCurrent();
                     return Current() && checkToken();
                 }
-                var observed = root.InspectRecoveryEvidenceInstalled(profile, access, Bound);
+                var observed = claim is null ? root.InspectRecoveryEvidenceInstalled(profile, access, Bound)
+                    : root.InspectRecoveryEvidenceInstalled(profile, access, Bound, claim);
                 if (observed is null || !Bound()) return null;
                 var record = CefLibraryRecoveryReviewExport.Create(observed, registrationBytes);
                 return Bound() ? record : null;

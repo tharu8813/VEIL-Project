@@ -3429,3 +3429,24 @@ test('migration transaction correlation requires exact anchored authenticated ap
     assert.doesNotMatch(broker + protocol, /CefMigrationTransactionMatch/);
     assert.match(fixture, /wrong-anchor[\s\S]*?wrong-revision[\s\S]*?wrong-payload[\s\S]*?destructive[\s\S]*?unanchored[\s\S]*?changed-read[\s\S]*?Migration transaction correlation/);
 });
+
+
+test('matched migration recovery retains protected claim and read-only registered library custody', async () => {
+    const recovery = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryObservation.cs', 'utf8');
+    const joint = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationJointRecoveryObservation.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefMigrationRecoveryObservationTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(recovery, /WithConsumedEvidenceInstalled[\s\S]*?RequireService\(\);[\s\S]*?ReadCore[\s\S]*?correlate\)/);
+    assert.match(recovery, /using var approvalFile = new FileStream\(approvalPath, FileMode.Open, FileAccess.Read, FileShare.Read\)[\s\S]*?using var claimFile[\s\S]*?if \(!bound \|\| claimFile is null\) return null;[\s\S]*?if \(!active \|\| failed\) return false;[\s\S]*?ReadExact\(approvalFile[\s\S]*?ReadExact\(claimFile[\s\S]*?failed = true;[\s\S]*?!correlate\(CefMigrationBoundClaim.Parse\(approval, claim\), EvidenceCurrent\)[\s\S]*?!EvidenceCurrent\(\)\) return null;[\s\S]*?finally \{ active = false; \}/);
+    assert.match(joint, /ReadMatchedInstalled[\s\S]*?WithConsumedEvidenceInstalled[\s\S]*?claim.Request.StoreId != expectedStore[\s\S]*?using var profile = openProfile\(evidenceCurrent\)[\s\S]*?profile.ExportLibraryRecoveryReview\(token, evidenceCurrent, claim\)[\s\S]*?library.EligibleForReview[\s\S]*?migration\?.Disposition != CefMigrationRecoveryDisposition.BoundClaimed/);
+    assert.match(registered, /root.InspectRecoveryEvidenceInstalled\(profile, access, Bound, claim\)[\s\S]*?CefLibraryRecoveryReviewExport.Create\(observed, registrationBytes\)/);
+    assert.match(root, /using var journal = openJournal\(Current\)[\s\S]*?using var inspection = profile.InspectLibraryRecoveryEvidence\(observed\)[\s\S]*?inspection.RequireUserAccess\(access\)[\s\S]*?inspection.InspectMatchedMigration\(claim, Key, store, blob, ReadAnchor, journal.ReadRecord, Current\)/);
+    assert.match(profile, /InspectMatchedMigration[\s\S]*?if \(!accessVerified\)[\s\S]*?accessVerified = false;[\s\S]*?CefMigrationTransactionMatch.Inspect\(claim, key, store, protectedRoot,\s*new EvidenceStorage\(snapshot, readAnchor, readJournal\), Current\)/);
+    assert.doesNotMatch(broker + protocol, /ReadMatchedInstalled|WithConsumedEvidenceInstalled|InspectMatchedMigration/);
+    assert.match(fixture, /scope-success[\s\S]*?scope-legacy[\s\S]*?scope-inventory[\s\S]*?Bound recovery handle not retained[\s\S]*?Bound scope authority escaped/);
+    requireInstalledJournalRoutes(root);
+});

@@ -71,10 +71,24 @@ internal static class CefMigrationRecoveryObservation
                 administratorProcess, administrator.Identity), ownerCurrent, CefMigrationApprovalLease.RequireService, null);
     }
 
+    // Keep both read handles and protected directory pinned throughout
+    // the synchronous read-only correlation.
+    internal static CefMigrationRecoveryEvidence? WithConsumedEvidenceInstalled(ClientIdentity owner,
+        SafeProcessHandle administratorProcess, CefRecoveryAdministratorObservation administrator,
+        Func<bool> ownerCurrent, Func<CefMigrationBoundClaim, Func<bool>, bool> correlate)
+    {
+        ArgumentNullException.ThrowIfNull(correlate);
+        CefMigrationApprovalLease.RequireService();
+        return ReadCore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL"),
+            owner, administrator, () => CefProcessTokenObserver.ObserveReviewAdministratorPrimary(
+                administratorProcess, administrator.Identity), ownerCurrent, CefMigrationApprovalLease.RequireService, null, correlate);
+    }
+
 #if VEIL_CEF_PROFILE_ACCESS_TEST
     internal static CefMigrationRecoveryEvidence? ReadFixture(string directory, ClientIdentity owner,
         CefRecoveryAdministratorObservation administrator, Func<CefRecoveryAdministratorObservation> observe,
-        Func<bool> ownerCurrent, SecurityIdentifier sid)
+        Func<bool> ownerCurrent, SecurityIdentifier sid,
+        Func<CefMigrationBoundClaim, Func<bool>, bool>? correlate = null)
     {
         void Identity()
         {
@@ -83,13 +97,14 @@ internal static class CefMigrationRecoveryObservation
             if (impersonated is not null || !sid.Equals(identity.User))
                 throw new UnauthorizedAccessException("Fixture recovery observation identity required.");
         }
-        return ReadCore(directory, owner, administrator, observe, ownerCurrent, Identity, sid);
+        return ReadCore(directory, owner, administrator, observe, ownerCurrent, Identity, sid, correlate);
     }
 #endif
 
     private static CefMigrationRecoveryEvidence? ReadCore(string directory, ClientIdentity owner,
         CefRecoveryAdministratorObservation administrator, Func<CefRecoveryAdministratorObservation> observe,
-        Func<bool> ownerCurrent, Action identity, SecurityIdentifier? sid)
+        Func<bool> ownerCurrent, Action identity, SecurityIdentifier? sid,
+        Func<CefMigrationBoundClaim, Func<bool>, bool>? correlate = null)
     {
         try
         {
@@ -123,7 +138,7 @@ internal static class CefMigrationRecoveryObservation
             {
                 Require();
                 if (Inventory().Length != 0) return null;
-                return CefMigrationRecoveryEvidence.Create(CefMigrationRecoveryDisposition.Empty, [], []);
+                return correlate is null ? CefMigrationRecoveryEvidence.Create(CefMigrationRecoveryDisposition.Empty, [], []) : null;
             }
             if (approvalName is null || (stage && names.Length != 1)) return null;
             string approvalPath = Path.Combine(directory, approvalName);
@@ -155,6 +170,36 @@ internal static class CefMigrationRecoveryObservation
                     .AsSpan().SequenceEqual(claim))) return null;
             Require();
             if (!Inventory().SequenceEqual(names, StringComparer.Ordinal)) return null;
+            if (correlate is not null)
+            {
+                if (!bound || claimFile is null) return null;
+                bool active = true, failed = false;
+                bool EvidenceCurrent()
+                {
+                    if (!active || failed) return false;
+                    try
+                    {
+                        Require();
+                        if (Inventory().SequenceEqual(names, StringComparer.Ordinal) &&
+                            CefMigrationApprovalLease.ReadExact(approvalFile, approvalPath, record.Length, sid).AsSpan().SequenceEqual(record) &&
+                            CefMigrationApprovalLease.ReadExact(claimFile, claimPath!, claim.Length, sid).AsSpan().SequenceEqual(claim))
+                        {
+                            Require();
+                            if (Inventory().SequenceEqual(names, StringComparer.Ordinal)) return true;
+                        }
+                    }
+                    catch (Exception error) when (error is not OutOfMemoryException) { }
+                    failed = true;
+                    return false;
+                }
+                try
+                {
+                    if (!EvidenceCurrent() ||
+                        !correlate(CefMigrationBoundClaim.Parse(approval, claim), EvidenceCurrent) ||
+                        !EvidenceCurrent()) return null;
+                }
+                finally { active = false; }
+            }
             return CefMigrationRecoveryEvidence.Create(bound ? CefMigrationRecoveryDisposition.BoundClaimed :
                 claimFile is not null ? CefMigrationRecoveryDisposition.Claimed :
                 stage ? CefMigrationRecoveryDisposition.StagedOnly : CefMigrationRecoveryDisposition.PublishedOnly, record, claim);
