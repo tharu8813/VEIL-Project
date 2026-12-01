@@ -16,6 +16,7 @@ internal static class CefMigrationLocalEndpoint
 {
     internal const string PipeName = "VEIL.VolumeBroker.LibraryMigration.v1";
     internal const string BaselinePipeName = "VEIL.VolumeBroker.LibraryMigrationRead.v1";
+    internal const string ProposalPipeName = "VEIL.VolumeBroker.LibraryMigrationProposal.v1";
     private const uint DataAccess = 0x0012019b;
 
 #if !VEIL_CEF_MIGRATION_CLIENT
@@ -30,6 +31,19 @@ internal static class CefMigrationLocalEndpoint
             !string.Equals(Environment.ProcessPath, installed, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Installed migration service identity required.");
         return Create(PipeName, registeredSid);
+    }
+
+    internal static NamedPipeServerStream CreateProposalInstalled(string registeredSid)
+    {
+        using var impersonated = WindowsIdentity.GetCurrent(true);
+        using var identity = WindowsIdentity.GetCurrent();
+        string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "VEIL", "Broker", "Veil.VolumeBroker.exe");
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+            impersonated is not null || !identity.IsSystem ||
+            !string.Equals(Environment.ProcessPath, installed, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Installed proposal service identity required.");
+        return Create(ProposalPipeName, registeredSid);
     }
 
     internal static NamedPipeServerStream CreateBaselineInstalled(string registeredSid)
@@ -120,6 +134,33 @@ internal static class CefMigrationLocalEndpoint
             if (observed is not null) return observed; // preserve exact authenticated receipt through cleanup
             return new(null, entered);
         }
+    }
+
+    // Dormant client: no staging receipt is a commit receipt.
+    internal static async Task<CefMigrationProposalExchangeResult> SendProposalInstalledAsync(CefMigrationWireRequest request,
+        ReadOnlyMemory<byte> payload, CancellationToken cancellation, Func<bool>? beforeSend = null)
+    {
+        CefMigrationProposalExchangeResult? observed = null;
+        bool entered = false;
+        try
+        {
+            using var impersonated = WindowsIdentity.GetCurrent(true);
+            using var identity = WindowsIdentity.GetCurrent();
+            if (impersonated is not null || identity.IsSystem ||
+                !OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+                throw new UnauthorizedAccessException("Interactive proposal client required.");
+            cancellation.ThrowIfCancellationRequested();
+            using var pipe = Connect(ProposalPipeName);
+            using var server = CefRecoveryMaintenanceServerLease.Open(pipe);
+            entered = true;
+            observed = await new CefMigrationMessageExchange().SendProposalAsync(CefMigrationPipeChannel.Open(pipe),
+                request, payload, () => { server.RequireCurrent(); return true; }, cancellation, beforeSend).ConfigureAwait(false);
+            return observed;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or
+            ArgumentException or OperationCanceledException or Win32Exception or System.Security.SecurityException or
+            System.Security.Cryptography.CryptographicException)
+        { return observed ?? new(null, entered); }
     }
 
     // Caller must retain its independent, thread-safe desktop unlock session.

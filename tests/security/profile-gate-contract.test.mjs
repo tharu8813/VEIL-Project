@@ -3300,7 +3300,7 @@ test('pending owner proposal is memory-only exact and one-shot under broker gate
     assert.match(broker, /claim is not null && migrationProposal.Current\(claim\)/);
     assert.match(broker, /await serial.WaitAsync\(\)\.ConfigureAwait\(false\);\s*try \{ migrationProposal.Complete\(claim\); \}/);
     assert.match(broker, /private void ClearAuthenticatedOwner\(\)[\s\S]*?migrationProposal.Revoke\(\);[\s\S]*?RevokeSessionInstalled\(\)/);
-    assert.equal((broker.match(/StageRegisteredMigrationProposalAsync\(/g) ?? []).length, 1);
+    assert.equal((broker.match(/StageRegisteredMigrationProposalAsync\(/g) ?? []).length, 2);
     assert.doesNotMatch(protocol, /CefMigrationPendingProposal|StageRegisteredMigrationProposalAsync/);
     assert.doesNotMatch(slot, /File\.|Registry\.|NamedPipe|Process.Start/);
 });
@@ -3325,4 +3325,29 @@ test('dormant administrator dispatcher retains exact receipt and expires idle pe
     assert.equal((broker.match(/RunMigrationAdministratorRequestsAsync\(/g) ?? []).length, 1);
     assert.equal((broker.match(/ServeMigrationAdministratorOnceAsync\(/g) ?? []).length, 2);
     assert.doesNotMatch(protocol, /RunMigrationAdministratorRequestsAsync|ServeMigrationAdministratorOnceAsync/);
+});
+
+
+test('owner proposal submission uses separate request and staging receipt domains without commit', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const endpoint = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationLocalEndpoint.cs', 'utf8');
+    const peer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationPeerLease.cs', 'utf8');
+    const exchange = await readFile('apps/shared/CefMigrationMessageExchange.cs', 'utf8');
+    const wire = await readFile('apps/shared/CefMigrationWire.cs', 'utf8');
+    const start = broker.indexOf('private async Task AcceptRegisteredMigrationProposalOnceAsync(');
+    const end = broker.indexOf('private async Task AcceptRegisteredMigrationBaselineOnceAsync(', start);
+    assert.ok(start >= 0 && end > start);
+    const route = broker.slice(start, end);
+    assert.match(route, /CreateProposalInstalled\(config.UserSid\)[\s\S]*?CandidateAuthorityCurrent\(currentGeneration\)[\s\S]*?Native.OpenForWait\(owner, currentHandle\)[\s\S]*?CefMigrationPeerLease.Open\(pipe, owner, retained, generation\)[\s\S]*?peer.ReceiveProposalAsync\([\s\S]*?StageRegisteredMigrationProposalAsync\(generation, request, payload, current, cancellation\)[\s\S]*?AwaitClientCloseAsync\(pipe, stop\)/);
+    assert.doesNotMatch(route, /CommitRegisteredMigrationAsync|ReviewAndPublishRegisteredMigrationAsync|LaunchTokenLease/);
+    assert.match(endpoint, /ProposalPipeName = "VEIL.VolumeBroker.LibraryMigrationProposal.v1"/);
+    assert.match(endpoint, /CreateProposalInstalled\(string registeredSid\)[\s\S]*?!identity.IsSystem[\s\S]*?return Create\(ProposalPipeName, registeredSid\)/);
+    assert.match(endpoint, /SendProposalInstalledAsync\([\s\S]*?Connect\(ProposalPipeName\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?SendProposalAsync\(/);
+    assert.match(peer, /internal Task<bool> ReceiveProposalAsync\([\s\S]*?Interlocked.Exchange\(ref used, 1\)[\s\S]*?exchange.ReceiveProposalAsync[\s\S]*?RequireMigrationPipeToken\(pipe, peer, owner, token\)[\s\S]*?if \(!MessageCurrent\(\)\) return Task.FromResult\(false\);[\s\S]*?dispatch\(request, payload, MessageCurrent, stop\)/);
+    assert.match(exchange, /SendProposalAsync\([\s\S]*?VEILMIP1[\s\S]*?sent = true;[\s\S]*?CefMigrationProposalReply.Parse\(request, reply\)/);
+    assert.match(exchange, /ReceiveProposalAsync\([\s\S]*?ReadPartAsync\(channel, header, false,[\s\S]*?VEILMIP1[\s\S]*?VEILMIG1[\s\S]*?CefMigrationWireRequest.Parse\(header\)[\s\S]*?request.MatchesPayload\(payload\)[\s\S]*?await dispatch\(request, payload, Current, timeout.Token\)[\s\S]*?new CefMigrationProposalReply\(staged\).Encode\(request\)[\s\S]*?ZeroMemory\(payload\)/);
+    assert.match(wire, /CefMigrationProposalReply\(bool Staged\)[\s\S]*?VEILMPS1[\s\S]*?request.Digest\(\).CopyTo\(bytes, 8\)[\s\S]*?FixedTimeEquals\(bytes.Slice\(8, 32\), request.Digest\(\)\)/);
+    assert.equal((broker.match(/AcceptRegisteredMigrationProposalOnceAsync\(/g) ?? []).length, 1);
+    assert.doesNotMatch(protocol, /AcceptRegisteredMigrationProposalOnceAsync|SendProposalInstalledAsync|CefMigrationProposalReply/);
 });

@@ -94,6 +94,29 @@ internal sealed class CefMigrationPeerLease : IDisposable
                 return dispatch(request, payload, MessageCurrent, stop);
             }, cancellation);
 
+    internal Task<bool> ReceiveProposalAsync(object expectedGeneration, ClientIdentity expectedOwner,
+        SafeProcessHandle ownerProcess, Func<bool> ownerCurrent,
+        Func<CefMigrationWireRequest, ReadOnlyMemory<byte>, Func<bool>, CancellationToken, Task<bool>> dispatch,
+        CancellationToken cancellation) =>
+        Interlocked.Exchange(ref used, 1) != 0 ? Task.FromResult(false) :
+        exchange.ReceiveProposalAsync(CefMigrationPipeChannel.Open(pipe),
+            () => ownerCurrent() && Current(expectedGeneration, expectedOwner, ownerProcess) && ownerCurrent(),
+            (request, payload, current, stop) =>
+            {
+                bool MessageCurrent()
+                {
+                    if (!current()) return false;
+                    try
+                    {
+                        CefProcessTokenObserver.RequireMigrationPipeToken(pipe, peer, owner, token);
+                        return current();
+                    }
+                    catch (Exception error) when (error is not OutOfMemoryException) { return false; }
+                }
+                if (!MessageCurrent()) return Task.FromResult(false);
+                return dispatch(request, payload, MessageCurrent, stop);
+            }, cancellation);
+
     internal Task<bool> RespondBaselineAsync(object expectedGeneration, ClientIdentity expectedOwner,
         SafeProcessHandle ownerProcess, Func<bool> ownerCurrent,
         Func<Func<Veil.Desktop.CefMigrationBaseline, Func<bool>, CancellationToken, Task<bool>>,

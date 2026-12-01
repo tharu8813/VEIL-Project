@@ -34,6 +34,11 @@ internal sealed class CefMigrationPipeChannel(PipeStream pipe) : ICefMigrationMe
 
 internal sealed record CefMigrationExchangeResult(CefMigrationWireReply? Reply, bool RequestAttempted);
 
+internal sealed record CefMigrationProposalExchangeResult(CefMigrationProposalReply? Reply, bool RequestAttempted)
+{
+    internal bool OutcomeUncertain => RequestAttempted && Reply is null;
+}
+
 internal sealed class CefMigrationMessageExchange
 {
     private int attempted;
@@ -144,4 +149,75 @@ internal sealed class CefMigrationMessageExchange
         }
         finally { if (payload is not null) CryptographicOperations.ZeroMemory(payload); }
     }
+    // Proposal messages use a separate magic and a dedicated pipe. The
+    // canonical migration request is restored only for digest validation.
+    internal async Task<CefMigrationProposalExchangeResult> SendProposalAsync(ICefMigrationMessageChannel channel,
+        CefMigrationWireRequest request, ReadOnlyMemory<byte> payload, Func<bool> serverCurrent,
+        CancellationToken cancellation = default, Func<bool>? beforeSend = null)
+    {
+        if (Interlocked.Exchange(ref attempted, 1) != 0) return new(null, true);
+        bool sent = false;
+        byte[]? frame = null;
+        try
+        {
+            if (!request.MatchesPayload(payload.Span)) return new(null, false);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            RequireCurrent(serverCurrent, timeout.Token);
+            frame = new byte[CefMigrationWireRequest.Size + request.PayloadLength];
+            request.CopyRecord().CopyTo(frame, 0);
+            "VEILMIP1"u8.CopyTo(frame);
+            payload.CopyTo(frame.AsMemory(CefMigrationWireRequest.Size));
+            if (!request.MatchesPayload(frame.AsSpan(CefMigrationWireRequest.Size))) return new(null, false);
+            RequireCurrent(serverCurrent, timeout.Token);
+            if (beforeSend is not null && !beforeSend()) return new(null, false);
+            timeout.Token.ThrowIfCancellationRequested();
+            sent = true;
+            await channel.WriteAsync(frame, timeout.Token).ConfigureAwait(false);
+            CryptographicOperations.ZeroMemory(frame);
+            byte[] reply = new byte[CefMigrationProposalReply.Size];
+            await ReadPartAsync(channel, reply, true, serverCurrent, timeout.Token).ConfigureAwait(false);
+            return new(CefMigrationProposalReply.Parse(request, reply), true);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or OperationCanceledException or CryptographicException or
+            System.ComponentModel.Win32Exception or System.Security.SecurityException)
+        { return new(null, sent); }
+        finally { if (frame is not null) CryptographicOperations.ZeroMemory(frame); }
+    }
+
+    internal async Task<bool> ReceiveProposalAsync(ICefMigrationMessageChannel channel, Func<bool> ownerCurrent,
+        Func<CefMigrationWireRequest, ReadOnlyMemory<byte>, Func<bool>, CancellationToken, Task<bool>> dispatch,
+        CancellationToken cancellation = default)
+    {
+        if (Interlocked.Exchange(ref attempted, 1) != 0) return false;
+        byte[]? payload = null;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            byte[] header = new byte[CefMigrationWireRequest.Size];
+            await ReadPartAsync(channel, header, false, ownerCurrent, timeout.Token).ConfigureAwait(false);
+            if (!header.AsSpan(0, 8).SequenceEqual("VEILMIP1"u8)) return false;
+            "VEILMIG1"u8.CopyTo(header);
+            var request = CefMigrationWireRequest.Parse(header);
+            payload = new byte[request.PayloadLength];
+            await ReadPartAsync(channel, payload, true, ownerCurrent, timeout.Token).ConfigureAwait(false);
+            if (!request.MatchesPayload(payload)) return false;
+            bool Current() => !timeout.IsCancellationRequested && ownerCurrent();
+            if (!Current()) return false;
+            bool staged = await dispatch(request, payload, Current, timeout.Token).ConfigureAwait(false);
+            // A staged result must remain exact even on late cancellation.
+            byte[] reply = new CefMigrationProposalReply(staged).Encode(request);
+            using var delivery = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await channel.WriteAsync(reply, delivery.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or OperationCanceledException or CryptographicException or
+            System.ComponentModel.Win32Exception or System.Security.SecurityException)
+        { return false; }
+        finally { if (payload is not null) CryptographicOperations.ZeroMemory(payload); }
+    }
+
 }

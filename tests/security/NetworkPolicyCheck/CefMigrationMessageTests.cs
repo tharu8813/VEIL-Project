@@ -138,8 +138,79 @@ internal static class CefMigrationMessageTests
             Check(replay.Reply is null && replay.RequestAttempted && channel.Writes == (attempted ? 1 : 0),
                 "migration send replay");
         }
+        await ProposalCases(request, payload, frame, response);
         CryptographicOperations.ZeroMemory(payload);
         CryptographicOperations.ZeroMemory(frame);
         Console.WriteLine("PASS: one-message migration exchange, bounds, peer checks and uncertain receipt");
     }
+    private static async Task ProposalCases(CefMigrationWireRequest request, byte[] payload, byte[] commitFrame, byte[] commitReply)
+    {
+        byte[] frame = commitFrame.ToArray();
+        "VEILMIP1"u8.CopyTo(frame);
+        byte[] staged = new CefMigrationProposalReply(true).Encode(request);
+        foreach (string mode in new[] { "valid", "refused", "commit-domain", "split", "bad-hash",
+            "extra", "revoked", "reply-lost", "late-cancel", "second-message" })
+        {
+            byte[] corrupt = frame.ToArray(); corrupt[^1] ^= 1;
+            byte[][] messages = mode switch
+            {
+                "commit-domain" => [commitFrame],
+                "split" => [frame[..CefMigrationWireRequest.Size], payload],
+                "bad-hash" => [corrupt],
+                "extra" => [[..frame, 0]],
+                "second-message" => [frame, frame],
+                _ => [frame]
+            };
+            var channel = new Channel(messages) { FailWrite = mode == "reply-lost" };
+            bool current = true;
+            if (mode == "revoked") channel.OnRead = () => current = false;
+            int calls = 0;
+            ReadOnlyMemory<byte> retained = default;
+            using var cancel = new CancellationTokenSource();
+            var exchange = new CefMigrationMessageExchange();
+            Task<bool> Stage(CefMigrationWireRequest observed, ReadOnlyMemory<byte> candidate, Func<bool> live, CancellationToken stop)
+            {
+                calls++;
+                retained = candidate;
+                Check(observed.CopyRecord().SequenceEqual(request.CopyRecord()) &&
+                    candidate.Span.SequenceEqual(payload) && live(), "Proposal identity changed");
+                if (mode == "late-cancel") cancel.Cancel();
+                return Task.FromResult(mode != "refused");
+            }
+            bool sent = await exchange.ReceiveProposalAsync(channel, () => current, Stage, cancel.Token);
+            bool expected = mode is "valid" or "refused" or "reply-lost" or "late-cancel" or "second-message";
+            Check(calls == (expected ? 1 : 0) && sent == (expected && mode != "reply-lost"), "Proposal dispatch: " + mode);
+            if (expected) Check(retained.Span.SequenceEqual(new byte[retained.Length]), "Proposal input not cleared");
+            if (sent) Check(CefMigrationProposalReply.Parse(request, channel.Written!).Staged == (mode != "refused"), "Proposal receipt");
+            Check(!await exchange.ReceiveProposalAsync(channel, () => true, Stage), "Proposal replay");
+        }
+        foreach (string mode in new[] { "valid", "refused", "commit-reply", "foreign", "lost", "before-send", "write-error", "server-revoked" })
+        {
+            byte[] foreign = staged.ToArray(); foreign[8] ^= 1;
+            byte[][] messages = mode switch
+            {
+                "refused" => [new CefMigrationProposalReply(false).Encode(request)],
+                "commit-reply" => [commitReply],
+                "foreign" => [foreign],
+                "lost" => [],
+                _ => [staged]
+            };
+            var channel = new Channel(messages) { FailWrite = mode == "write-error" };
+            bool live = true;
+            if (mode == "server-revoked") channel.OnRead = () => live = false;
+            var exchange = new CefMigrationMessageExchange();
+            var result = await exchange.SendProposalAsync(channel, request, payload, () => live,
+                beforeSend: () => mode != "before-send");
+            Check(result.RequestAttempted == (mode != "before-send") &&
+                result.OutcomeUncertain == (mode is not ("valid" or "refused" or "before-send")) &&
+                result.Reply?.Staged == (mode == "valid" ? true : mode == "refused" ? false : (bool?)null),
+                "Proposal send receipt: " + mode);
+            if (result.RequestAttempted)
+                Check(channel.Written!.SequenceEqual(frame) &&
+                    channel.LastWrite.Span.SequenceEqual(new byte[channel.LastWrite.Length]), "Proposal write or clearing");
+            Check((await exchange.SendProposalAsync(channel, request, payload, () => true)).OutcomeUncertain, "Proposal send replay");
+        }
+        Console.WriteLine("PASS: isolated proposal domain and receipt (18 scenarios)");
+    }
+
 }

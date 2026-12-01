@@ -106,3 +106,27 @@ internal sealed record CefMigrationWireReply(CefMigrationWireStatus Status, int 
         return new(status, generation);
     }
 }
+
+// Separate receipt domain: staging is not approval or migration commit.
+internal sealed record CefMigrationProposalReply(bool Staged)
+{
+    internal const int Size = 41;
+
+    internal byte[] Encode(CefMigrationWireRequest request)
+    {
+        byte[] bytes = new byte[Size];
+        "VEILMPS1"u8.CopyTo(bytes);
+        request.Digest().CopyTo(bytes, 8);
+        bytes[40] = Staged ? (byte)1 : (byte)0;
+        return bytes;
+    }
+
+    internal static CefMigrationProposalReply Parse(CefMigrationWireRequest request, ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != Size || !bytes[..8].SequenceEqual("VEILMPS1"u8) ||
+            !CryptographicOperations.FixedTimeEquals(bytes.Slice(8, 32), request.Digest()) ||
+            bytes[40] > 1)
+            throw new InvalidDataException("Invalid proposal staging receipt.");
+        return new(bytes[40] == 1);
+    }
+}

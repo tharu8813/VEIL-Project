@@ -1018,6 +1018,44 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         }
     }
 
+    // Separate proposal submission endpoint; no startup caller and no commit.
+    private async Task AcceptRegisteredMigrationProposalOnceAsync(CancellationToken stop)
+    {
+        if (config.Development || stop.IsCancellationRequested) return;
+        using var pipe = CefMigrationLocalEndpoint.CreateProposalInstalled(config.UserSid);
+        using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        connect.CancelAfter(TimeSpan.FromSeconds(15));
+        await pipe.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);
+        object generation;
+        ClientIdentity owner;
+        SafeProcessHandle retained;
+        await serial.WaitAsync(stop).ConfigureAwait(false);
+        try
+        {
+            if (unlockOwner is not { } currentGeneration || !CandidateAuthorityCurrent(currentGeneration) ||
+                authenticatedOwner is not { } currentOwner || authenticatedOwnerHandle is not { } currentHandle)
+                return;
+            generation = currentGeneration;
+            owner = currentOwner;
+            retained = Native.OpenForWait(owner, currentHandle);
+        }
+        finally { serial.Release(); }
+        using (retained)
+        {
+            if (retained.IsInvalid || !Native.IsRunning(retained)) return;
+            using var peer = CefMigrationPeerLease.Open(pipe, owner, retained, generation);
+            // Do not observe or mutate broker state outside serial. The
+            // captured process is independently retained; the exact live
+            // generation is rechecked under serial before each mutation.
+            if (await peer.ReceiveProposalAsync(generation, owner, retained,
+                () => !stop.IsCancellationRequested,
+                (request, payload, current, cancellation) =>
+                    StageRegisteredMigrationProposalAsync(generation, request, payload, current, cancellation),
+                stop).ConfigureAwait(false))
+                await CefMigrationLocalEndpoint.AwaitClientCloseAsync(pipe, stop).ConfigureAwait(false);
+        }
+    }
+
     // Separate read-only endpoint, deliberately uncalled by service lifecycle.
     private async Task AcceptRegisteredMigrationBaselineOnceAsync(CancellationToken stop)
     {
