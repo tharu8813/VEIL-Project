@@ -1028,7 +1028,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                 bool IdleOwner() => !config.Development && !diagnosticRelock.Pending &&
                     !diagnosticSession.Occupied && pendingCefChild is null && completedPreflight is null &&
                     unresolvedCefStops.Count == 0 && CandidateAuthorityCurrent(expectedGeneration) &&
-                    (migration is null || (peerCurrent!() && ReferenceEquals(unlockOwner, expectedGeneration)));
+                    (migration is null || (!migrationReviewOperationActive && !migrationReviewPublicationUncertain &&
+                        peerCurrent!() && ReferenceEquals(unlockOwner, expectedGeneration)));
                 if (cancellation.IsCancellationRequested || !ReferenceEquals(unlockOwner, expectedGeneration) ||
                     libraryCommitCoordinator is not { } coordinator || !IdleOwner() ||
                     authenticatedOwner is not { } owner || authenticatedOwnerHandle is not { } ownerHandle)
