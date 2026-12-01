@@ -136,5 +136,64 @@ internal static class CefMigrationRecoveryConsumptionWindowsTests
         }
         Console.WriteLine("PASS: retained read-only recovery consumption inspection (11 scenarios)");
 
+        byte[] key = signer.ExportSubjectPublicKeyInfo(), pin = SHA256.HashData(key);
+        var session = CefMigrationRecoveryResumeSession.Begin(owner, generation, store, () => proof, () => pin, () => true)
+            ?? throw new InvalidOperationException("Fixture resumption session missing.");
+        var response = new CefMigrationRecoveryResumeSigner().Sign(session.CopyReviewPackage(), store, generation,
+            signer, () => pin, () => true, _ => true)
+            ?? throw new InvalidOperationException("Fixture resumption signature missing.");
+        var intent = CefMigrationRecoveryResumeIntent.Create(session.CopyReviewPackage(), response.Signature, response.PublicKey);
+        foreach (string mode in new[] { "intent-success", "intent-partial", "intent-unknown", "intent-directory",
+            "intent-revoked-create", "intent-refused", "intent-orphan" })
+        {
+            string directory = Directory.CreateTempSubdirectory("veil-resumption-intent-").FullName;
+            string path = Path.Combine(directory, CefMigrationRecoveryResumeIntentFile.Name);
+            string original = Path.Combine(directory, CefMigrationRecoveryConsumptionFile.Name);
+            string extra = sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;OICI;FA;;;" + sid.Value + ")";
+            var security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm("O:" + sid.Value + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" + extra);
+            new DirectoryInfo(directory).SetAccessControl(security);
+            try
+            {
+                if (mode != "intent-orphan")
+                    Check(CefMigrationRecoveryConsumptionFile.WriteFixture(directory, proof, () => true, sid) ==
+                        CefMigrationRecoveryConsumptionResult.Consumed, "Historical fixture missing.");
+                if (mode == "intent-partial") File.WriteAllBytes(path, [17]);
+                if (mode == "intent-unknown") File.WriteAllBytes(Path.Combine(directory, "migration-resumption-unknown"), [19]);
+                if (mode == "intent-directory") Directory.CreateDirectory(path);
+                if (mode == "intent-orphan") File.WriteAllBytes(path, [23]);
+                bool Current() => mode != "intent-refused" && (mode != "intent-revoked-create" || !File.Exists(path));
+                var result = CefMigrationRecoveryResumeIntentFile.PersistFixture(directory, intent, Current, sid);
+                var expected = mode == "intent-success" ? CefMigrationRecoveryConsumptionResult.Consumed :
+                    mode == "intent-refused" ? refused : uncertain;
+                Check(result == expected, "Resumption intent file: " + mode + " " + result);
+                if (mode == "intent-success") Check(File.ReadAllBytes(path).SequenceEqual(intent.CopyRecord()), "Intent readback mismatch.");
+                if (mode == "intent-partial") Check(File.ReadAllBytes(path).SequenceEqual(new byte[] { 17 }), "Partial intent overwritten.");
+                if (mode == "intent-revoked-create") Check(File.Exists(path) && new FileInfo(path).Length == 0, "Interrupted intent lost.");
+                if (mode == "intent-unknown") Check(File.ReadAllBytes(Path.Combine(directory, "migration-resumption-unknown")).SequenceEqual(new byte[] { 19 }), "Unknown intent changed.");
+                if (mode == "intent-orphan")
+                {
+                    Check(CefMigrationRecoveryConsumptionFile.InspectFixture(directory, () => true, (_, _) => true, sid) ==
+                        CefMigrationRecoveryReconciliationResult.Unresolved, "Orphan intent escaped quarantine.");
+                    Check(CefMigrationRecoveryConsumptionFile.WriteFixture(directory, proof, () => true, sid) == uncertain,
+                        "Orphan intent admitted new consumption.");
+                }
+                else
+                {
+                    Check(File.ReadAllBytes(original).SequenceEqual(proof.CopyRecord()), "Original proof modified.");
+                    Check(CefMigrationRecoveryConsumptionFile.InspectFixture(directory, () => true, (observed, guard) =>
+                        guard() && observed.CopyRecord().SequenceEqual(proof.CopyRecord()), sid) ==
+                        CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature, "Intent hid original proof.");
+                }
+                if (expected != refused)
+                    Check(CefMigrationRecoveryResumeIntentFile.PersistFixture(directory, intent, () => true, sid) == uncertain,
+                        "Restart admitted existing resumption intent.");
+                else Check(!File.Exists(path), "Refused intent was created.");
+            }
+            finally { Directory.Delete(directory, true); }
+        }
+        Console.WriteLine("PASS: protected resumption intent and orphan quarantine (7 scenarios)");
+
+
     }
 }
