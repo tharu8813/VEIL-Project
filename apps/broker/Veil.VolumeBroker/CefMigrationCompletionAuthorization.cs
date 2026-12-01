@@ -429,5 +429,62 @@ internal sealed class CefInstalledMigrationCompletionAuthorization
             ? CefMigrationRecoveryConsumptionResult.ConsumptionUncertain : receipt;
     }
 
+    // Fresh live session only. Both historical records, the independent
+    // trust lease and exact approval/claim remain open across the mutation.
+    // The caller must hold broker serialization for this whole operation.
+    internal CefLibraryRecoveryFinalizationResult CompleteInstalledExecution(ClientIdentity owner, Guid generation,
+        ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
+        CefProcessTokenObserver.LaunchTokenLease token,
+        Microsoft.Win32.SafeHandles.SafeProcessHandle administratorProcess, Func<bool> ownerCurrent,
+        Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        if (Interlocked.Exchange(ref attempted, 1) != 0) return CefLibraryRecoveryFinalizationResult.Refused;
+        var receipt = CefLibraryRecoveryFinalizationResult.Refused;
+        try
+        {
+            bool Current()
+            {
+                if (cancellation.IsCancellationRequested || !session.IsLive(owner, generation) ||
+                    !ownerCurrent() || !administratorCurrent()) return false;
+                CefMigrationApprovalLease.RequireService();
+                token.RequireCurrent();
+                if (token.VerifiedMigrationOwner() != owner) return false;
+                CefRecoveryAdministratorPolicy.RequireSame(administrator,
+                    CefProcessTokenObserver.ObserveReviewAdministratorPrimary(administratorProcess, administrator.Identity), owner);
+                return ownerCurrent() && administratorCurrent() && !cancellation.IsCancellationRequested &&
+                    session.IsLive(owner, generation);
+            }
+            if (store == Guid.Empty || !Current()) return receipt;
+            if (!CefMigrationCompletionExecutionFile.EmptyInstalled())
+                return CefLibraryRecoveryFinalizationResult.RecoveryRequired;
+            using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationRecoveryInstalled(Current);
+            var result = CefMigrationRecoveryResumeIntentFile.InspectIntentInstalled(Current, (intent, retainedIntent) =>
+                CefMigrationRecoveryConsumptionFile.InspectInstalled(retainedIntent, (proof, retainedBoth) =>
+                {
+                    var migration = CefMigrationRecoveryObservation.WithConsumedApprovalInstalled(owner, administratorProcess,
+                        administrator, retainedBoth, (approval, claim, retainedClaim) =>
+                        {
+                            if (!retainedClaim() || claim.Request.StoreId != store) return false;
+                            using var profile = openProfile(retainedClaim);
+                            receipt = profile.CompleteMigration(token, session, owner, generation, intent, proof,
+                                reviewed, signature, publicKey, approval, claim, trust.ReadTrustedDigest, retainedClaim);
+                            return receipt == CefLibraryRecoveryFinalizationResult.Finalized && retainedClaim();
+                        });
+                    return migration?.Disposition == CefMigrationRecoveryDisposition.BoundClaimed &&
+                        receipt == CefLibraryRecoveryFinalizationResult.Finalized && retainedBoth();
+                }) == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature);
+            if (receipt == CefLibraryRecoveryFinalizationResult.Finalized &&
+                (result != CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature || !Current()))
+                return CefLibraryRecoveryFinalizationResult.CompletionUncertain;
+            return receipt;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            return receipt == CefLibraryRecoveryFinalizationResult.Finalized
+                ? CefLibraryRecoveryFinalizationResult.CompletionUncertain : receipt;
+        }
+    }
+
 }
 #endif
