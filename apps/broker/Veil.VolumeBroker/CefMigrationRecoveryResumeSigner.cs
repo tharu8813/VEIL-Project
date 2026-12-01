@@ -105,3 +105,57 @@ internal sealed class CefMigrationRecoveryResumeSigner
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }
     }
 }
+
+// Detached completion reviewer: authenticate both historical signatures,
+// inspect the owned exact plan and require explicit independent consent.
+internal sealed class CefMigrationCompletionSigner
+{
+    private int attempted;
+
+    internal CefMigrationRecoveryResumeSignature? Sign(ReadOnlySpan<byte> package, Guid expectedStore,
+        Guid expectedGeneration, ECDsa signer, Func<byte[]> observePin, Func<bool> current,
+        Func<CefMigrationCompletionReview, bool> approve, CancellationToken cancellation = default,
+        TimeProvider? clock = null)
+    {
+        if (Interlocked.Exchange(ref attempted, 1) != 0 || package.Length != CefMigrationCompletionReview.Size)
+            return null;
+        try
+        {
+            clock ??= TimeProvider.System;
+            long started = clock.GetTimestamp();
+            var reviewed = CefMigrationCompletionReview.Parse(package);
+            bool Current() => !cancellation.IsCancellationRequested && reviewed.Store == expectedStore &&
+                reviewed.Generation == expectedGeneration && reviewed.Fresh(clock.GetUtcNow()) &&
+                clock.GetElapsedTime(started) < TimeSpan.FromMinutes(2) && current() &&
+                !cancellation.IsCancellationRequested && reviewed.Fresh(clock.GetUtcNow());
+            if (!Current() || signer.KeySize != 256 ||
+                signer.ExportParameters(false).Curve.Oid.Value != "1.2.840.10045.3.1.7") return null;
+            byte[] key = signer.ExportSubjectPublicKeyInfo(), pin = SHA256.HashData(key);
+            bool Trusted() => Current() && CryptographicOperations.FixedTimeEquals(pin, observePin()) && Current() &&
+                key.AsSpan().SequenceEqual(signer.ExportSubjectPublicKeyInfo());
+            if (key.Length != CefMigrationSignedRecoveryDecision.PublicKeySize || !Trusted()) return null;
+            var intent = reviewed.Intent;
+            var proof = intent.Review.Proof;
+            using var verifier = ECDsa.Create();
+            verifier.ImportSubjectPublicKeyInfo(key, out int consumed);
+            if (consumed != key.Length || !key.AsSpan().SequenceEqual(verifier.ExportSubjectPublicKeyInfo()) ||
+                !CryptographicOperations.FixedTimeEquals(key, proof.CopyPublicKey()) ||
+                !CryptographicOperations.FixedTimeEquals(key, intent.CopyPublicKey()) ||
+                !verifier.VerifyData(CefMigrationSignedRecoveryDecision.SigningMessage(proof.CopyDecision()),
+                    proof.CopySignature(), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation) ||
+                !verifier.VerifyData(CefMigrationRecoveryResumeSession.SigningMessage(intent.Review.CopyRequest()),
+                    intent.CopySignature(), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation) ||
+                !Trusted() || !approve(reviewed) || !Trusted()) return null;
+            byte[] request = reviewed.CopyRequest();
+            byte[] message = CefMigrationCompletionAuthorization.SigningMessage(request);
+            if (!Trusted()) return null;
+            byte[] signature = signer.SignData(message, HashAlgorithmName.SHA256,
+                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            if (signature.Length != CefMigrationSignedRecoveryDecision.SignatureSize ||
+                !verifier.VerifyData(message, signature, HashAlgorithmName.SHA256,
+                    DSASignatureFormat.IeeeP1363FixedFieldConcatenation) || !Trusted()) return null;
+            return new(request, signature, key);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+}
