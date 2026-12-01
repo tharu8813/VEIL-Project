@@ -85,11 +85,26 @@ internal static class CefMigrationRecoveryObservation
                 administratorProcess, administrator.Identity), ownerCurrent, CefMigrationApprovalLease.RequireService, null, correlate);
     }
 
+    // Installed execution needs the exact approval as well as its claim.
+    // Both files remain read-only and retained throughout the callback.
+    internal static CefMigrationRecoveryEvidence? WithConsumedApprovalInstalled(ClientIdentity owner,
+        SafeProcessHandle administratorProcess, CefRecoveryAdministratorObservation administrator,
+        Func<bool> ownerCurrent, Func<CefMigrationApproval, CefMigrationBoundClaim, Func<bool>, bool> correlate)
+    {
+        ArgumentNullException.ThrowIfNull(correlate);
+        CefMigrationApprovalLease.RequireService();
+        return ReadCore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL"),
+            owner, administrator, () => CefProcessTokenObserver.ObserveReviewAdministratorPrimary(
+                administratorProcess, administrator.Identity), ownerCurrent, CefMigrationApprovalLease.RequireService, null,
+                correlateApproval: correlate);
+    }
+
 #if VEIL_CEF_PROFILE_ACCESS_TEST
     internal static CefMigrationRecoveryEvidence? ReadFixture(string directory, ClientIdentity owner,
         CefRecoveryAdministratorObservation administrator, Func<CefRecoveryAdministratorObservation> observe,
         Func<bool> ownerCurrent, SecurityIdentifier sid,
-        Func<CefMigrationBoundClaim, Func<bool>, bool>? correlate = null)
+        Func<CefMigrationBoundClaim, Func<bool>, bool>? correlate = null,
+        Func<CefMigrationApproval, CefMigrationBoundClaim, Func<bool>, bool>? correlateApproval = null)
     {
         void Identity()
         {
@@ -98,14 +113,15 @@ internal static class CefMigrationRecoveryObservation
             if (impersonated is not null || !sid.Equals(identity.User))
                 throw new UnauthorizedAccessException("Fixture recovery observation identity required.");
         }
-        return ReadCore(directory, owner, administrator, observe, ownerCurrent, Identity, sid, correlate);
+        return ReadCore(directory, owner, administrator, observe, ownerCurrent, Identity, sid, correlate, correlateApproval);
     }
 #endif
 
     private static CefMigrationRecoveryEvidence? ReadCore(string directory, ClientIdentity owner,
         CefRecoveryAdministratorObservation administrator, Func<CefRecoveryAdministratorObservation> observe,
         Func<bool> ownerCurrent, Action identity, SecurityIdentifier? sid,
-        Func<CefMigrationBoundClaim, Func<bool>, bool>? correlate = null)
+        Func<CefMigrationBoundClaim, Func<bool>, bool>? correlate = null,
+        Func<CefMigrationApproval, CefMigrationBoundClaim, Func<bool>, bool>? correlateApproval = null)
     {
         try
         {
@@ -139,13 +155,18 @@ internal static class CefMigrationRecoveryObservation
             {
                 Require();
                 if (Inventory().Length != 0) return null;
-                return correlate is null ? CefMigrationRecoveryEvidence.Create(CefMigrationRecoveryDisposition.Empty, [], []) : null;
+                return correlate is null && correlateApproval is null ? CefMigrationRecoveryEvidence.Create(CefMigrationRecoveryDisposition.Empty, [], []) : null;
             }
             if (approvalName is null || (stage && names.Length != 1)) return null;
             string approvalPath = Path.Combine(directory, approvalName);
             using var approvalFile = new FileStream(approvalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             byte[] record = CefMigrationApprovalLease.ReadExact(approvalFile, approvalPath, CefMigrationApproval.Size, sid);
             var approval = CefMigrationApproval.Parse(record);
+            if (correlateApproval is not null)
+            {
+                if (correlate is not null) return null;
+                correlate = (boundClaim, check) => correlateApproval(approval, boundClaim, check);
+            }
             string stem = "library-migration-" + approval.Id.ToString("N");
             if (stage && approvalName != stem + ".stage") return null;
             string? claimName = names.Length == 2 ? names.Single(name => name != approvalName) : null;
@@ -174,9 +195,11 @@ internal static class CefMigrationRecoveryObservation
             if (correlate is not null)
             {
                 if (!bound || claimFile is null) return null;
+                int thread = Environment.CurrentManagedThreadId;
                 bool active = true, failed = false;
                 bool EvidenceCurrent()
                 {
+                    if (Environment.CurrentManagedThreadId != thread) return false;
                     if (!active || failed) return false;
                     try
                     {
