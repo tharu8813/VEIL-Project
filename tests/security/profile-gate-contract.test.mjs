@@ -804,21 +804,49 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.match(lease, /catch \{ copy\.Dispose\(\); throw; \}/);
     assert.match(lease, /ObjectDisposedException\.ThrowIf\(disposed, this\);[\s\S]*?RequireSame\(sourceSnapshot, ObserveLaunchToken[\s\S]*?RequireSame\(duplicateSnapshot,/);
     assert.doesNotMatch(lease, /CreateProcessAsUser|AdjustTokenPrivileges|SetTokenInformation|WindowsIdentity\.GetCurrent|GetLinkedToken/);
-    // Only the five dormant serialized entries may acquire the launch
-    // token. Raw duplication remains forbidden throughout Broker.cs.
-    const start = broker.indexOf('private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync(');
-    const baseline = broker.indexOf('private async Task<bool> ReadRegisteredMigrationBaselineAsync(', start);
-    const middle = broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(', start);
-    const recovery = broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> FinalizeRegisteredLibraryRecoveryAsync(', middle);
-    const review = broker.indexOf('private async Task<CefLibraryRecoveryReviewExport?> ExportRegisteredLibraryRecoveryReviewAsync(', recovery);
-    const end = broker.indexOf('private static string? LockCode', review);
-    assert.ok(start >= 0 && baseline > start && middle > baseline && recovery > middle && review > recovery && end > review);
-    const permitted = 'using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);';
-    for (const entry of [broker.slice(start, baseline), broker.slice(baseline, middle), broker.slice(middle, recovery), broker.slice(recovery, review), broker.slice(review, end)]) {
-        assert.equal(entry.split(permitted).length, 2);
-        assert.doesNotMatch(entry.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
+    // Exact method allowlist: the five existing routes acquire once;
+    // the review pipeline acquires once on each side of the interactive wait.
+    const allowed = [
+        'EnrollRegisteredLibraryAsync', 'ReadRegisteredMigrationBaselineAsync',
+        'CommitRegisteredLibraryAsync', 'FinalizeRegisteredLibraryRecoveryAsync',
+        'ExportRegisteredLibraryRecoveryReviewAsync', 'ReviewAndPublishRegisteredMigrationAsync',
+    ];
+    function requireLaunchTokenRoutes(source) {
+        let remainder = source;
+        const permitted = 'using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);';
+        for (const name of allowed) {
+            const pattern = new RegExp('^    private async Task<[^\\r\\n]+> ' + name +
+                '\\([\\s\\S]*?^    \\}', 'gm');
+            const matches = [...source.matchAll(pattern)];
+            assert.equal(matches.length, 1, name + ' exact method');
+            const entry = matches[0][0];
+            if (name === 'ReviewAndPublishRegisteredMigrationAsync') {
+                const interactive = entry.indexOf('var proof = await RunRegisteredMigrationReviewAsync(');
+                assert.ok(interactive > 0);
+                const exportPhase = entry.slice(0, interactive);
+                const publishPhase = entry.slice(interactive);
+                for (const phase of [exportPhase, publishPhase]) {
+                    assert.equal(phase.split(permitted).length, 2);
+                    assert.doesNotMatch(phase.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
+                    assert.match(phase, /await serial.WaitAsync\(cancellation\)[\s\S]*?authenticatedOwnerHandle is not \{ \} ownerHandle[\s\S]*?LaunchTokenLease.Acquire\(ownerHandle, owner\)/);
+                }
+                assert.match(exportPhase, /profile.ExportMigrationReview\([\s\S]*?finally \{ serial.Release\(\); \}/);
+                assert.match(publishPhase, /profile.PublishReviewedMigration\(/);
+            } else {
+                assert.equal(entry.split(permitted).length, 2);
+                assert.doesNotMatch(entry.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
+            }
+            remainder = remainder.replace(entry, '');
+        }
+        assert.doesNotMatch(remainder, /LaunchTokenLease|DuplicateTokenEx/);
+        assert.equal((source.match(/LaunchTokenLease\.Acquire\(/g) ?? []).length, 7);
     }
-    assert.doesNotMatch(broker.slice(0, start) + broker.slice(end), /LaunchTokenLease|DuplicateTokenEx/);
+    requireLaunchTokenRoutes(broker);
+    const extra = 'using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);';
+    assert.throws(() => requireLaunchTokenRoutes(broker.replace(extra, extra + '\n' + extra)), { code: 'ERR_ASSERTION' });
+    assert.throws(() => requireLaunchTokenRoutes(broker.replace(extra, '')), { code: 'ERR_ASSERTION' });
+    assert.throws(() => requireLaunchTokenRoutes(broker + '\n' + extra), { code: 'ERR_ASSERTION' });
+    assert.throws(() => requireLaunchTokenRoutes(broker + '\nDuplicateTokenEx();'), { code: 'ERR_ASSERTION' });
     assert.equal([...broker.matchAll(/\bEnrollRegisteredLibraryAsync\(/g)].length, 1);
     assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 2);
     assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 2);
