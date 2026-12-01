@@ -65,6 +65,7 @@
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationBaselineReader.cs" Link="CefMigrationBaselineReader.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationJointObservation.cs" Link="CefMigrationJointObservation.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewExport.cs" Link="CefMigrationReviewExport.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewPublication.cs" Link="CefMigrationReviewPublication.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewSigner.cs" Link="CefMigrationReviewSigner.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewWire.cs" Link="CefMigrationReviewWire.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewContextWire.cs" Link="CefMigrationReviewContextWire.cs" />
