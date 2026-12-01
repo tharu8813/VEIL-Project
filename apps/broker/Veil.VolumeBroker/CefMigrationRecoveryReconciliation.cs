@@ -316,3 +316,44 @@ internal sealed class CefMigrationCompletionResultReport
         return new(owned);
     }
 }
+
+// One read-only query, bound to a fresh random challenge and the exact
+// execution marker digest. No raw signed record or mutation opcode travels.
+internal sealed class CefMigrationCompletionResultQuery
+{
+    internal const int Size = 72;
+    private readonly byte[] record;
+    private CefMigrationCompletionResultQuery(byte[] record) => this.record = record;
+    internal byte[] CopyRecord() => record.ToArray();
+    internal byte[] CopyChallenge() => record.AsSpan(8, 32).ToArray();
+
+    internal static CefMigrationCompletionResultQuery Create(CefMigrationCompletionExecutionRecord expected)
+    {
+        byte[] bytes = new byte[Size];
+        "VEILMFQ1"u8.CopyTo(bytes);
+        RandomNumberGenerator.Fill(bytes.AsSpan(8, 32));
+        SHA256.HashData(expected.CopyRecord(), bytes.AsSpan(40, 32));
+        return Parse(bytes);
+    }
+
+    internal static CefMigrationCompletionResultQuery Parse(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != Size) throw new InvalidDataException("Invalid result query size.");
+        byte[] owned = bytes.ToArray();
+        if (!owned.AsSpan(0, 8).SequenceEqual("VEILMFQ1"u8) ||
+            !CefMigrationCompletionResultReport.ValidChallenge(owned.AsSpan(8, 32)) ||
+            owned.AsSpan(40, 32).IndexOfAnyExcept((byte)0) < 0)
+            throw new InvalidDataException("Invalid result query binding.");
+        return new(owned);
+    }
+
+    internal bool Matches(CefMigrationCompletionExecutionRecord expected) =>
+        CryptographicOperations.FixedTimeEquals(record.AsSpan(40, 32), SHA256.HashData(expected.CopyRecord()));
+
+    internal CefMigrationCompletionResultReport ParseResponse(ReadOnlySpan<byte> bytes,
+        CefMigrationCompletionExecutionRecord expected)
+    {
+        if (!Matches(expected)) throw new InvalidDataException("Unexpected result query context.");
+        return CefMigrationCompletionResultReport.ParseExpected(bytes, CopyChallenge(), expected);
+    }
+}
