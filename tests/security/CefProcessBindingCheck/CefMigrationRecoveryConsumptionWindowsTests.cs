@@ -70,5 +70,71 @@ internal static class CefMigrationRecoveryConsumptionWindowsTests
             finally { Directory.Delete(directory, true); }
         }
         Console.WriteLine("PASS: protected recovery consumption and restart quarantine (7 scenarios)");
+        foreach (string mode in new[] { "empty", "matched", "partial-read", "unknown-read", "directory-read",
+            "revoked-read", "changed-inventory", "callback-false", "callback-throw", "bad-acl-read", "corrupt-read" })
+        {
+            string directory = Directory.CreateTempSubdirectory("veil-recovery-reconcile-").FullName;
+            string path = Path.Combine(directory, CefMigrationRecoveryConsumptionFile.Name);
+            string extra = sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;OICI;FA;;;" + sid.Value + ")";
+            var security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm("O:" + sid.Value + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" + extra);
+            new DirectoryInfo(directory).SetAccessControl(security);
+            try
+            {
+                if (mode == "partial-read") File.WriteAllBytes(path, [17]);
+                else if (mode == "unknown-read") File.WriteAllBytes(Path.Combine(directory, "migration-recovery-unknown"), [19]);
+                else if (mode == "directory-read") Directory.CreateDirectory(path);
+                else if (mode == "bad-acl-read") File.WriteAllBytes(path, proof.CopyRecord());
+                else if (mode == "corrupt-read")
+                {
+                    var fs = new FileSecurity();
+                    string fileExtra = sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid.Value + ")";
+                    fs.SetSecurityDescriptorSddlForm("O:" + sid.Value + "D:P(A;;FA;;;SY)(A;;FA;;;BA)" + fileExtra);
+                    byte[] corrupted = proof.CopyRecord(); corrupted[0] ^= 1;
+                    using var file = new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.FullControl,
+                        FileShare.None, 4096, FileOptions.None, fs);
+                    file.Write(corrupted);
+                    file.Flush(true);
+                }
+                else if (mode != "empty")
+                    Check(CefMigrationRecoveryConsumptionFile.WriteFixture(directory, proof, () => true, sid) ==
+                        CefMigrationRecoveryConsumptionResult.Consumed, "Fixture consumption unavailable.");
+
+                bool live = true;
+                int callbacks = 0;
+                Func<bool>? escaped = null;
+                var before = Directory.EnumerateFiles(directory).ToDictionary(p => p, p => File.ReadAllBytes(p));
+                bool Inspect(CefMigrationRecoveryConsumedRecord observed, Func<bool> retained)
+                {
+                    callbacks++;
+                    escaped = retained;
+                    Check(retained() && observed.CopyRecord().SequenceEqual(proof.CopyRecord()), "Retained proof mismatch.");
+                    bool denied = false;
+                    try { using var write = new FileStream(path, FileMode.Open, FileAccess.Write); }
+                    catch (IOException) { denied = true; }
+                    Check(denied, "Recovery consumption handle not retained.");
+                    if (mode == "changed-inventory") File.WriteAllBytes(Path.Combine(directory, "migration-recovery-new"), [1]);
+                    if (mode == "revoked-read") live = false;
+                    if (mode == "callback-throw") throw new IOException("Fixture inspection failure.");
+                    return mode != "callback-false";
+                }
+                var result = CefMigrationRecoveryConsumptionFile.InspectFixture(directory, () => live, Inspect, sid);
+                var expected = mode switch
+                {
+                    "matched" => CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature,
+                    "empty" => CefMigrationRecoveryReconciliationResult.Empty,
+                    _ => CefMigrationRecoveryReconciliationResult.Unresolved
+                };
+                Check(result == expected, "Recovery inspection: " + mode + " " + result);
+                Check(callbacks == (mode is "matched" or "revoked-read" or "changed-inventory" or "callback-false" or "callback-throw" ? 1 : 0),
+                    "Unexpected recovery inspection callback.");
+                if (escaped is not null) Check(!escaped(), "Recovery inspection guard escaped.");
+                Check(before.All(pair => File.ReadAllBytes(pair.Key).SequenceEqual(pair.Value)),
+                    "Recovery inspection modified original evidence.");
+            }
+            finally { Directory.Delete(directory, true); }
+        }
+        Console.WriteLine("PASS: retained read-only recovery consumption inspection (11 scenarios)");
+
     }
 }
