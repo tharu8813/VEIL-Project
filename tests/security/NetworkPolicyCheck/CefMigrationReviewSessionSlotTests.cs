@@ -64,6 +64,52 @@ internal static class CefMigrationReviewSessionSlotTests
         var success = slot.TryStart(new object()) ?? throw new InvalidOperationException("New review");
         Check(slot.CompleteRun(success, true) && !slot.Occupied, "Current drained review refused");
         Check(!slot.CompleteRun(success, true), "Repeated review completion accepted");
+        CheckSerializedAdmissionAsync().GetAwaiter().GetResult();
         Console.WriteLine("PASS: exclusive review session ownership, revocation and retained cleanup");
+    }
+
+    private static async Task CheckSerializedAdmissionAsync()
+    {
+        var gate = new CefBrokerOperationGate();
+        var slot = new CefMigrationReviewSessionSlot<object>();
+        bool authority = true;
+        await gate.WaitAsync();
+        var delayed = slot.TryStartUnderGateAsync(gate, new object(), () => authority, CancellationToken.None);
+        Check(!delayed.IsCompleted && !slot.Occupied, "Admission escaped held broker gate");
+        authority = false;
+        slot.Revoke();
+        gate.Release();
+        Check(await delayed is null && !slot.Occupied, "Revocation before reservation admitted stale authority");
+
+        authority = true;
+        using var cancel = new CancellationTokenSource();
+        await gate.WaitAsync();
+        var canceled = slot.TryStartUnderGateAsync(gate, new object(), () => authority, cancel.Token);
+        cancel.Cancel();
+        Check(await canceled is null && !slot.Occupied, "Canceled waiter retained scope");
+        gate.Release();
+
+        var ticket = await slot.TryStartUnderGateAsync(gate, new object(), () => authority, CancellationToken.None)
+            ?? throw new InvalidOperationException("Serialized admission refused");
+        Check(await slot.TryStartUnderGateAsync(gate, new object(), () => throw new InvalidOperationException(),
+            CancellationToken.None) is null, "Occupied slot evaluated new authority");
+        await gate.WaitAsync();
+        authority = false;
+        slot.Revoke();
+        gate.Release();
+        Check(!slot.Current(ticket) && !slot.CompleteRun(ticket, true) && !slot.Occupied,
+            "Revocation after reservation accepted signature");
+
+        authority = true;
+        try
+        {
+            await slot.TryStartUnderGateAsync(gate, new object(), () => throw new InvalidOperationException(),
+                CancellationToken.None);
+            throw new Exception("Expected authority failure");
+        }
+        catch (InvalidOperationException) { }
+        var fresh = await slot.TryStartUnderGateAsync(gate, new object(), () => authority, CancellationToken.None)
+            ?? throw new InvalidOperationException("Admission failure leaked gate");
+        Check(slot.CompleteRun(fresh, true), "Fresh admission could not complete");
     }
 }
