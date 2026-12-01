@@ -174,4 +174,91 @@ internal static class CefMigrationRecoveryConsumptionFile
         }
     }
 }
+
+// Separate namespace so original consumed proof remains readable while the
+// new intent is created. A reserved name, even partial, blocks another write.
+// Neither this slot nor its contents clears the original global quarantine.
+internal static class CefMigrationRecoveryResumeIntentFile
+{
+    internal const string Name = "migration-resumption.intent";
+    private static string InstalledDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL");
+
+    internal static CefMigrationRecoveryConsumptionResult Persist(CefMigrationRecoveryResumeIntent intent, Func<bool> current)
+    {
+        CefMigrationApprovalLease.RequireService();
+        return WriteCore(InstalledDirectory, intent, current, CefMigrationApprovalLease.RequireService, null);
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal static CefMigrationRecoveryConsumptionResult PersistFixture(string directory, CefMigrationRecoveryResumeIntent intent,
+        Func<bool> current, SecurityIdentifier sid)
+    {
+        void Identity()
+        {
+            using var impersonated = WindowsIdentity.GetCurrent(true);
+            using var identity = WindowsIdentity.GetCurrent();
+            if (impersonated is not null || !sid.Equals(identity.User))
+                throw new UnauthorizedAccessException("Fixture resumption intent identity required.");
+        }
+        return WriteCore(directory, intent, current, Identity, sid);
+    }
+#endif
+
+    private static string[] Inventory(string directory, CefMigrationApprovalPublisher.DirectoryPins pins)
+    {
+        pins.RequireCurrent();
+        var names = Directory.EnumerateFileSystemEntries(directory, "migration-resumption*", SearchOption.TopDirectoryOnly)
+            .Take(2).Select(path => Path.GetFileName(path)!).ToArray();
+        pins.RequireCurrent();
+        return names;
+    }
+
+    private static CefMigrationRecoveryConsumptionResult WriteCore(string directory, CefMigrationRecoveryResumeIntent proof,
+        Func<bool> current, Action identity, SecurityIdentifier? sid)
+    {
+        bool creationAttempted = false;
+        try
+        {
+            identity();
+            if (!current()) return CefMigrationRecoveryConsumptionResult.Refused;
+            using var pins = CefMigrationApprovalPublisher.DirectoryPins.Open(directory, sid);
+            void Require()
+            {
+                identity();
+                pins.RequireCurrent();
+                if (!current()) throw new UnauthorizedAccessException("Resumption intent authority changed.");
+                pins.RequireCurrent();
+            }
+            Require();
+            if (Inventory(directory, pins).Length != 0) return CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
+            byte[] record = proof.CopyRecord();
+            string destination = Path.Combine(directory, Name);
+            var security = new FileSecurity();
+            string extra = sid is null || sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid.Value + ")";
+            security.SetSecurityDescriptorSddlForm("O:" + (sid?.Value ?? "BA") + "D:P(A;;FA;;;SY)(A;;FA;;;BA)" + extra,
+                AccessControlSections.Owner | AccessControlSections.Access);
+            Require();
+            creationAttempted = true;
+            using var file = new FileInfo(destination).Create(FileMode.CreateNew, FileSystemRights.FullControl,
+                FileShare.None, 4096, FileOptions.WriteThrough, security);
+            Require();
+            file.Write(record);
+            file.Flush(flushToDisk: true);
+            if (!CryptographicOperations.FixedTimeEquals(record,
+                CefMigrationApprovalLease.ReadExact(file, destination, record.Length, sid)))
+                throw new InvalidDataException("Resumption intent readback mismatch.");
+            Require();
+            if (!Inventory(directory, pins).SequenceEqual(new[] { Name }, StringComparer.Ordinal))
+                throw new InvalidDataException("Resumption intent namespace changed.");
+            Require();
+            return CefMigrationRecoveryConsumptionResult.Consumed;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            return creationAttempted ? CefMigrationRecoveryConsumptionResult.ConsumptionUncertain :
+                CefMigrationRecoveryConsumptionResult.Refused;
+        }
+    }
+}
 #endif
