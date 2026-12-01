@@ -3854,3 +3854,22 @@ test('installed completion result observes only the exact attempted marker witho
     assert.doesNotMatch(broker + protocol, /ObserveInstalledExecutionResult|MatchesExpectedExecution/);
 });
 
+test('completion result report is fixed, context-bound, and never an authorization', async () => {
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const reconcile = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReconciliation.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const report = reconcile.slice(reconcile.indexOf('internal sealed class CefMigrationCompletionResultReport'));
+    const adapter = auth.slice(auth.indexOf('internal CefMigrationCompletionResultReport? ObserveInstalledExecutionReport('), auth.indexOf('// Read-only post-attempt diagnosis'));
+    assert.match(report, /ChallengeSize = 32;[\s\S]*?Size = 73;/);
+    assert.match(report, /challenge.Length == ChallengeSize && challenge.IndexOfAnyExcept\(\(byte\)0\) >= 0/);
+    assert.match(report, /byte\[\] nonce = challenge.ToArray\(\);[\s\S]*?!ValidChallenge\(nonce\) \|\| !current\(\)[\s\S]*?var state = classify\(\);[\s\S]*?state is not \(CefMigrationCompletionRestartState.ArmedObserved or\s*CefMigrationCompletionRestartState.CleanObserved\) \|\| !current\(\)[\s\S]*?SHA256.HashData\(expected.CopyRecord\(\), bytes.AsSpan\(41, 32\)\);[\s\S]*?return current\(\) \? ParseExpected\(bytes, nonce, expected\) : null/);
+    assert.match(report, /bytes.Length != Size \|\| !ValidChallenge\(challenge\)[\s\S]*?byte\[\] owned = bytes.ToArray\(\);[\s\S]*?SequenceEqual\("VEILMFR1"u8\)[\s\S]*?owned\[8\] is not \(1 or 2\)[\s\S]*?FixedTimeEquals\(owned.AsSpan\(9, 32\), challenge\)[\s\S]*?FixedTimeEquals\(owned.AsSpan\(41, 32\), SHA256.HashData\(expected.CopyRecord\(\)\)\)/);
+    assert.match(adapter, /attempt.Owner != owner \|\| attempt.Generation != generation[\s\S]*?ValidChallenge\(challenge.Span\)[\s\S]*?Environment.CurrentManagedThreadId != thread[\s\S]*?RequireService\(\)[\s\S]*?token.RequireCurrent\(\)[\s\S]*?CefRecoveryAdministratorPolicy.RequireSame[\s\S]*?token.VerifiedMigrationOwner\(\) == owner[\s\S]*?ReferenceEquals\(attempt, Volatile.Read\(ref executionAttempt\)\)[\s\S]*?failed = true/);
+    assert.match(adapter, /CefMigrationCompletionResultReport.Observe\(attempt.Marker, challenge,[\s\S]*?ClassifyInstalled\(store, owner, token, administratorProcess,[\s\S]*?administrator, Current, administratorCurrent, openProfile, cancellation, attempt.Marker\), Current\)/);
+    assert.doesNotMatch(report + adapter, /RecordOnce|VerifyOnce|ReplaceFlushed|File.Delete|Persist|IsLive\(/);
+    assert.doesNotMatch(broker + protocol, /ObserveInstalledExecutionReport|CefMigrationCompletionResultReport|VEILMFR1/);
+    assert.match(fixture, /report-clean[\s\S]*?report-unresolved[\s\S]*?report-revoked-after[\s\S]*?report-mutable-challenge[\s\S]*?report-wrong-marker[\s\S]*?report-digest-change[\s\S]*?Invalid report accepted or detached record changed/);
+});
+
