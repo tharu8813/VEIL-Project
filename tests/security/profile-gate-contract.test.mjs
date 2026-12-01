@@ -3560,3 +3560,22 @@ test('retained recovery consumption reconciliation is historical and read-only',
     assert.match(fixture, /expired-history[\s\S]*?rotated-pin[\s\S]*?late-change[\s\S]*?Historical signature became live approval/);
     assert.match(native, /partial-read[\s\S]*?changed-inventory[\s\S]*?bad-acl-read[\s\S]*?corrupt-read[\s\S]*?Recovery consumption handle not retained[\s\S]*?Recovery inspection guard escaped[\s\S]*?Recovery inspection modified original evidence/);
 });
+
+test('migration recovery resumption requires a new domain and exact retained historical proof', async () => {
+    const resume = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryResumeSession.cs', 'utf8');
+    const reconcile = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReconciliation.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationRecoveryResumeSessionTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(resume, /Size = 112[\s\S]*?VEILMRS1[\s\S]*?store.TryWriteBytes[\s\S]*?generation.TryWriteBytes[\s\S]*?proofDigest.CopyTo\(request, 40\)[\s\S]*?RandomNumberGenerator.Fill\(request.AsSpan\(72, 32\)\)[\s\S]*?expires.UtcTicks/);
+    assert.match(resume, /VEIL-CEF-MIGRATION-RECOVERY-RESUMPTION-SIGNATURE-v1/);
+    assert.match(resume, /observeVerified\(\) is not \{ \} first[\s\S]*?observeVerified\(\) is not \{ \} second[\s\S]*?FixedTimeEquals\(first.CopyRecord\(\), second.CopyRecord\(\)\)[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)/);
+    assert.match(resume, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?owner == expectedOwner && generation == expectedGeneration[\s\S]*?clock.GetElapsedTime\(started\) < TimeSpan.FromMinutes\(2\)[\s\S]*?FixedTimeEquals\(request, exact\)/);
+    assert.match(resume, /FixedTimeEquals\(pin, SHA256.HashData\(key\)\)[\s\S]*?FixedTimeEquals\(proofDigest, SHA256.HashData\(fresh.CopyRecord\(\)\)\)[\s\S]*?verifier.VerifyData\(SigningMessage\(exact\), signed,[\s\S]*?return Trusted\(\) && Same\(\) && Trusted\(\) && Current\(\)/);
+    assert.match(reconcile, /MatchesHistoricalSignature\(proof, expectedStore,[\s\S]*?trust.ReadTrustedDigest, retained\) &&\s*\(inspectVerified is null \|\| \(retained\(\) && inspectVerified\(proof, retained\) && retained\(\)\)\)/);
+    assert.match(resume, /CefMigrationApprovalLease.RequireService\(\);[\s\S]*?token.RequireCurrent\(\);[\s\S]*?CefRecoveryAdministratorPolicy.RequireSame\(administrator,[\s\S]*?CefMigrationRecoveryReconciliation.InspectInstalled[\s\S]*?observed = CefMigrationRecoveryConsumedRecord.Parse\(proof.CopyRecord\(\)\)[\s\S]*?MatchedHistoricalSignature && current\(\)/);
+    assert.match(resume, /BeginInstalled\([\s\S]*?OpenMigrationRecoveryInstalled\(Current\)[\s\S]*?CefMigrationRecoveryResumeSession.Begin[\s\S]*?VerifyInstalled\([\s\S]*?return session.VerifyOnce/);
+    assert.doesNotMatch(resume, /File.Delete|File.Move|File.Write|FinalizeLibraryRecovery|AdvanceAnchor|ConsumeInstalled\(|WriteInstalled\(|CefMigrationSignedRecoveryDecision.Verify\(/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationRecoveryResumeSession|CefInstalledMigrationRecoveryResumeSession/);
+    assert.match(fixture, /foreign-request[\s\S]*?old-signature[\s\S]*?old-domain[\s\S]*?late-change[\s\S]*?Resumption replay[\s\S]*?Unsafe resumption challenge issued/);
+});
