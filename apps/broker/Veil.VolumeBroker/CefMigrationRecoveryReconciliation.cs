@@ -143,3 +143,64 @@ internal static class CefMigrationRecoveryReconciliation
 
 #endif
 }
+
+// Observed states only. Neither state proves the marker caused the journal
+// change, past timeliness, or physical durability; neither grants authority.
+internal enum CefMigrationCompletionRestartState
+{
+    Unresolved, ArmedObserved, CleanObserved
+}
+
+internal sealed record CefMigrationCompletionRestartObservation(CefMigrationCompletionRestartState State,
+    CefMigrationTransactionMatch.CompletionPlan Plan);
+
+internal sealed record CefMigrationCompletionRestartEvidence(CefMigrationCompletionRestartState State,
+    CefMigrationCompletionObservation Observation);
+
+internal static class CefMigrationCompletionReconciliation
+{
+    // Each sample must independently derive the historical armed evidence
+    // from retained claim, registration and actual authenticated chain,
+    // not simply return the evidence supplied by the signed package.
+    internal static CefMigrationCompletionRestartState Classify(CefMigrationCompletionExecutionRecord execution,
+        CefMigrationRecoveryResumeIntent intent, CefMigrationRecoveryConsumedRecord original, Guid expectedStore,
+        Func<CefMigrationCompletionRestartEvidence?> observe, Func<byte[]> observePin, Func<bool> current)
+    {
+        var unresolved = CefMigrationCompletionRestartState.Unresolved;
+        try
+        {
+            if (expectedStore == Guid.Empty || !current()) return unresolved;
+            var review = execution.Review;
+            byte[] key = execution.CopyPublicKey(), pin = SHA256.HashData(key);
+            if (review.Store != expectedStore ||
+                !CryptographicOperations.FixedTimeEquals(review.Intent.CopyRecord(), intent.CopyRecord()) ||
+                !CryptographicOperations.FixedTimeEquals(key, intent.CopyPublicKey())) return unresolved;
+            byte[] expectedPlan = CefMigrationCompletionAuthorization.DigestPlan(review.Observation, expectedStore);
+            var state = unresolved;
+            bool Trusted() => current() && CryptographicOperations.FixedTimeEquals(pin, observePin()) && current();
+            CefMigrationMatchedRecoveryEvidence? Evidence()
+            {
+                if (!current() || observe() is not { } fresh ||
+                    fresh.State is not (CefMigrationCompletionRestartState.ArmedObserved or CefMigrationCompletionRestartState.CleanObserved) ||
+                    !CryptographicOperations.FixedTimeEquals(expectedPlan,
+                        CefMigrationCompletionAuthorization.DigestPlan(fresh.Observation, expectedStore)) || !current()) return null;
+                if (state == unresolved) state = fresh.State;
+                if (state != fresh.State) return null;
+                return fresh.Observation.Evidence;
+            }
+            bool History() => CefMigrationRecoveryReconciliation.MatchesHistoricalIntent(intent, original, expectedStore,
+                Evidence, observePin, current);
+            if (!Trusted() || !History() || !Trusted()) return unresolved;
+            using var verifier = ECDsa.Create();
+            verifier.ImportSubjectPublicKeyInfo(key, out int consumed);
+            if (consumed != key.Length || verifier.KeySize != 256 ||
+                verifier.ExportParameters(false).Curve.Oid.Value != "1.2.840.10045.3.1.7" ||
+                !key.AsSpan().SequenceEqual(verifier.ExportSubjectPublicKeyInfo()) ||
+                !verifier.VerifyData(CefMigrationCompletionAuthorization.SigningMessage(review.CopyRequest()),
+                    execution.CopySignature(), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+                return unresolved;
+            return Trusted() && History() && Trusted() && current() ? state : unresolved;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return unresolved; }
+    }
+}
