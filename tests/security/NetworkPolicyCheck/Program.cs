@@ -1368,6 +1368,7 @@ await CefMigrationMessageTests.RunAsync();
 await CefMigrationAsyncPublisherTests.RunAsync();
 CefMigrationApprovalPolicyTests.Run();
 CefMigrationTransactionMatchTests.Run();
+CefMigrationSignedRecoveryDecisionTests.Run();
 CefMigrationApprovalIssuerTests.Run();
 CefMigrationSignedReviewTests.Run();
 CefLegacyMigrationProjectionTests.Run();

@@ -38,6 +38,41 @@ internal sealed class CefMigrationJointRecoveryEvidence
     }
 }
 
+// Distinct wire domain for exact transaction correlation. A parsed record
+// is still untrusted detached data; only the retained installed observation
+// can supply the fresh record for signature verification.
+internal sealed class CefMigrationMatchedRecoveryEvidence
+{
+    private readonly byte[] record;
+    private CefMigrationMatchedRecoveryEvidence(byte[] record) => this.record = record;
+    internal const int Size = CefMigrationJointRecoveryEvidence.Size;
+    internal byte[] CopyRecord() => record.ToArray();
+    internal Guid Store => CefLibraryRecoveryReviewExport.Parse(
+        record.AsSpan(8 + CefMigrationRecoveryEvidence.Size)).Store;
+
+    internal static CefMigrationMatchedRecoveryEvidence Create(CefMigrationRecoveryEvidence migration,
+        CefLibraryRecoveryReviewExport library)
+    {
+        byte[] bytes = new byte[Size];
+        "VEILMMR1"u8.CopyTo(bytes);
+        migration.CopyRecord().CopyTo(bytes, 8);
+        library.CopyRecord().CopyTo(bytes, 8 + CefMigrationRecoveryEvidence.Size);
+        return Parse(bytes);
+    }
+
+    internal static CefMigrationMatchedRecoveryEvidence Parse(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != Size || !bytes[..8].SequenceEqual("VEILMMR1"u8))
+            throw new InvalidDataException("Invalid matched recovery evidence.");
+        var migration = CefMigrationRecoveryEvidence.Parse(bytes.Slice(8, CefMigrationRecoveryEvidence.Size));
+        var library = CefLibraryRecoveryReviewExport.Parse(bytes[(8 + CefMigrationRecoveryEvidence.Size)..]);
+        if (migration.Disposition != CefMigrationRecoveryDisposition.BoundClaimed || !library.EligibleForReview)
+            throw new InvalidDataException("Exact anchored migration evidence required.");
+        return new(bytes.ToArray());
+    }
+}
+
+#if VEIL_CEF_BROKER || VEIL_CEF_PROFILE_ACCESS_TEST
 // Dormant read-only coordinator. Trusted caller holds broker serial and
 // retained owner/administrator custody throughout. Fresh profile leases
 // are required because the existing library recovery export is terminal.
@@ -75,7 +110,7 @@ internal static class CefMigrationJointRecoveryObservation
 
     // Stronger bound-claim route: retain both handles throughout library
     // correlation. The returned record remains review evidence only.
-    internal static CefMigrationJointRecoveryEvidence? ReadMatchedInstalled(Guid expectedStore, ClientIdentity owner,
+    internal static CefMigrationMatchedRecoveryEvidence? ReadMatchedInstalled(Guid expectedStore, ClientIdentity owner,
         CefProcessTokenObserver.LaunchTokenLease token, SafeProcessHandle administratorProcess,
         CefRecoveryAdministratorObservation administrator, Func<bool> ownerCurrent,
         Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
@@ -106,7 +141,7 @@ internal static class CefMigrationJointRecoveryObservation
                 });
             if (migration?.Disposition != CefMigrationRecoveryDisposition.BoundClaimed || library is null ||
                 !Current()) return null;
-            return CefMigrationJointRecoveryEvidence.Create(migration, library);
+            return CefMigrationMatchedRecoveryEvidence.Create(migration, library);
         }
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }
     }
@@ -140,3 +175,5 @@ internal static class CefMigrationJointRecoveryObservation
 
     private static bool Same(byte[] a, byte[] b) => CryptographicOperations.FixedTimeEquals(a, b);
 }
+
+#endif

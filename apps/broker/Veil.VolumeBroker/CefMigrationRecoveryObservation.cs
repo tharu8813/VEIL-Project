@@ -56,6 +56,7 @@ internal sealed class CefMigrationRecoveryEvidence
     }
 }
 
+#if VEIL_CEF_BROKER || VEIL_CEF_PROFILE_ACCESS_TEST
 // Dormant service-side read-only observation. Trusted caller must retain
 // exact owner generation and independently authenticated administrator.
 // No listener, repair, approval issuance or migration mutation.
@@ -207,3 +208,5 @@ internal static class CefMigrationRecoveryObservation
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }
     }
 }
+
+#endif

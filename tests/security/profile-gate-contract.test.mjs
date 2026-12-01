@@ -3450,3 +3450,21 @@ test('matched migration recovery retains protected claim and read-only registere
     assert.match(fixture, /scope-success[\s\S]*?scope-legacy[\s\S]*?scope-inventory[\s\S]*?Bound recovery handle not retained[\s\S]*?Bound scope authority escaped/);
     requireInstalledJournalRoutes(root);
 });
+
+
+test('matched migration recovery uses distinct evidence and independently pinned signed decision domains', async () => {
+    const joint = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationJointRecoveryObservation.cs', 'utf8');
+    const decision = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationSignedRecoveryDecision.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationSignedRecoveryDecisionTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(joint, /CefMigrationMatchedRecoveryEvidence[\s\S]*?VEILMMR1[\s\S]*?migration.Disposition != CefMigrationRecoveryDisposition.BoundClaimed \|\| !library.EligibleForReview/);
+    assert.match(joint, /CefMigrationMatchedRecoveryEvidence\? ReadMatchedInstalled[\s\S]*?WithConsumedEvidenceInstalled[\s\S]*?return CefMigrationMatchedRecoveryEvidence.Create\(migration, library\)/);
+    assert.match(decision, /VEILMRD1[\s\S]*?SHA256.HashData\(reviewed.CopyRecord\(\), bytes.AsSpan\(24, 32\)\)[\s\S]*?challenge.CopyTo[\s\S]*?expires.UtcTicks/);
+    assert.match(decision, /VEIL-CEF-MIGRATION-RECOVERY-DECISION-SIGNATURE-v1[\s\S]*?expiry - now <= TimeSpan.FromMinutes\(2\).Ticks/);
+    assert.match(decision, /FixedTimeEquals\(owned.AsSpan\(24, 32\), SHA256.HashData\(evidence\)\)[\s\S]*?FixedTimeEquals\(owned.AsSpan\(56, 32\), challenge\)[\s\S]*?FixedTimeEquals\(pin, SHA256.HashData\(key\)\)[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)/);
+    assert.match(decision, /!Trusted\(\) \|\| !current\(\) \|\| !Same\(\)[\s\S]*?ImportSubjectPublicKeyInfo[\s\S]*?1\.2\.840\.10045\.3\.1\.7[\s\S]*?IeeeP1363FixedFieldConcatenation[\s\S]*?return current\(\) && Trusted\(\) && Same\(\) && current\(\) && Trusted\(\) && Fresh\(\) && current\(\)/);
+    assert.doesNotMatch(decision, /File.Delete|File.Move|ReplaceFlushed|AdvanceAnchor|FinalizeLibraryRecovery|SignData\(/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationSignedRecoveryDecision|CefMigrationMatchedRecoveryEvidence/);
+    assert.match(fixture, /Unmatched evidence accepted in matched domain[\s\S]*?foreign-challenge[\s\S]*?changed-fresh[\s\S]*?pin-rotation[\s\S]*?late-expiry[\s\S]*?Signed migration recovery decision/);
+});
