@@ -3129,3 +3129,19 @@ test('fixed reviewer creation retains native escrow and requires verified comple
     assert.doesNotMatch(launch, /launchAuthorizedReviewer|Func<SafeAccessTokenHandle|Process.Start\(|LogonUser|PublishInstalled/);
     assert.doesNotMatch(broker + protocol, /CreateRetainedReviewerRoot|CreateSuspendedReviewer|CefMigrationReviewerLaunchScope|CefMigrationReviewCompletion/);
 });
+
+test('installed review scope has exclusive process-wide custody and verified release', async () => {
+    const slot = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewSessionSlot.cs', 'utf8');
+    const launch = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewerLaunchScope.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(slot, /if \(retained is not null\) return null;[\s\S]*?retained = candidate;[\s\S]*?active = ticket;/);
+    assert.match(slot, /if \(active is not null\) return false;[\s\S]*?active = ticket = new Ticket\(retained\)/);
+    assert.match(slot, /if \(!ReferenceEquals\(active, ticket\) \|\| active is null\) return false;\s*if \(drained\) retained = null;\s*active = null;/);
+    assert.match(launch, /private static readonly CefMigrationReviewSessionSlot<CefMigrationReviewerLaunchScope> sessions = new\(\);/);
+    assert.match(launch, /private CefMigrationReviewerLaunchScope\(\) \{ \}/);
+    assert.match(launch, /private async Task<CefMigrationReviewSignature\?> RunInstalledAsync/);
+    assert.match(launch, /sessions.TryStart\(scope\);[\s\S]*?if \(ticket is null\) return null;[\s\S]*?await scope.RunInstalledAsync[\s\S]*?drained = !scope.CleanupPending;[\s\S]*?finally[\s\S]*?sessions.Complete\(ticket, drained\)/);
+    assert.match(launch, /TryDrainPendingInstalled\(\)[\s\S]*?RequireService\(\);[\s\S]*?sessions.TryStartDrain\(out var ticket\)[\s\S]*?ticket.Scope.TryDrainAfterRun\(\) && !ticket.Scope.CleanupPending;[\s\S]*?finally \{ sessions.Complete\(ticket, drained\); \}/);
+    assert.doesNotMatch(broker + protocol, /RunSessionInstalledAsync|TryDrainPendingInstalled/);
+});
