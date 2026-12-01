@@ -55,7 +55,7 @@ internal sealed class CefMigrationReviewerLaunchScope
         { return false; }
     }
 
-    internal async Task<CefMigrationReviewSignature?> RunInstalledAsync(ClientIdentity owner, Guid generation,
+    private async Task<CefMigrationReviewSignature?> RunInstalledAsync(ClientIdentity owner, Guid generation,
         ReadOnlyMemory<byte> package, Func<bool> ownerCurrent,
         SafeProcessHandle authorizedAdministrator, Func<bool> administratorAuthorized,
         CancellationToken cancellation)
@@ -164,6 +164,57 @@ internal sealed class CefMigrationReviewerLaunchScope
             return signed;
         }
         finally { launched?.Dispose(); }
+    }
+
+
+    // The fixed installed pipe is process-wide. Never allow a second scope
+    // while an earlier child or its startup file pins may still be retained.
+    private static readonly CefMigrationReviewSessionSlot<CefMigrationReviewerLaunchScope> sessions = new();
+
+    private CefMigrationReviewerLaunchScope() { }
+
+    internal static bool SessionOccupied => sessions.Occupied;
+
+    internal static async Task<CefMigrationReviewSignature?> RunSessionInstalledAsync(ClientIdentity owner, Guid generation,
+        ReadOnlyMemory<byte> package, Func<bool> ownerCurrent,
+        SafeProcessHandle authorizedAdministrator, Func<bool> administratorAuthorized,
+        CancellationToken cancellation)
+    {
+        CefMigrationApprovalLease.RequireService();
+        if (cancellation.IsCancellationRequested) return null;
+        var scope = new CefMigrationReviewerLaunchScope();
+        var ticket = sessions.TryStart(scope);
+        if (ticket is null) return null;
+        bool drained = false;
+        try
+        {
+            var signature = await scope.RunInstalledAsync(owner, generation, package, ownerCurrent,
+                authorizedAdministrator, administratorAuthorized, cancellation).ConfigureAwait(false);
+            drained = !scope.CleanupPending;
+            return drained && !cancellation.IsCancellationRequested ? signature : null;
+        }
+        finally
+        {
+            // Unexpected exceptions retain the scope too; only a later
+            // verified drain can make another launch eligible.
+            sessions.Complete(ticket, drained);
+        }
+    }
+
+    // Explicit trusted broker retry only. No new credentials or launch, and
+    // no previous signature can be recovered through cleanup.
+    internal static bool TryDrainPendingInstalled()
+    {
+        CefMigrationApprovalLease.RequireService();
+        if (!sessions.TryStartDrain(out var ticket)) return false;
+        if (ticket is null) return true;
+        bool drained = false;
+        try
+        {
+            drained = ticket.Scope.TryDrainAfterRun() && !ticket.Scope.CleanupPending;
+            return drained;
+        }
+        finally { sessions.Complete(ticket, drained); }
     }
 
     // Pin the fixed reviewer apphost, managed code and startup configuration
