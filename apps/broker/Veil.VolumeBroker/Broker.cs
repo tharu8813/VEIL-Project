@@ -700,12 +700,42 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
 
     // Broker-lifetime state, accessed only under serial.
     private readonly CefMigrationReviewOrchestration migrationReview = new();
+    private readonly CefMigrationPendingProposal migrationProposal = new();
+
+    // Dormant authenticated owner submission, not a commit or an approval.
+    private async Task<bool> StageRegisteredMigrationProposalAsync(object expectedGeneration,
+        Veil.Shared.CefMigrationWireRequest request, ReadOnlyMemory<byte> candidate,
+        Func<bool> peerCurrent, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(peerCurrent);
+        try
+        {
+            await serial.WaitAsync(cancellation).ConfigureAwait(false);
+            try
+            {
+                bool Current() => !cancellation.IsCancellationRequested && !config.Development &&
+                    !migrationReview.BlocksMigration && !diagnosticRelock.Pending && !diagnosticSession.Occupied &&
+                    pendingCefChild is null && completedPreflight is null && unresolvedCefStops.Count == 0 &&
+                    !CefMigrationReviewerLaunchScope.SessionOccupied &&
+                    ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration) &&
+                    peerCurrent() && ReferenceEquals(unlockOwner, expectedGeneration) && !cancellation.IsCancellationRequested;
+                if (!Current() || authenticatedOwner is not { } owner ||
+                    authenticatedGeneration is not { } authority) return false;
+                return migrationProposal.TryStage(expectedGeneration, owner, authority.MigrationApprovalGeneration,
+                    request, candidate, bytes => Current() &&
+                        Veil.Desktop.CefLibraryMigrationPayload.TryDecode(bytes, Veil.Shared.CefMigrationUrlPolicy.Allowed, out _) &&
+                        Current() && authenticatedOwner == owner && ReferenceEquals(authenticatedGeneration, authority));
+            }
+            finally { serial.Release(); }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return false; }
+    }
 
     // Dormant orchestration: no IPC caller. Native profile and token leases
     // are synchronous, operation-local and reopened for final publication.
     private async Task<CefMigrationApprovalPublicationResult> ReviewAndPublishRegisteredMigrationAsync(
         object expectedGeneration, Veil.Shared.CefMigrationWireRequest request,
-        ReadOnlyMemory<byte> candidate, CefMigrationAdministratorConnection administrator,
+        CefMigrationAdministratorConnection administrator,
         CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(administrator);
@@ -713,6 +743,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         CefAuthenticatedGeneration? authority = null;
         Guid reviewGeneration = Guid.Empty;
         bool bound = false;
+        CefMigrationPendingProposal.Claim? claim = null;
         bool AdministratorAuthorized() => bound && owner is not null &&
             administrator.Current(expectedGeneration, owner, reviewGeneration, request);
         bool Current() => !cancellation.IsCancellationRequested && !config.Development &&
@@ -722,21 +753,14 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration) &&
             authenticatedOwner == owner && ReferenceEquals(authenticatedGeneration, authority) &&
             authority is not null && authority.MigrationApprovalGeneration == reviewGeneration &&
+            claim is not null && migrationProposal.Current(claim) &&
             AdministratorAuthorized() && !cancellation.IsCancellationRequested;
 
         bool Export(byte[] owned, Action<byte[]> retainPackage)
         {
-            if (authenticatedGeneration is not { } captured || authenticatedOwner is not { } capturedOwner ||
-                authenticatedOwnerHandle is not { } ownerHandle)
+            if (!Current() || !request.MatchesPayload(owned) ||
+                authenticatedOwner is not { } capturedOwner || authenticatedOwnerHandle is not { } ownerHandle)
                 return false;
-            authority = captured;
-            owner = capturedOwner;
-            reviewGeneration = captured.MigrationApprovalGeneration;
-            if (reviewGeneration == Guid.Empty || !request.MatchesPayload(owned) ||
-                !ReferenceEquals(unlockOwner, expectedGeneration) || !CandidateAuthorityCurrent(expectedGeneration))
-                return false;
-            bound = administrator.Begin(expectedGeneration, capturedOwner, reviewGeneration, request);
-            if (!bound || !Current()) return false;
             using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, capturedOwner);
             using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
                 config.PipeName, backend.Status, Current);
@@ -768,10 +792,42 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
 
         try
         {
-            return await migrationReview.RunAsync(serial, candidate, Export, Current, Review, Publish, cancellation)
+            await serial.WaitAsync(cancellation).ConfigureAwait(false);
+            try
+            {
+                if (cancellation.IsCancellationRequested || config.Development || migrationReview.BlocksMigration ||
+                    !ReferenceEquals(unlockOwner, expectedGeneration) || !CandidateAuthorityCurrent(expectedGeneration) ||
+                    authenticatedGeneration is not { } captured || authenticatedOwner is not { } capturedOwner)
+                    return CefMigrationApprovalPublicationResult.Refused;
+                authority = captured;
+                owner = capturedOwner;
+                reviewGeneration = captured.MigrationApprovalGeneration;
+                if (!migrationProposal.Matches(expectedGeneration, capturedOwner, reviewGeneration, request))
+                    return CefMigrationApprovalPublicationResult.Refused;
+                bound = administrator.Begin(expectedGeneration, capturedOwner, reviewGeneration, request);
+                if (!bound) return CefMigrationApprovalPublicationResult.Refused;
+                claim = migrationProposal.TryClaim(expectedGeneration, capturedOwner, reviewGeneration, request);
+                if (claim is null || !Current()) return CefMigrationApprovalPublicationResult.Refused;
+            }
+            finally { serial.Release(); }
+            return await migrationReview.RunAsync(serial, claim!.Candidate, Export, Current, Review, Publish, cancellation)
                 .ConfigureAwait(false);
         }
-        finally { if (bound) administrator.Retire(); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        { return CefMigrationApprovalPublicationResult.Refused; }
+        finally
+        {
+            try { if (bound) administrator.Retire(); }
+            finally
+            {
+                if (claim is not null)
+                {
+                    await serial.WaitAsync().ConfigureAwait(false);
+                    try { migrationProposal.Complete(claim); }
+                    finally { serial.Release(); }
+                }
+            }
+        }
     }
 
     // Dormant trusted internal bridge only. The caller supplies the exact
@@ -1437,6 +1493,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
     private void ClearAuthenticatedOwner()
     {
         // Retire authorization before stopping candidates: cleanup can fail.
+        migrationProposal.Revoke();
         CefMigrationReviewerLaunchScope.RevokeSessionInstalled();
         // Keep unlockOwner for the independent crash-relock watcher.
         // Latch before cleanup: even immediate release cannot erase the
