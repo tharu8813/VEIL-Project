@@ -148,8 +148,24 @@ internal sealed class CefMigrationCompletionAuthorization
                 !CryptographicOperations.FixedTimeEquals(key, intent.CopyPublicKey())) return false;
             bool Trusted() => Current() && CryptographicOperations.FixedTimeEquals(pin, SHA256.HashData(key)) &&
                 CryptographicOperations.FixedTimeEquals(pin, observePin()) && Current();
-            bool Same() => Match(intent, original, store, planDigest, observe, observePin, Trusted);
-            if (!Trusted() || !Same() || !Trusted()) return false;
+            // The exact historical records are immutable, and the caller
+            // retains their custody. Verify their signatures once, then
+            // independently resample the full bound observation on each
+            // guard rather than recursively repeating four observations.
+            bool historyVerified = false;
+            bool Same()
+            {
+                if (!historyVerified)
+                {
+                    historyVerified = Match(intent, original, store, planDigest, observe, observePin, Trusted);
+                    return historyVerified;
+                }
+                return Trusted() && observe() is { } fresh &&
+                    CryptographicOperations.FixedTimeEquals(planDigest, DigestPlan(fresh, store)) &&
+                    CryptographicOperations.FixedTimeEquals(original.Request.Evidence.CopyRecord(), fresh.Evidence.CopyRecord()) &&
+                    Trusted();
+            }
+            if (!Trusted()) return false;
             using var verifier = ECDsa.Create();
             verifier.ImportSubjectPublicKeyInfo(key, out int consumed);
             if (consumed != key.Length || verifier.KeySize != 256 ||
@@ -157,6 +173,8 @@ internal sealed class CefMigrationCompletionAuthorization
                 !key.AsSpan().SequenceEqual(verifier.ExportSubjectPublicKeyInfo()) ||
                 !verifier.VerifyData(SigningMessage(exact), signed, HashAlgorithmName.SHA256,
                     DSASignatureFormat.IeeeP1363FixedFieldConcatenation)) return false;
+            // Reject malformed or foreign signatures before expensive native reads.
+            if (!Trusted() || !Same() || !Trusted()) return false;
             if (persist is null) return Trusted() && Same() && Trusted() && Current();
             int thread = Environment.CurrentManagedThreadId;
             bool active = true, failed = false;
