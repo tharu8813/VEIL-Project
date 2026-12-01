@@ -563,7 +563,7 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
             {
                 receipt = new CefMigrationJournalCompletion().Run(session, owner, generation, intent, original,
                     request, signature, publicKey, approval, claim, Key, store, blob, registration.Span, storage, journal,
-                    persist, inspect => inspectMarker(check, inspect), observePin, check);
+                    persist, inspect => inspectMarker(check, inspect), observePin, check, retainedNativeMarkerCustody: true);
                 return receipt;
             }, Current);
             return receipt;
