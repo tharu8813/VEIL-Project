@@ -274,5 +274,75 @@ internal static class CefMigrationTransactionMatchTests
         }
         Console.WriteLine("PASS: explicit independent completion signer (21 scenarios)");
 
+        foreach (string mode in new[] { "execution-valid", "execution-bad-signature", "execution-expired",
+            "execution-writer-refused", "execution-writer-uncertain", "execution-writer-throw",
+            "execution-revoked-after", "execution-changed-after", "execution-guard-latched",
+            "execution-copy-isolation", "execution-foreign-thread" })
+        {
+            var clock = new Clock(now);
+            var session = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, original,
+                () => observation, () => pin, () => true, clock) ?? throw new InvalidOperationException("Fixture execution review missing.");
+            byte[] exactRequest = session.CopyRequest(), signature = Sign(CefMigrationCompletionAuthorization.SigningMessage(exactRequest));
+            if (mode == "execution-bad-signature") signature[0] ^= 1;
+            if (mode == "execution-expired") clock.Now = now.AddMinutes(2);
+            bool live = true, changed = false;
+            int calls = 0;
+            Func<bool>? escaped = null;
+            byte[] alteredClean = plan.CleanFingerprint.ToArray(); alteredClean[0] ^= 1;
+            CefMigrationCompletionObservation Observe() => changed
+                ? observation with { Plan = plan with { CleanFingerprint = alteredClean } } : observation;
+            CefMigrationRecoveryConsumptionResult Write(CefMigrationCompletionExecutionRecord record, Func<bool> guard)
+            {
+                calls++;
+                escaped = guard;
+                Check(guard() && record.Review.CopyRecord().SequenceEqual(session.CopyReviewPackage()) &&
+                    record.CopySignature().SequenceEqual(signature) && record.CopyPublicKey().SequenceEqual(key),
+                    "Execution record exact bytes mismatch.");
+                if (mode == "execution-copy-isolation")
+                {
+                    record.CopyRecord().AsSpan().Clear();
+                    record.CopySignature().AsSpan().Clear();
+                    Check(CefMigrationCompletionExecutionRecord.Parse(record.CopyRecord()).CopySignature().SequenceEqual(signature),
+                        "Execution record mutable.");
+                }
+                if (mode == "execution-foreign-thread")
+                {
+                    bool foreignGuard = true;
+                    var worker = new Thread(() => foreignGuard = guard());
+                    worker.Start(); worker.Join();
+                    Check(!foreignGuard, "Execution guard crossed threads.");
+                }
+                if (mode == "execution-revoked-after") live = false;
+                if (mode == "execution-changed-after") changed = true;
+                if (mode == "execution-guard-latched")
+                {
+                    live = false;
+                    Check(!guard(), "Revoked execution guard admitted.");
+                    live = true;
+                    Check(!guard(), "Execution guard resurrected.");
+                }
+                if (mode == "execution-writer-throw") throw new IOException("Fixture execution writer failure.");
+                return mode == "execution-writer-refused" ? CefMigrationRecoveryConsumptionResult.Refused :
+                    mode == "execution-writer-uncertain" ? CefMigrationRecoveryConsumptionResult.ConsumptionUncertain :
+                    CefMigrationRecoveryConsumptionResult.Consumed;
+            }
+            var receipt = session.RecordOnce(owner, generation, intent, original, exactRequest, signature, key,
+                Observe, () => pin, () => live, Write);
+            var expected = mode switch
+            {
+                "execution-valid" or "execution-copy-isolation" or "execution-foreign-thread" => CefMigrationRecoveryConsumptionResult.Consumed,
+                "execution-bad-signature" or "execution-expired" or "execution-writer-refused" => CefMigrationRecoveryConsumptionResult.Refused,
+                _ => CefMigrationRecoveryConsumptionResult.ConsumptionUncertain
+            };
+            Check(receipt == expected, "Completion execution record: " + mode);
+            Check(calls == (mode is "execution-bad-signature" or "execution-expired" ? 0 : 1), "Unexpected execution writer call.");
+            Check(escaped is null || !escaped(), "Execution guard escaped.");
+            Check(session.RecordOnce(owner, generation, intent, original, exactRequest, signature, key,
+                Observe, () => pin, () => true, Write) == CefMigrationRecoveryConsumptionResult.Refused,
+                "Completion execution replay admitted.");
+        }
+        Console.WriteLine("PASS: exact guarded completion execution record (11 scenarios)");
+
+
     }
 }
