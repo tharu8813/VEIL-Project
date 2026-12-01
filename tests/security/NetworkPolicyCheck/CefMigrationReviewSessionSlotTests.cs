@@ -48,6 +48,22 @@ internal static class CefMigrationReviewSessionSlotTests
         });
         Check(drains.Count == 1 && slot.Occupied, "Parallel drain was not exclusive");
         Check(slot.Complete(drains.Single(), true) && !slot.Occupied, "Parallel drain failed");
-        Console.WriteLine("PASS: exclusive review session ownership, retained cleanup and stale ticket refusal");
+        var revoked = slot.TryStart(new object()) ?? throw new InvalidOperationException("Revocation admission");
+        Check(slot.Current(revoked), "Live review not current");
+        slot.Revoke();
+        slot.Revoke();
+        Check(!slot.Current(revoked) && slot.Occupied, "Revocation lost custody or remained current");
+        Check(!slot.TryStartDrain(out _), "Revocation allowed concurrent drain");
+        Check(!slot.CompleteRun(revoked, true) && !slot.Occupied, "Revoked signature admitted");
+        var failed = slot.TryStart(new object()) ?? throw new InvalidOperationException("Fresh review after revoke");
+        Check(slot.Current(failed) && !slot.Current(revoked), "Stale review authority");
+        slot.Revoke();
+        Check(!slot.CompleteRun(failed, false) && slot.Occupied, "Revoked failed drain lost custody");
+        Check(slot.TryStartDrain(out var retired) && retired is not null, "Revoked retry refused");
+        Check(!slot.Current(retired!) && slot.Complete(retired!, true) && !slot.Occupied, "Retired scope not released");
+        var success = slot.TryStart(new object()) ?? throw new InvalidOperationException("New review");
+        Check(slot.CompleteRun(success, true) && !slot.Occupied, "Current drained review refused");
+        Check(!slot.CompleteRun(success, true), "Repeated review completion accepted");
+        Console.WriteLine("PASS: exclusive review session ownership, revocation and retained cleanup");
     }
 }
