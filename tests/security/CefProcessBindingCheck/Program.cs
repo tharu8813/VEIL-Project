@@ -680,6 +680,7 @@ CefMigrationReviewerAuthorityTests.Run();
 await CefMigrationReviewTrustWindowsTests.RunAsync();
 CefMigrationApprovalWindowsTests.Run();
 CefMigrationRecoveryObservationTests.Run();
+CefMigrationJointRecoveryTests.Run();
 CefLegacyMigrationSourceWindowsTests.Run(fixtureVolume, fixtureStatus);
 CefMigrationJointWindowsTests.Run(fixtureVolume, fixtureStatus);
 CefLibraryJournalCrashFixture.Run(fixtureVolume);

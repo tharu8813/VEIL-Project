@@ -3380,3 +3380,21 @@ test('migration recovery observation authenticates independently and exports evi
     assert.doesNotMatch(broker + protocol, /CefMigrationRecoveryObservation|CefMigrationRecoveryEvidence/);
     assert.match(fixture, /wrong-stage[\s\S]*?wrong-claim[\s\S]*?same-user[\s\S]*?token-change[\s\S]*?owner-revoked[\s\S]*?inventory-change[\s\S]*?Recovery observation altered evidence/);
 });
+
+
+test('joint migration recovery samples both protected evidence domains without granting recovery authority', async () => {
+    const joint = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationJointRecoveryObservation.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefMigrationJointRecoveryTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(joint, /Size = 8 \+ CefMigrationRecoveryEvidence.Size \+ CefLibraryRecoveryReviewExport.Size/);
+    assert.match(joint, /VEILMJR1[\s\S]*?migration.CopyRecord\(\).CopyTo\(bytes, 8\)[\s\S]*?library.CopyRecord\(\).CopyTo\(bytes, 8 \+ CefMigrationRecoveryEvidence.Size\)/);
+    assert.match(joint, /Parse\(ReadOnlySpan<byte> bytes\)[\s\S]*?CefMigrationRecoveryEvidence.Parse\(bytes.Slice[\s\S]*?CefLibraryRecoveryReviewExport.Parse\(bytes\[/);
+    assert.match(joint, /ReadInstalled\([\s\S]*?CefMigrationApprovalLease.RequireService\(\);[\s\S]*?token.RequireCurrent\(\);[\s\S]*?token.VerifiedMigrationOwner\(\) != owner[\s\S]*?CefRecoveryAdministratorPolicy.RequireSame[\s\S]*?ObserveReviewAdministratorPrimary/);
+    assert.match(joint, /using var profile = openProfile\(Current\);\s*var evidence = profile.ExportLibraryRecoveryReview\(token, Current\);[\s\S]*?CefMigrationRecoveryObservation.ReadInstalled\(owner, administratorProcess, administrator, Current\)/);
+    assert.match(joint, /expectedStore == Guid.Empty[\s\S]*?var m1 = observeMigration\(\);[\s\S]*?var l1 = observeLibrary\(\);[\s\S]*?l1.Store != expectedStore[\s\S]*?var m2 = observeMigration\(\);[\s\S]*?Same\(m1.CopyRecord\(\), m2.CopyRecord\(\)\)[\s\S]*?var l2 = observeLibrary\(\);[\s\S]*?l2.Store != expectedStore[\s\S]*?Same\(l1.CopyRecord\(\), l2.CopyRecord\(\)\)[\s\S]*?var m3 = observeMigration\(\);[\s\S]*?Same\(m2.CopyRecord\(\), m3.CopyRecord\(\)\)[\s\S]*?return Current\(\) \? result : null;/);
+    assert.match(joint, /CryptographicOperations.FixedTimeEquals\(a, b\)/);
+    assert.doesNotMatch(joint, /File.Delete|File.Move|FileMode.Create|ClaimInstalled|PublishInstalled|BuildUnsignedApproval|FinalizeLibraryRecovery|WaitForConnection/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationJointRecoveryEvidence|CefMigrationJointRecoveryObservation/);
+    assert.match(fixture, /middle-change[\s\S]*?last-change[\s\S]*?foreign-store[\s\S]*?registration-change[\s\S]*?anchor-change[\s\S]*?late-cancel[\s\S]*?Joint observation order[\s\S]*?Foreign joint evidence domain accepted/);
+});
