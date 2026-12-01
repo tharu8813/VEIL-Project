@@ -5,6 +5,11 @@ using Veil.VolumeBroker;
 
 internal static class CefMigrationRecoveryReconciliationTests
 {
+    private sealed class Clock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
     private static void Check(bool ok, string message)
     {
         if (!ok) throw new InvalidOperationException(message);
@@ -64,5 +69,56 @@ internal static class CefMigrationRecoveryReconciliationTests
             }
         }
         Console.WriteLine("PASS: historical migration recovery reconciliation (14 scenarios; no live reauthorization)");
+
+        var oldRequest = CefMigrationRecoveryReviewRequest.Create(matched, RandomNumberGenerator.GetBytes(32),
+            DateTimeOffset.UtcNow.AddMinutes(-10));
+        byte[] oldDecision = oldRequest.CreateDecision();
+        byte[] oldSignature = signer.SignData(CefMigrationSignedRecoveryDecision.SigningMessage(oldDecision),
+            HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        var original = CefMigrationRecoveryConsumedRecord.Create(oldRequest.CopyRecord(), oldDecision, oldSignature, key);
+        var otherRequest = CefMigrationRecoveryReviewRequest.Create(matched, RandomNumberGenerator.GetBytes(32),
+            DateTimeOffset.UtcNow.AddMinutes(-10));
+        var other = CefMigrationRecoveryConsumedRecord.Create(otherRequest.CopyRecord(), otherRequest.CreateDecision(),
+            signer.SignData(CefMigrationSignedRecoveryDecision.SigningMessage(otherRequest.CreateDecision()),
+                HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation), key);
+        foreach (string mode in new[] { "intent-valid", "intent-expired", "intent-bad-old", "intent-bad-new",
+            "intent-old-domain", "intent-wrong-original", "intent-wrong-store", "intent-missing-evidence",
+            "intent-late-evidence", "intent-rotated-pin", "intent-revoked", "intent-observer-throw" })
+        {
+            var proof = original;
+            if (mode == "intent-bad-old")
+            {
+                byte[] corrupt = oldSignature.ToArray(); corrupt[0] ^= 1;
+                proof = CefMigrationRecoveryConsumedRecord.Create(oldRequest.CopyRecord(), oldDecision, corrupt, key);
+            }
+            var clock = new Clock(DateTimeOffset.UtcNow.AddMinutes(mode == "intent-expired" ? -10 : 0));
+            var session = CefMigrationRecoveryResumeSession.Begin(owner, generation, store, () => proof,
+                () => pin, () => true, clock) ?? throw new InvalidOperationException("Fixture intent session missing.");
+            byte[] signature = signer.SignData(mode == "intent-old-domain" ?
+                CefMigrationSignedRecoveryDecision.SigningMessage(oldDecision) :
+                CefMigrationRecoveryResumeSession.SigningMessage(session.CopyRequest()),
+                HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            if (mode == "intent-bad-new") signature[0] ^= 1;
+            var intent = CefMigrationRecoveryResumeIntent.Create(session.CopyReviewPackage(), signature, key);
+            int observations = 0, pins = 0;
+            CefMigrationMatchedRecoveryEvidence? ObserveIntent()
+            {
+                observations++;
+                if (mode == "intent-observer-throw") throw new IOException("Fixture evidence unavailable.");
+                return mode == "intent-missing-evidence" ? null :
+                    mode == "intent-late-evidence" && observations > 2 ? changed : matched;
+            }
+            byte[] PinIntent() => mode == "intent-rotated-pin" && ++pins > 5 ? new byte[32] : pin;
+            bool CurrentIntent() => mode != "intent-revoked" || observations < 3;
+            bool result = CefMigrationRecoveryReconciliation.MatchesHistoricalIntent(intent,
+                mode == "intent-wrong-original" ? other : proof,
+                mode == "intent-wrong-store" ? Guid.NewGuid() : store, ObserveIntent, PinIntent, CurrentIntent);
+            Check(result == (mode is "intent-valid" or "intent-expired"), "Historical intent: " + mode);
+            if (result) Check(observations == 4, "Historical intent evidence not repeated.");
+            if (mode == "intent-expired")
+                Check(!intent.Review.Fresh(DateTimeOffset.UtcNow), "Expired intent became fresh.");
+        }
+        Console.WriteLine("PASS: historical resumption intent reconciliation (12 scenarios; diagnostic only)");
+
     }
 }
