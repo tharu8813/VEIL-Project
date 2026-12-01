@@ -146,6 +146,44 @@ internal static class CefMigrationJointRecoveryObservation
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }
     }
 
+    internal static CefMigrationCompletionObservation? ReadCompletionInstalled(Guid expectedStore, ClientIdentity owner,
+        CefProcessTokenObserver.LaunchTokenLease token, SafeProcessHandle administratorProcess,
+        CefRecoveryAdministratorObservation administrator, Func<bool> ownerCurrent,
+        Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        CefMigrationApprovalLease.RequireService();
+        try
+        {
+            bool Current()
+            {
+                if (cancellation.IsCancellationRequested || !ownerCurrent() || !administratorCurrent()) return false;
+                token.RequireCurrent();
+                if (token.VerifiedMigrationOwner() != owner) return false;
+                CefRecoveryAdministratorPolicy.RequireSame(administrator,
+                    CefProcessTokenObserver.ObserveReviewAdministratorPrimary(administratorProcess, administrator.Identity), owner);
+                return ownerCurrent() && administratorCurrent() && !cancellation.IsCancellationRequested;
+            }
+            if (expectedStore == Guid.Empty || !Current()) return null;
+            (CefLibraryRecoveryReviewExport Library, CefMigrationTransactionMatch.CompletionPlan Plan)? observed = null;
+            var migration = CefMigrationRecoveryObservation.WithConsumedEvidenceInstalled(owner, administratorProcess,
+                administrator, Current, (claim, evidenceCurrent) =>
+                {
+                    if (claim.Request.StoreId != expectedStore || !evidenceCurrent()) return false;
+                    using var profile = openProfile(evidenceCurrent);
+                    observed = profile.ExportMigrationCompletion(token, evidenceCurrent, claim);
+                    return observed is { } pair && pair.Library.Store == expectedStore && pair.Library.EligibleForReview &&
+                        evidenceCurrent();
+                });
+            if (migration?.Disposition != CefMigrationRecoveryDisposition.BoundClaimed || observed is not { } result ||
+                !Current()) return null;
+            var completion = new CefMigrationCompletionObservation(CefMigrationMatchedRecoveryEvidence.Create(migration, result.Library), result.Plan);
+            _ = CefMigrationCompletionAuthorization.DigestPlan(completion, expectedStore);
+            return Current() ? completion : null;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+
     // Sandwich each library observation between approval observations.
     // This detects sampled changes, not undetectable ABA or future writes.
     internal static CefMigrationJointRecoveryEvidence? Observe(Guid expectedStore,
