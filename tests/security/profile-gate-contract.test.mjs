@@ -728,7 +728,7 @@ test('broker retains diagnostic slot through revocation and refuses unsafe opera
     assert.equal((broker.match(/diagnosticSession\.Occupied &&\s*request\.Command is BrokerCommand\.Lock or BrokerCommand\.Detach or BrokerCommand\.Unlock or BrokerCommand\.StageCefChild/g) ?? []).length, 2);
     assert.match(broker, /RetryUnresolvedCefStops\(\);\s*if \(diagnosticSession\.Occupied\)\s*throw new InvalidOperationException\("CEF diagnostic lifetime remains unconfirmed; service cleanup refused\."\)/);
     assert.match(broker, /RetryUnresolvedCefStops\(\);\s*if \(diagnosticSession\.Occupied\)\s*throw new InvalidOperationException\("CEF diagnostic lifetime remains unconfirmed; crash relock deferred\."\)/);
-    assert.match(broker, /bool pending = unresolvedCefStops\.Count != 0 \|\| diagnosticSession\.CleanupPending \|\| diagnosticRelock\.Pending;\s*continueRetry = CefStopRetryPolicy\.ShouldContinue\(attempt, 30, pending, failure\);/);
+    assert.match(broker, /bool pending = unresolvedCefStops\.Count != 0 \|\| diagnosticSession\.CleanupPending \|\| diagnosticRelock\.Pending \|\|\s*CefMigrationReviewerLaunchScope\.SessionOccupied;\s*continueRetry = CefStopRetryPolicy\.ShouldContinue\(attempt, 30, pending, failure\);/);
     assert.match(policy, /return attempt < maximumAttempts - 1 && \(pending \|\| failure is not null\);/);
     assert.match(policy, /if \(Occupied \|\| releasing \|\| activating\) return false;[\s\S]*?session = candidate;/);
     assert.match(policy, /retired = true;\s*session\.Revoke\(\);/);
@@ -760,7 +760,7 @@ test('diagnostic retirement latches relock until drain and exact non-forced lock
     const policy = await readFile('apps/broker/Veil.VolumeBroker/CefSessionObservationPolicy.cs', 'utf8');
     const clear = broker.slice(broker.indexOf('private void ClearAuthenticatedOwner()'), broker.indexOf('private void RevokePendingCefChild()'));
     assert.match(clear, /if \(diagnosticSession\.Occupied\)\s*diagnosticRelock\.Request\(unlockOwner\);[\s\S]*?CefOwnerRevocationCleanup.Run\(diagnosticSession\.Retire,/);
-    assert.match(clear, /unresolvedCefStops\.Count != 0 \|\| diagnosticSession\.CleanupPending \|\| diagnosticRelock\.Pending\)\s*EnsureCefStopRetry/);
+    assert.match(clear, /unresolvedCefStops\.Count != 0 \|\| diagnosticSession\.CleanupPending \|\| diagnosticRelock\.Pending \|\|\s*CefMigrationReviewerLaunchScope\.SessionOccupied\)\s*EnsureCefStopRetry/);
     const relock = broker.slice(broker.indexOf('private bool TryCompleteDiagnosticRelock()'), broker.indexOf('private async Task RetryCefStopsAsync()'));
     assert.match(relock, /authenticatedGeneration is null && !diagnosticSession\.Occupied &&\s*unresolvedCefStops\.Count == 0 && pendingCefChild is null && completedPreflight is null/);
     assert.match(relock, /if \(!Registered\(status\)\) return false;\s*if \(status\.Unlocked && backend\.Lock\(\) != LockResult\.Locked\) return false;\s*status = backend\.Status\(\);\s*return Registered\(status\) && !status\.Unlocked && status\.ReadyToUnlock/);
@@ -1191,7 +1191,7 @@ test('owner revocation attempts all independent cleanup phases and preserves the
     const fixture = await readFile('tests/security/CefContainmentCheck/Program.cs', 'utf8');
     const clear = broker.slice(broker.indexOf('private void ClearAuthenticatedOwner()'), broker.indexOf('private void RevokePendingCefChild()'));
     assert.match(clear, /diagnosticRelock\.Request\(unlockOwner\);[\s\S]*?authenticatedGeneration = null;\s*authenticatedOwner = null;\s*authenticatedOwnerHandle = null;\s*CefOwnerRevocationCleanup.Run\(diagnosticSession\.Retire, RevokePendingCefChild,\s*RetryDiagnosticSession,/);
-    assert.match(clear, /if \(unresolvedCefStops\.Count != 0 \|\| diagnosticSession\.CleanupPending \|\| diagnosticRelock\.Pending\)\s*EnsureCefStopRetry\(\);/);
+    assert.match(clear, /if \(unresolvedCefStops\.Count != 0 \|\| diagnosticSession\.CleanupPending \|\| diagnosticRelock\.Pending \|\|\s*CefMigrationReviewerLaunchScope\.SessionOccupied\)\s*EnsureCefStopRetry\(\);/);
     assert.match(policy, /internal static class CefOwnerRevocationCleanup[\s\S]*?catch \(Exception error\) when \(error is not OutOfMemoryException\)[\s\S]*?failure \?\?= error;[\s\S]*?Attempt\(retire\);\s*Attempt\(revokePending\);\s*Attempt\(retry\);\s*Attempt\(schedule\);\s*if \(failure is not null\)\s*System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture\(failure\).Throw\(\);/);
     assert.match(fixture, /foreach \(int failedPhase in new\[\] \{ 0, 1, 2, 3, 4 \}\)[\s\S]*?phases.SequenceEqual\(new\[\] \{ 0, 1, 2, 3 \}\)[\s\S]*?slot.CleanupPending && slot.Current\(generation\) is null[\s\S]*?candidate.AllowRelease = true;[\s\S]*?slot.TryReleaseRetired\(0\) && obligation.TryComplete/);
 });
@@ -3061,7 +3061,7 @@ test('independent reviewer launch scope retains actual process and cancels on cu
     assert.match(launch, /finally\s*\{\s*if \(owned is not null\) CryptographicOperations.ZeroMemory\(owned\);[\s\S]*?drained = Drain\(\);[\s\S]*?running = false;[\s\S]*?finally\s*\{\s*stop.Cancel\(\);\s*await watcher.ConfigureAwait\(false\);\s*\}/);
     assert.match(launch, /"Veil.MigrationReviewer.exe", "Veil.MigrationReviewer.dll",[\s\S]*?"Veil.VolumeBroker.dll", "Veil.MigrationReviewer.deps.json", "Veil.MigrationReviewer.runtimeconfig.json"[\s\S]*?AdminOnlyFile.RequireProtectedExecutable\(path\)[\s\S]*?FileMode.Open, FileAccess.Read, FileShare.Read[\s\S]*?Native.RequireCanonicalSingleLinkImage/);
     assert.doesNotMatch(lifetime + launch, /Process.Start\(|CreateProcessAsUser|LogonUser|TerminateProcess|File.Write|PublishInstalled/);
-    assert.doesNotMatch(broker + protocol, /CefMigrationReviewerLifetime|CefMigrationReviewerLaunchScope/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationReviewerLifetime|RunSessionInstalledAsync/);
 });
 
 test('reviewer administrator group check uses query-only token and rejects disabled or deny-only SID', async () => {
@@ -3127,7 +3127,7 @@ test('fixed reviewer creation retains native escrow and requires verified comple
     assert.match(completion, /"VEILMRD1"u8[\s\S]*?channel.WriteAsync\(Record.ToArray\(\), cancellation\)[\s\S]*?cancellation.ThrowIfCancellationRequested\(\);[\s\S]*?new byte\[9\][\s\S]*?channel.IsMessageComplete[\s\S]*?used == 8 && frame.AsSpan\(0, used\).SequenceEqual\(Record\) && current\(\)/);
     assert.match(fixture, /CreateRetainedReviewerFixture\(image, reviewEnvironment, reviewCustody,[\s\S]*?reviewCustody.VerifyRetainedRoot[\s\S]*?reviewCustody.TryDrainAndRelease\(5000\)[\s\S]*?reviewCustody.TakeVerified\(\)[\s\S]*?reviewer.ResumeRetainedRoot\(retained!\)[\s\S]*?reviewer.WaitForNaturalJobExit\(5000\)[\s\S]*?reviewer.TerminateAndDrain\(5000\)/);
     assert.doesNotMatch(launch, /launchAuthorizedReviewer|Func<SafeAccessTokenHandle|Process.Start\(|LogonUser|PublishInstalled/);
-    assert.doesNotMatch(broker + protocol, /CreateRetainedReviewerRoot|CreateSuspendedReviewer|CefMigrationReviewerLaunchScope|CefMigrationReviewCompletion/);
+    assert.doesNotMatch(broker + protocol, /CreateRetainedReviewerRoot|CreateSuspendedReviewer|RunSessionInstalledAsync|CefMigrationReviewCompletion/);
 });
 
 test('installed review scope has exclusive process-wide custody and verified release', async () => {
@@ -3141,7 +3141,26 @@ test('installed review scope has exclusive process-wide custody and verified rel
     assert.match(launch, /private static readonly CefMigrationReviewSessionSlot<CefMigrationReviewerLaunchScope> sessions = new\(\);/);
     assert.match(launch, /private CefMigrationReviewerLaunchScope\(\) \{ \}/);
     assert.match(launch, /private async Task<CefMigrationReviewSignature\?> RunInstalledAsync/);
-    assert.match(launch, /sessions.TryStart\(scope\);[\s\S]*?if \(ticket is null\) return null;[\s\S]*?await scope.RunInstalledAsync[\s\S]*?drained = !scope.CleanupPending;[\s\S]*?finally[\s\S]*?sessions.Complete\(ticket, drained\)/);
+    assert.match(launch, /sessions.TryStart\(scope\);[\s\S]*?if \(ticket is null\) return null;[\s\S]*?await scope.RunInstalledAsync[\s\S]*?drained = !scope.CleanupPending;[\s\S]*?finally[\s\S]*?sessions.CompleteRun\(ticket, drained\)/);
     assert.match(launch, /TryDrainPendingInstalled\(\)[\s\S]*?RequireService\(\);[\s\S]*?sessions.TryStartDrain\(out var ticket\)[\s\S]*?ticket.Scope.TryDrainAfterRun\(\) && !ticket.Scope.CleanupPending;[\s\S]*?finally \{ sessions.Complete\(ticket, drained\); \}/);
-    assert.doesNotMatch(broker + protocol, /RunSessionInstalledAsync|TryDrainPendingInstalled/);
+    assert.doesNotMatch(broker + protocol, /RunSessionInstalledAsync/);
+});
+
+test('broker review revocation and drain are wired without activating review IPC', async () => {
+    const slot = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewSessionSlot.cs', 'utf8');
+    const launch = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewerLaunchScope.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(slot, /internal void Revoke\(\)[\s\S]*?if \(retained is not null\) revoked = true;/);
+    assert.match(slot, /CompleteRun\(Ticket ticket, bool drained\)[\s\S]*?lock \(gate\)[\s\S]*?return Complete\(ticket, drained\) && drained && current;/);
+    assert.match(launch, /bool Current\(\) => sessions.Current\(ticket\) && ownerCurrent\(\) && sessions.Current\(ticket\);/);
+    assert.match(launch, /accepted = sessions.CompleteRun\(ticket, drained\);[\s\S]*?return accepted && !cancellation.IsCancellationRequested \? signature : null;/);
+    assert.match(broker, /private void ClearAuthenticatedOwner\(\)[\s\S]*?RevokeSessionInstalled\(\);[\s\S]*?authenticatedGeneration\?\.Revoke\(\)/);
+    assert.match(broker, /private void RetryUnresolvedCefStops\(\)\s*\{\s*RetryReviewSession\(\);/);
+    assert.equal((broker.match(/if \(CefMigrationReviewerLaunchScope\.SessionOccupied &&\s*request\.Command is BrokerCommand\.Lock or BrokerCommand\.Detach or BrokerCommand\.Unlock or BrokerCommand\.StageCefChild/g) ?? []).length, 2);
+    assert.match(broker, /SessionOccupied\)\s*throw new InvalidOperationException\("CEF reviewer lifetime remains unconfirmed; service cleanup refused\."\);[\s\S]*?backend\.Lock\(\)/);
+    assert.match(broker, /SessionOccupied\)\s*throw new InvalidOperationException\("CEF reviewer lifetime remains unconfirmed; crash relock deferred\."\)/);
+    assert.match(broker, /completedPreflight is null &&\s*!CefMigrationReviewerLaunchScope\.SessionOccupied,/);
+    assert.doesNotMatch(protocol, /CefMigrationReviewerLaunchScope|RunSessionInstalledAsync|TryDrainPendingInstalled/);
+    assert.doesNotMatch(broker, /RunSessionInstalledAsync/);
 });
