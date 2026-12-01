@@ -93,6 +93,31 @@ internal static class CefMigrationTransactionMatchTests
                 if (result is not null)
                     Check(result.Store == store && result.Disposition == CefLibraryRecoveryDisposition.ArmedAnchored,
                         "Unexpected transaction evidence");
+                // Reopen a fixture key, reset the observation counter and
+                // prove projection never modifies the real journal or anchor.
+                data.Reads = 0;
+                byte[] actualJournal = data.Journal.ToArray(), actualAnchor = data.Anchor.CopyRecord();
+                var entries = data.Entries.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray());
+                using var planKey = CefLibraryKeyLease.Open(store, secret, () => true);
+                var plan = CefMigrationTransactionMatch.PlanCompletion(claim, planKey, store, root, data,
+                    () => mode != "revoked" || data.Reads < 7);
+                Check((plan is not null) == accepted && planKey.IsRevoked != accepted, "Completion plan: " + mode);
+                Check(data.Journal.SequenceEqual(actualJournal) && data.Anchor.CopyRecord().SequenceEqual(actualAnchor) &&
+                    data.Entries.Count == entries.Count && entries.All(pair => data.Entries[pair.Key].SequenceEqual(pair.Value)),
+                    "Completion projection modified real evidence.");
+                if (plan is not null)
+                {
+                    Check(plan.Store == store && plan.ArmedFingerprint.SequenceEqual(result!.CopyFingerprint()) &&
+                        plan.Anchor.SequenceEqual(actualAnchor) && plan.BeforeJournal.SequenceEqual(actualJournal) &&
+                        plan.AfterJournal.SequenceEqual(journal.Complete(successor).CopyRecord()),
+                        "Completion plan binding mismatch.");
+                    var clean = new Storage(successor, plan.AfterJournal.ToArray());
+                    foreach (var pair in entries) clean.Entries.Add(pair.Key, pair.Value.ToArray());
+                    using var cleanKey = CefLibraryKeyLease.Open(store, secret, () => true);
+                    var actual = CefLibraryRecoveryInspector.Inspect(cleanKey, store, root, clean, () => true);
+                    Check(actual?.Disposition == CefLibraryRecoveryDisposition.Clean &&
+                        plan.CleanFingerprint.SequenceEqual(actual.CopyFingerprint()), "Predicted clean fingerprint mismatch.");
+                }
             }
         }
         finally
@@ -103,6 +128,6 @@ internal static class CefMigrationTransactionMatchTests
             CryptographicOperations.ZeroMemory(altered);
             CryptographicOperations.ZeroMemory(destructive);
         }
-        Console.WriteLine("PASS: exact anchored migration transaction correlation (14 scenarios)");
+        Console.WriteLine("PASS: exact anchored migration transaction correlation and read-only completion prediction (14 scenarios each)");
     }
 }
