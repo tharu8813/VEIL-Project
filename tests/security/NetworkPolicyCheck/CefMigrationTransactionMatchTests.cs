@@ -426,6 +426,7 @@ internal static class CefMigrationTransactionMatchTests
         }
         Console.WriteLine("PASS: historical signed execution restart classification (16 scenarios)");
 
+        int genericAuthorityChecks = 0;
         foreach (bool retainedNativeMarkerCustody in new[] { false, true })
         foreach (string mode in new[] { "journal-valid", "journal-bad-signature", "journal-expired",
             "journal-marker-refused", "journal-marker-uncertain", "journal-marker-throw",
@@ -436,7 +437,9 @@ internal static class CefMigrationTransactionMatchTests
             "journal-marker-lost-after-write", "journal-inspect-throw-after",
             "journal-marker-skipped-callback", "journal-marker-repeat-callback",
             "journal-corrupt-during-marker", "journal-corrupt-before-write", "journal-pin-during-marker",
-            "journal-marker-guard-latched", "journal-marker-guard-thread" })
+            "journal-marker-guard-latched", "journal-marker-guard-thread",
+            "journal-expiry-during-scan", "journal-pin-during-scan", "journal-authority-during-scan",
+            "journal-expiry-during-clean-scan", "journal-pin-during-clean-scan" })
         {
             var clock = new Clock(now);
             var session = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, original,
@@ -451,6 +454,18 @@ internal static class CefMigrationTransactionMatchTests
             int markerCalls = 0, writes = 0;
             Func<bool>? escapedMarkerGuard = null;
             bool live = true, markerLive = true, pinLive = true;
+            int authorityChecks = 0;
+            storage.Override = (name, bytes) =>
+            {
+                if (mode == "journal-expiry-during-scan" ||
+                    (mode == "journal-expiry-during-clean-scan" && writes > 0))
+                    clock.Now = now.AddMinutes(2);
+                if (mode == "journal-pin-during-scan" ||
+                    (mode == "journal-pin-during-clean-scan" && writes > 0))
+                    pinLive = false;
+                if (mode == "journal-authority-during-scan") live = false;
+                return bytes;
+            };
             var journal = new JournalAdapter(storage, (before, after) =>
             {
                 writes++;
@@ -523,12 +538,14 @@ internal static class CefMigrationTransactionMatchTests
             var operation = new CefMigrationJournalCompletion();
             CefLibraryRecoveryFinalizationResult Run() => operation.Run(session, owner, generation, intent, original,
                 exactRequest, signature, key, approval, claim, executionKey, store, root, new byte[] { 1 },
-                storage, journal, Persist, Inspect, () => pinLive ? pin : new byte[32], () => live, retainedNativeMarkerCustody);
+                storage, journal, Persist, Inspect, () => pinLive ? pin : new byte[32],
+                () => { authorityChecks++; return live; }, retainedNativeMarkerCustody);
             var result = Run();
             var expected = mode switch
             {
                 "journal-valid" or "journal-marker-guard-thread" => CefLibraryRecoveryFinalizationResult.Finalized,
-                "journal-bad-signature" or "journal-expired" or "journal-marker-refused" => CefLibraryRecoveryFinalizationResult.Refused,
+                "journal-bad-signature" or "journal-expired" or "journal-marker-refused" or
+                "journal-expiry-during-scan" or "journal-pin-during-scan" or "journal-authority-during-scan" => CefLibraryRecoveryFinalizationResult.Refused,
                 "journal-marker-uncertain" or "journal-marker-throw" or "journal-marker-missing" or
                 "journal-marker-mismatch" or "journal-marker-revoked" or "journal-expiry-after-marker" or
                 "journal-pin-after-marker" or "journal-changed-before" or "journal-marker-skipped-callback" or
@@ -537,7 +554,8 @@ internal static class CefMigrationTransactionMatchTests
                 _ => CefLibraryRecoveryFinalizationResult.CompletionUncertain
             };
             Check(result == expected, "Migration journal completion: " + mode + " " + result);
-            Check(markerCalls == (mode is "journal-bad-signature" or "journal-expired" ? 0 : 1) &&
+            Check(markerCalls == (mode is "journal-bad-signature" or "journal-expired" or "journal-expiry-during-scan" or
+                "journal-pin-during-scan" or "journal-authority-during-scan" ? 0 : 1) &&
                 writes == (expected is CefLibraryRecoveryFinalizationResult.Finalized or
                     CefLibraryRecoveryFinalizationResult.CompletionUncertain ? 1 : 0), "Unexpected marker/journal write count.");
             Check(escapedMarkerGuard is null || !escapedMarkerGuard(), "Marker guard escaped its write scope.");
@@ -551,9 +569,12 @@ internal static class CefMigrationTransactionMatchTests
             {
                 Check(storage.Journal.SequenceEqual(plan.AfterJournal), "Exact clean journal missing.");
                 Check(storage.Reads <= 300, "Excessive repeated completion generation scans: " + storage.Reads);
+                if (!retainedNativeMarkerCustody) genericAuthorityChecks = authorityChecks;
+                else Check(authorityChecks < genericAuthorityChecks,
+                    "Native read-only scan repeated outer custody checks: " + authorityChecks + "/" + genericAuthorityChecks);
             }
         }
-        Console.WriteLine("PASS: narrow signed migration journal completion (27 scenarios x 2 marker guard modes)");
+        Console.WriteLine("PASS: narrow signed migration journal completion (32 scenarios x 2 marker guard modes)");
 
 
 
