@@ -257,3 +257,62 @@ internal static class CefMigrationCompletionReconciliation
     }
 #endif
 }
+
+// Fixed, unsigned diagnostic report for an authenticated administrator
+// channel. Matching request bytes correlate a response; they do not
+// authenticate its sender or grant cleanup, replay or activation authority.
+internal sealed class CefMigrationCompletionResultReport
+{
+    internal const int ChallengeSize = 32;
+    internal const int Size = 73;
+    private readonly byte[] record;
+    private CefMigrationCompletionResultReport(byte[] record) => this.record = record;
+
+    internal CefMigrationCompletionRestartState State => record[8] == 1
+        ? CefMigrationCompletionRestartState.ArmedObserved : CefMigrationCompletionRestartState.CleanObserved;
+    internal byte[] CopyRecord() => record.ToArray();
+
+    internal static bool ValidChallenge(ReadOnlySpan<byte> challenge) =>
+        challenge.Length == ChallengeSize && challenge.IndexOfAnyExcept((byte)0) >= 0;
+
+    // Trusted synchronous classifier must independently verify the exact
+    // marker and current storage. No report for unresolved/unknown state.
+    // Caller must retain broker serialization through delivery preparation.
+    internal static CefMigrationCompletionResultReport? Observe(CefMigrationCompletionExecutionRecord expected,
+        ReadOnlyMemory<byte> challenge, Func<CefMigrationCompletionRestartState> classify, Func<bool> current)
+    {
+        try
+        {
+            if (!ValidChallenge(challenge.Span)) return null;
+            byte[] nonce = challenge.ToArray();
+            if (!ValidChallenge(nonce) || !current()) return null;
+            var state = classify();
+            if (state is not (CefMigrationCompletionRestartState.ArmedObserved or
+                CefMigrationCompletionRestartState.CleanObserved) || !current()) return null;
+            byte[] bytes = new byte[Size];
+            "VEILMFR1"u8.CopyTo(bytes);
+            bytes[8] = state == CefMigrationCompletionRestartState.ArmedObserved ? (byte)1 : (byte)2;
+            nonce.CopyTo(bytes, 9);
+            SHA256.HashData(expected.CopyRecord(), bytes.AsSpan(41, 32));
+            return current() ? ParseExpected(bytes, nonce, expected) : null;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+
+    // Context validation ONLY. Accept reports solely from the independently
+    // authenticated broker response to a fresh, one-request challenge.
+    // A forged report with matching fields is not detectable by parsing.
+    internal static CefMigrationCompletionResultReport ParseExpected(ReadOnlySpan<byte> bytes,
+        ReadOnlySpan<byte> challenge, CefMigrationCompletionExecutionRecord expected)
+    {
+        if (bytes.Length != Size || !ValidChallenge(challenge))
+            throw new InvalidDataException("Invalid completion result length or challenge.");
+        byte[] owned = bytes.ToArray();
+        if (!owned.AsSpan(0, 8).SequenceEqual("VEILMFR1"u8) ||
+            owned[8] is not (1 or 2) ||
+            !CryptographicOperations.FixedTimeEquals(owned.AsSpan(9, 32), challenge) ||
+            !CryptographicOperations.FixedTimeEquals(owned.AsSpan(41, 32), SHA256.HashData(expected.CopyRecord())))
+            throw new InvalidDataException("Invalid completion result binding.");
+        return new(owned);
+    }
+}
