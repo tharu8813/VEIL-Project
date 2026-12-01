@@ -823,7 +823,7 @@ test('launch token lease duplicates only verified retained standard-user primary
         assert.doesNotMatch(entry.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
     }
     const route = broker.slice(pipeline, runner);
-    const interactive = route.indexOf('var proof = await RunRegisteredMigrationReviewAsync(');
+    const interactive = route.indexOf('Task<CefMigrationReviewSignature?> Review(');
     assert.ok(interactive > 0);
     const exportPhase = route.slice(0, interactive);
     const publicationPhase = route.slice(interactive);
@@ -832,8 +832,9 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.equal(exportPhase.split(exportToken).length, 2);
     assert.equal(publicationPhase.split(publishToken).length, 2);
     assert.doesNotMatch(exportPhase.replace(exportToken, '') + publicationPhase.replace(publishToken, ''), /LaunchTokenLease|DuplicateTokenEx/);
-    assert.match(exportPhase, /await serial.WaitAsync\(cancellation\)\.ConfigureAwait\(false\);\s*try\s*\{[\s\S]*?authenticatedOwner is not \{ \} capturedOwner[\s\S]*?authenticatedOwnerHandle is not \{ \} ownerHandle[\s\S]*?reviewGeneration = captured.MigrationApprovalGeneration;[\s\S]*?!Current\(\)[\s\S]*?migrationReviewOperationActive = reserved = true;\s*using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire\(ownerHandle, capturedOwner\);[\s\S]*?profile.ExportMigrationReview\([\s\S]*?finally \{ serial.Release\(\); \}/);
-    assert.match(publicationPhase, /if \(proof is null\) return refused;\s*await serial.WaitAsync\(cancellation\)\.ConfigureAwait\(false\);\s*try\s*\{\s*if \(!Current\(\) \|\| !administratorAuthorized\(\) \|\| !Current\(\) \|\|[\s\S]*?authenticatedOwnerHandle is not \{ \} ownerHandle\)\s*return refused;\s*using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire\(ownerHandle, owner!\);[\s\S]*?profile.PublishReviewedMigration\(/);
+    assert.match(exportPhase, /bool Export\(byte\[\] owned, Action<byte\[\]> retainPackage\)[\s\S]*?authenticatedOwner is not \{ \} capturedOwner[\s\S]*?authenticatedOwnerHandle is not \{ \} ownerHandle[\s\S]*?reviewGeneration = captured.MigrationApprovalGeneration;[\s\S]*?!Current\(\) \|\| !administratorAuthorized\(\) \|\| !Current\(\)[\s\S]*?using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire\(ownerHandle, capturedOwner\);[\s\S]*?profile.ExportMigrationReview\([\s\S]*?retainPackage\(package\)/);
+    assert.match(publicationPhase, /CefMigrationApprovalPublicationResult Publish\([\s\S]*?if \(!Current\(\) \|\| !administratorAuthorized\(\) \|\| !Current\(\) \|\|[\s\S]*?authenticatedOwnerHandle is not \{ \} ownerHandle\)[\s\S]*?using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire\(ownerHandle, owner!\);[\s\S]*?publicationStarted\(\);\s*return profile.PublishReviewedMigration\(/);
+    assert.match(route, /migrationReview.RunAsync\(serial, candidate, Export, Current, Review, Publish, cancellation\)/);
     assert.doesNotMatch(broker.slice(0, start) + broker.slice(runner, baseline) + broker.slice(end), /LaunchTokenLease|DuplicateTokenEx/);
     assert.equal((broker.match(/LaunchTokenLease\.Acquire\(/g) ?? []).length, 7);
     assert.doesNotMatch(broker, /DuplicateTokenEx/);
@@ -2701,7 +2702,7 @@ test('migration local endpoint shares the retained owner gate and remains uncall
     assert.equal([...broker.matchAll(/\bCommitRegisteredMigrationAsync\(/g)].length, 2);
     assert.match(broker, /AcceptRegisteredMigrationOnceAsync\([\s\S]*?CreateInstalled\(config.UserSid\)[\s\S]*?WaitForConnectionAsync\(connect.Token\)[\s\S]*?await serial.WaitAsync\(stop\)[\s\S]*?CandidateAuthorityCurrent\(currentGeneration\)[\s\S]*?Native.OpenForWait\(owner, currentHandle\)[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?CefMigrationPeerLease.Open\(pipe, owner, retained, generation\)[\s\S]*?CommitRegisteredMigrationAsync\(generation, request, payload, current, cancellation\)[\s\S]*?AwaitClientCloseAsync\(pipe, stop\)/);
     assert.match(broker, /migration is not null && \(allowedUrl is null \|\| peerCurrent is null \|\| !migration.MatchesPayload\(payload.Span\)\)/);
-    assert.match(broker, /CandidateAuthorityCurrent\(expectedGeneration\) &&\s*\(migration is null \|\| \(!migrationReviewOperationActive && !migrationReviewPublicationUncertain &&\s*peerCurrent!\(\) && ReferenceEquals\(unlockOwner, expectedGeneration\)\)\)[\s\S]*?coordinator.CommitOwnedUnderGate\(IdleOwner, current =>/);
+    assert.match(broker, /CandidateAuthorityCurrent\(expectedGeneration\) &&\s*\(migration is null \|\| \(!migrationReview\.BlocksMigration &&\s*peerCurrent!\(\) && ReferenceEquals\(unlockOwner, expectedGeneration\)\)\)[\s\S]*?coordinator.CommitOwnedUnderGate\(IdleOwner, current =>/);
     assert.doesNotMatch(protocol, /AcceptRegisteredMigration|CefMigrationLocalEndpoint|CommitRegisteredMigration/);
     assert.match(fixture, /Migration duplicate endpoint admitted[\s\S]*?Foreign migration owner admitted[\s\S]*?Foreign migration generation admitted[\s\S]*?Native migration receipt or dispatch mismatch[\s\S]*?Second migration message reached dispatch[\s\S]*?Unauthenticated migration server received bytes/);
     assert.match(program, /await CefMigrationLocalEndpointTests.Run\(\);/);
@@ -3224,18 +3225,22 @@ test('reviewed migration publication reopens exact joint custody and preserves u
 test('dormant broker orchestration binds export, review and publication to one unlock', async () => {
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
     const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const flow = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewOrchestration.cs', 'utf8');
     const start = broker.indexOf('private async Task<CefMigrationApprovalPublicationResult> ReviewAndPublishRegisteredMigrationAsync(');
     const end = broker.indexOf('private async Task<CefMigrationReviewSignature?> RunRegisteredMigrationReviewAsync(', start);
     assert.ok(start >= 0 && end > start);
     const route = broker.slice(start, end);
-    assert.match(route, /owned = candidate.ToArray\(\)/);
     assert.match(route, /ReferenceEquals\(authenticatedGeneration, authority\)[\s\S]*?authority.MigrationApprovalGeneration == reviewGeneration/);
-    assert.match(route, /await serial.WaitAsync\(cancellation\)[\s\S]*?migrationReviewOperationActive \|\| migrationReviewPublicationUncertain[\s\S]*?reviewGeneration = captured.MigrationApprovalGeneration;[\s\S]*?migrationReviewOperationActive = reserved = true;/);
-    assert.match(route, /using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire[\s\S]*?using var profile = CefRegisteredProfileLease.OpenInstalled[\s\S]*?package = profile.ExportMigrationReview\([\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?await RunRegisteredMigrationReviewAsync\(/);
-    assert.match(route, /if \(proof is null\) return refused;[\s\S]*?await serial.WaitAsync\(cancellation\)[\s\S]*?!Current\(\) \|\| !administratorAuthorized\(\) \|\| !Current\(\)[\s\S]*?using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire[\s\S]*?using var profile = CefRegisteredProfileLease.OpenInstalled[\s\S]*?receipt = uncertain;\s*receipt = profile.PublishReviewedMigration\(/);
-    assert.match(route, /if \(receipt != refused\) receipt = uncertain;[\s\S]*?if \(receipt == uncertain\) migrationReviewPublicationUncertain = true;/);
-    assert.match(route, /ZeroMemory\(owned\)[\s\S]*?ZeroMemory\(package\)[\s\S]*?if \(reserved\)[\s\S]*?await serial.WaitAsync\(\)[\s\S]*?migrationReviewOperationActive = false;/);
-    assert.match(broker, /migration is null \|\| \(!migrationReviewOperationActive && !migrationReviewPublicationUncertain &&\s*peerCurrent!\(\)/);
+    assert.match(route, /reviewGeneration = captured.MigrationApprovalGeneration;[\s\S]*?using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire[\s\S]*?profile.ExportMigrationReview\([\s\S]*?retainPackage\(package\);[\s\S]*?RunRegisteredMigrationReviewAsync\(/);
+    assert.match(route, /!Current\(\) \|\| !administratorAuthorized\(\) \|\| !Current\(\)[\s\S]*?using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire[\s\S]*?using var profile = CefRegisteredProfileLease.OpenInstalled[\s\S]*?publicationStarted\(\);\s*return profile.PublishReviewedMigration\(/);
+    assert.match(route, /migrationReview.RunAsync\(serial, candidate, Export, Current, Review, Publish, cancellation\)/);
+    assert.match(flow, /owned = candidate.ToArray\(\)[\s\S]*?await serial.WaitAsync\(cancellation\)[\s\S]*?BlocksMigration[\s\S]*?Active = reserved = true;[\s\S]*?export\(owned,[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?await review\(package!, cancellation\)/);
+    assert.match(flow, /if \(proof is null\) return refused;[\s\S]*?await serial.WaitAsync\(cancellation\)[\s\S]*?cancellation.IsCancellationRequested \|\| !current\(\)[\s\S]*?publish\(owned, package!, proof,[\s\S]*?receipt = uncertain;/);
+    assert.match(flow, /if \(receipt != refused\) receipt = uncertain;[\s\S]*?if \(receipt == uncertain\) PublicationUncertain = true;/);
+    assert.match(flow, /ZeroMemory\(owned\)[\s\S]*?ZeroMemory\(package\)[\s\S]*?if \(reserved\)[\s\S]*?await serial.WaitAsync\(\)[\s\S]*?Active = false;/);
+    assert.match(flow, /BlocksMigration => Active \|\| PublicationUncertain;/);
+    assert.match(broker, /migration is null \|\| \(!migrationReview\.BlocksMigration &&\s*peerCurrent!\(\)/);
     assert.equal((broker.match(/ReviewAndPublishRegisteredMigrationAsync\(/g) ?? []).length, 1);
-    assert.doesNotMatch(protocol, /ReviewAndPublishRegisteredMigrationAsync|migrationReviewPublicationUncertain/);
+    assert.doesNotMatch(protocol, /ReviewAndPublishRegisteredMigrationAsync|CefMigrationReviewOrchestration/);
+    assert.doesNotMatch(flow, /File\.|Registry\.|LaunchTokenLease|DuplicateTokenEx|Process.Start/);
 });
