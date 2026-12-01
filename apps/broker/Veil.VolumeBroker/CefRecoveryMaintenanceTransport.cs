@@ -14,6 +14,7 @@ internal static class CefRecoveryMaintenanceTransport
     internal const string PipeName = "VEIL.VolumeBroker.RecoveryMaintenance.v1";
     internal const string ReviewPipeName = "VEIL.VolumeBroker.LibraryMigrationReview.v1";
     internal const string AdministratorPipeName = "VEIL.VolumeBroker.LibraryMigrationAdministrator.v1";
+    internal const string ResultPipeName = "VEIL.VolumeBroker.LibraryMigrationResult.v1";
     // Administrator data access excludes FILE_CREATE_PIPE_INSTANCE (0x4).
     private const string Descriptor = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;BA)";
     private const uint Duplex = 3, First = 0x00080000, Overlapped = 0x40000000;
@@ -58,6 +59,35 @@ internal static class CefRecoveryMaintenanceTransport
             !identity.IsSystem || !string.Equals(Environment.ProcessPath, installed, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Installed administrator request service identity required.");
         return Create(AdministratorPipeName, Descriptor);
+    }
+
+    internal static NamedPipeServerStream CreateResultInstalled()
+    {
+        CefMigrationApprovalLease.RequireService();
+        return Create(ResultPipeName, Descriptor);
+    }
+
+    internal static async Task<CefMigrationCompletionResultQuery> ReadResultQueryAsync(
+        NamedPipeServerStream pipe, CancellationToken cancellation)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        if (!pipe.IsConnected || pipe.ReadMode != PipeTransmissionMode.Message)
+            throw new InvalidDataException("Result query requires a connected message pipe.");
+        byte[] buffer = new byte[CefMigrationCompletionResultQuery.Size + 1];
+        int count = await pipe.ReadAsync(buffer.AsMemory(), timeout.Token).ConfigureAwait(false);
+        if (count != CefMigrationCompletionResultQuery.Size || !pipe.IsMessageComplete)
+            throw new InvalidDataException("Invalid result query boundary.");
+        return CefMigrationCompletionResultQuery.Parse(buffer.AsSpan(0, count));
+    }
+
+    internal static async Task WriteResultReportAsync(NamedPipeServerStream pipe,
+        CefMigrationCompletionResultReport report, CancellationToken cancellation)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        await pipe.WriteAsync(report.CopyRecord().AsMemory(), timeout.Token).ConfigureAwait(false);
+        await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
     }
 
 #if VEIL_CEF_PROFILE_ACCESS_TEST
