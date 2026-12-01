@@ -194,6 +194,62 @@ internal static class CefMigrationRecoveryConsumptionWindowsTests
         }
         Console.WriteLine("PASS: protected resumption intent and orphan quarantine (7 scenarios)");
 
+        foreach (string mode in new[] { "intent-read-empty", "intent-read-matched", "intent-read-partial",
+            "intent-read-unknown", "intent-read-directory", "intent-read-revoked", "intent-read-inventory",
+            "intent-read-callback-throw", "intent-read-orphan" })
+        {
+            string directory = Directory.CreateTempSubdirectory("veil-resumption-inspect-").FullName;
+            string path = Path.Combine(directory, CefMigrationRecoveryResumeIntentFile.Name);
+            string extra = sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;OICI;FA;;;" + sid.Value + ")";
+            var security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm("O:" + sid.Value + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" + extra);
+            new DirectoryInfo(directory).SetAccessControl(security);
+            try
+            {
+                if (mode != "intent-read-orphan")
+                    Check(CefMigrationRecoveryConsumptionFile.WriteFixture(directory, proof, () => true, sid) ==
+                        CefMigrationRecoveryConsumptionResult.Consumed, "Original evidence fixture missing.");
+                if (mode == "intent-read-partial") File.WriteAllBytes(path, [17]);
+                else if (mode == "intent-read-unknown") File.WriteAllBytes(Path.Combine(directory, "migration-resumption-unknown"), [19]);
+                else if (mode == "intent-read-directory") Directory.CreateDirectory(path);
+                else if (mode != "intent-read-empty")
+                    Check(CefMigrationRecoveryResumeIntentFile.PersistFixture(directory, intent, () => true, sid) ==
+                        CefMigrationRecoveryConsumptionResult.Consumed, "Intent fixture missing.");
+                var before = Directory.EnumerateFiles(directory).ToDictionary(p => p, p => File.ReadAllBytes(p));
+                bool live = true;
+                Func<bool>? escaped = null;
+                bool Inspect(CefMigrationRecoveryResumeIntent observed, Func<bool> retained)
+                {
+                    escaped = retained;
+                    Check(retained() && observed.CopyRecord().SequenceEqual(intent.CopyRecord()), "Retained intent mismatch.");
+                    bool denied = false;
+                    try { using var write = new FileStream(path, FileMode.Open, FileAccess.Write); }
+                    catch (IOException) { denied = true; }
+                    Check(denied, "Intent handle not retained.");
+                    if (mode == "intent-read-revoked") live = false;
+                    if (mode == "intent-read-inventory") File.WriteAllBytes(Path.Combine(directory, "migration-resumption-new"), [1]);
+                    if (mode == "intent-read-callback-throw") throw new IOException("Fixture inspection failure.");
+                    return CefMigrationRecoveryConsumptionFile.InspectFixture(directory, retained, (old, both) =>
+                        CefMigrationRecoveryReconciliation.MatchesHistoricalIntent(observed, old, store,
+                            () => matched, () => pin, both), sid) ==
+                        CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature;
+                }
+                var result = CefMigrationRecoveryResumeIntentFile.InspectIntentFixture(directory, () => live, Inspect, sid);
+                var expected = mode switch
+                {
+                    "intent-read-matched" => CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature,
+                    "intent-read-empty" => CefMigrationRecoveryReconciliationResult.Empty,
+                    _ => CefMigrationRecoveryReconciliationResult.Unresolved
+                };
+                Check(result == expected, "Intent inspection: " + mode + " " + result);
+                Check(escaped is null || !escaped(), "Intent inspection guard escaped.");
+                Check(before.All(pair => File.ReadAllBytes(pair.Key).SequenceEqual(pair.Value)), "Intent inspection modified evidence.");
+            }
+            finally { Directory.Delete(directory, true); }
+        }
+        Console.WriteLine("PASS: protected resumption intent inspection (9 scenarios)");
+
+
 
     }
 }
