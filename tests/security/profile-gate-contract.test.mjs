@@ -2923,7 +2923,8 @@ test('detached migration review export and signer remain separate from installed
     assert.match(token, /VerifiedMigrationOwner\(\)\s*\{\s*RequireCurrent\(\);\s*return sourceSnapshot.Token.Identity;/);
     assert.match(registered, /ExportMigrationReview\([\s\S]*?token.VerifiedMigrationOwner\(\)[\s\S]*?WithMigrationObservations\(token, Current, observe =>[\s\S]*?CefMigrationReviewExport.Create\(request, owned, owner, generation, observe, Current, cancellation\)[\s\S]*?if \(!returned && package is not null\)[\s\S]*?ZeroMemory\(package\)/);
     assert.doesNotMatch(material + signer, /File\.|Registry\.|PublishInstalled|ExportECPrivateKey|ExportPkcs8PrivateKey|ECDsa.Create\(/);
-    assert.doesNotMatch(broker + protocol, /ExportMigrationReview|CefMigrationReviewSigner/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationReviewSigner/);
+    assert.doesNotMatch(protocol, /ExportMigrationReview/);
     assert.doesNotMatch(protocol, /CefMigrationReviewExport/);
     assert.doesNotMatch(broker, /CefMigrationReviewExport\.(Create|Read)\(/);
 });
@@ -3179,6 +3180,42 @@ test('review admission and final acceptance share broker serialization without h
     assert.match(launch, /await sessions.TryStartUnderGateAsync\(serial, scope, admissionCurrent, cancellation\)[\s\S]*?await scope.RunInstalledAsync[\s\S]*?finally[\s\S]*?await serial.WaitAsync\(\)[\s\S]*?finalCurrent\(\)[\s\S]*?sessions.CompleteRun\(ticket, drained\) && current;[\s\S]*?if \(!drained\) cleanupPending\(\);[\s\S]*?finally \{ serial.Release\(\); \}/);
     assert.match(broker, /private async Task<CefMigrationReviewSignature\?> RunRegisteredMigrationReviewAsync\([\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\) && CandidateAuthorityCurrent\(expectedGeneration\)[\s\S]*?authenticatedOwner == expectedOwner/);
     assert.match(broker, /retained = Native.OpenForWait\(expectedOwner, ownerHandle\);[\s\S]*?RunSessionInstalledAsync\(serial, expectedOwner,[\s\S]*?UnderGateCurrent\(\) && RetainedCurrent\(\), EnsureCefStopRetry,[\s\S]*?finally \{ retained\?\.Dispose\(\); \}/);
-    assert.equal((broker.match(/RunRegisteredMigrationReviewAsync\(/g) ?? []).length, 1);
+    assert.equal((broker.match(/RunRegisteredMigrationReviewAsync\(/g) ?? []).length, 2);
     assert.doesNotMatch(protocol, /RunRegisteredMigrationReviewAsync|TryStartUnderGateAsync/);
+});
+
+test('reviewed migration publication reopens exact joint custody and preserves uncertain outcome', async () => {
+    const review = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewPublication.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(review, /Interlocked.Exchange\(ref attempted, 1\)/);
+    assert.match(review, /owned = candidate.ToArray\(\);\s*review = package.ToArray\(\);[\s\S]*?CefMigrationReviewExport.Read\(review, owner, generation, DateTimeOffset.UtcNow\)/);
+    assert.match(review, /request.CopyRecord\(\).AsSpan\(\).SequenceEqual\(material.Request.CopyRecord\(\)\)[\s\S]*?request.MatchesPayload\(owned\)[\s\S]*?exactProof.Approval.AsSpan\(\).SequenceEqual\(material.Approval.CopyRecord\(\)\)/);
+    assert.match(review, /observeFresh\(observe =>[\s\S]*?Matches\(material, observe\(\)\)[\s\S]*?bool Exact\(\)[\s\S]*?_ = observe\(\);[\s\S]*?material.Approval.Matches/);
+    assert.match(review, /receipt = uncertain;\s*receipt = publish\(issuer, owned, exactProof, Exact\);/);
+    assert.match(review, /if \(result != receipt\) return invoked \? uncertain : refused;[\s\S]*?return receipt == refused \? refused : uncertain;/);
+    assert.match(review, /Same\(reviewed.Baseline, baseline.Binding.Snapshot\)[\s\S]*?Same\(new\(0, reviewed.Source\), new\(0, fresh.Source\)\)/);
+    assert.match(review, /ZeroMemory\(owned\)[\s\S]*?ZeroMemory\(review\)/);
+    assert.match(registered, /PublishReviewedMigration\([\s\S]*?CefMigrationApprovalLease.RequireService\(\);[\s\S]*?token.VerifiedMigrationOwner\(\)[\s\S]*?new CefMigrationReviewPublication\(\).Run[\s\S]*?inspect => WithMigrationObservations\(token, Current, inspect\)[\s\S]*?new CefMigrationApprovalPublisher\(\).PublishInstalled\(/);
+    assert.doesNotMatch(review, /File\.|Registry\.|await |Task.Run\(/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationReviewPublication/);
+    assert.doesNotMatch(protocol, /PublishReviewedMigration/);
+});
+
+test('dormant broker review pipeline derives approval generation and opens fresh publication custody', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const start = broker.indexOf('private async Task<CefMigrationApprovalPublicationResult> ReviewAndPublishRegisteredMigrationAsync(');
+    const end = broker.indexOf('private async Task<bool> ReadRegisteredMigrationBaselineAsync(', start);
+    assert.ok(start >= 0 && end > start);
+    const pipeline = broker.slice(start, end);
+    assert.match(pipeline, /Interlocked.CompareExchange\(ref migrationReviewRunning, 1, 0\)/);
+    assert.match(pipeline, /owned = candidate.ToArray\(\);[\s\S]*?request.MatchesPayload\(owned\)/);
+    assert.match(pipeline, /generation = authority.MigrationApprovalGeneration;[\s\S]*?profile.ExportMigrationReview\(token, generation, request, owned, Current, cancellation\);[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?await RunRegisteredMigrationReviewAsync/);
+    assert.match(pipeline, /if \(proof is null\) return refused;[\s\S]*?await serial.WaitAsync\(cancellation\)[\s\S]*?ReferenceEquals\(authenticatedGeneration, authority\)[\s\S]*?CefRegisteredProfileLease.OpenInstalled[\s\S]*?result = uncertain;[\s\S]*?profile.PublishReviewedMigration/);
+    assert.match(pipeline, /if \(result == uncertain && ReferenceEquals\(authenticatedGeneration, authority\)\)[\s\S]*?ClearAuthenticatedOwner\(\)/);
+    assert.match(pipeline, /ZeroMemory\(owned\)[\s\S]*?ZeroMemory\(package\)[\s\S]*?Interlocked.Exchange\(ref migrationReviewRunning, 0\)/);
+    assert.equal((broker.match(/ReviewAndPublishRegisteredMigrationAsync\(/g) ?? []).length, 1);
+    assert.doesNotMatch(protocol, /ReviewAndPublishRegisteredMigrationAsync|PublishReviewedMigration|ExportMigrationReview/);
 });

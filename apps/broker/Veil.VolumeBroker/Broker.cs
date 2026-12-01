@@ -8,6 +8,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
 {
     private readonly CefBrokerOperationGate serial = new();
     private int unlockFailures;
+    private int migrationReviewRunning;
     private object? unlockOwner;
     private ClientIdentity? authenticatedOwner;
     private CefAuthenticatedGeneration? authenticatedGeneration;
@@ -716,7 +717,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             !diagnosticRelock.Pending && !diagnosticSession.Occupied && pendingCefChild is null &&
             completedPreflight is null && unresolvedCefStops.Count == 0 &&
             ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration) &&
-            authenticatedOwner == expectedOwner && !cancellation.IsCancellationRequested;
+            authenticatedOwner == expectedOwner &&
+            authenticatedGeneration?.MigrationApprovalGeneration == reviewGeneration && !cancellation.IsCancellationRequested;
         bool RetainedCurrent()
         {
             // This callback is also sampled off gate: never read mutable broker fields here.
@@ -741,6 +743,98 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                 authorizedAdministrator, administratorAuthorized, cancellation).ConfigureAwait(false);
         }
         finally { retained?.Dispose(); }
+    }
+
+    // End-to-end dormant bridge for a future separately authenticated caller.
+    // No caller-supplied approval generation, no thread-bound lease over await.
+    private async Task<CefMigrationApprovalPublicationResult> ReviewAndPublishRegisteredMigrationAsync(
+        object expectedGeneration, Veil.Shared.CefMigrationWireRequest request, ReadOnlyMemory<byte> candidate,
+        SafeProcessHandle authorizedAdministrator, Func<bool> administratorAuthorized, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(administratorAuthorized);
+        var refused = CefMigrationApprovalPublicationResult.Refused;
+        var uncertain = CefMigrationApprovalPublicationResult.PublicationUncertain;
+        if (candidate.Length is <= 0 or > Veil.Shared.CefMigrationWireRequest.MaximumPayloadBytes ||
+            cancellation.IsCancellationRequested || Interlocked.CompareExchange(ref migrationReviewRunning, 1, 0) != 0)
+            return refused;
+        byte[]? owned = null, package = null;
+        var result = refused;
+        try
+        {
+            owned = candidate.ToArray();
+            if (!request.MatchesPayload(owned)) return refused;
+            ClientIdentity owner;
+            Guid generation;
+            CefAuthenticatedGeneration authority;
+            bool IdleOwner() => !cancellation.IsCancellationRequested && !config.Development &&
+                !diagnosticRelock.Pending && !diagnosticSession.Occupied && pendingCefChild is null &&
+                completedPreflight is null && unresolvedCefStops.Count == 0 &&
+                !CefMigrationReviewerLaunchScope.SessionOccupied &&
+                ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration) &&
+                administratorAuthorized() && ReferenceEquals(unlockOwner, expectedGeneration) &&
+                !cancellation.IsCancellationRequested;
+            await serial.WaitAsync(cancellation).ConfigureAwait(false);
+            try
+            {
+                if (!IdleOwner() || authenticatedOwner is not { } currentOwner ||
+                    authenticatedGeneration is not { } currentAuthority ||
+                    authenticatedOwnerHandle is not { } ownerHandle) return refused;
+                owner = currentOwner;
+                authority = currentAuthority;
+                generation = authority.MigrationApprovalGeneration;
+                bool Current() => IdleOwner() && ReferenceEquals(authenticatedGeneration, authority) &&
+                    authenticatedOwner == owner;
+                using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
+                using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
+                    config.PipeName, backend.Status, Current);
+                package = profile.ExportMigrationReview(token, generation, request, owned, Current, cancellation);
+                if (package is null || !Current()) return refused;
+            }
+            finally { serial.Release(); }
+
+            var proof = await RunRegisteredMigrationReviewAsync(expectedGeneration, owner, generation, package!,
+                authorizedAdministrator, administratorAuthorized, cancellation).ConfigureAwait(false);
+            if (proof is null) return refused;
+            await serial.WaitAsync(cancellation).ConfigureAwait(false);
+            try
+            {
+                bool Current() => IdleOwner() && ReferenceEquals(authenticatedGeneration, authority) &&
+                    authenticatedOwner == owner && authority.MigrationApprovalGeneration == generation;
+                if (!Current() || authenticatedOwnerHandle is not { } ownerHandle) return refused;
+                try
+                {
+                    using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
+                    using var profile = CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
+                        config.PipeName, backend.Status, Current);
+                    // Once publication starts, an unexpected exception or
+                    // disposal failure must not be represented as a clean refusal.
+                    result = uncertain;
+                    result = profile.PublishReviewedMigration(token, generation, request, owned, package!, proof,
+                        Current, cancellation);
+                }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    if (result != refused) result = uncertain;
+                }
+                if (result == uncertain && ReferenceEquals(authenticatedGeneration, authority))
+                {
+                    try { ClearAuthenticatedOwner(); }
+                    catch (Exception error) when (error is not OutOfMemoryException)
+                    { log.Write("cef-review-publication-cleanup-refused", new { type = error.GetType().Name }); }
+                }
+                return result;
+            }
+            finally { serial.Release(); }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        { return result == refused ? refused : uncertain; }
+        finally
+        {
+            if (owned is not null) CryptographicOperations.ZeroMemory(owned);
+            if (package is not null) CryptographicOperations.ZeroMemory(package);
+            Interlocked.Exchange(ref migrationReviewRunning, 0);
+        }
     }
 
     // Dormant read-only bridge. Keep the exact owner generation serialized

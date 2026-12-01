@@ -374,6 +374,31 @@ internal sealed class CefRegisteredProfileLease : IDisposable
         }
     }
 
+    // Dormant synchronous final publication. The caller opens a NEW
+    // registered profile/token scope after the independent review, under
+    // the broker serialization boundary. No reviewer wait under these leases.
+    internal CefMigrationApprovalPublicationResult PublishReviewedMigration(
+        CefProcessTokenObserver.LaunchTokenLease token, Guid generation,
+        CefMigrationWireRequest request, ReadOnlyMemory<byte> candidate, ReadOnlyMemory<byte> package,
+        CefMigrationReviewSignature proof, Func<bool> transactionCurrent,
+        CancellationToken cancellation = default)
+    {
+        try
+        {
+            CefMigrationApprovalLease.RequireService();
+            bool Current() => !cancellation.IsCancellationRequested && transactionCurrent() &&
+                !cancellation.IsCancellationRequested;
+            var owner = token.VerifiedMigrationOwner();
+            return new CefMigrationReviewPublication().Run(request, candidate, package, proof,
+                owner, generation, Current,
+                inspect => WithMigrationObservations(token, Current, inspect),
+                (issuer, payload, signed, exact) => new CefMigrationApprovalPublisher().PublishInstalled(
+                    issuer, request, payload.Span, owner, generation, signed.Approval,
+                    signed.Signature, signed.PublicKey, exact, cancellation), cancellation);
+        }
+        finally { retired = true; }
+    }
+
     // Detached, read-only evidence export. The registered profile and
     // root remain operation-local; no key or registration bytes escape.
     internal CefLibraryRecoveryReviewExport? ExportLibraryRecoveryReview(

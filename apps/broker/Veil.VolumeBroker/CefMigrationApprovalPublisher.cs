@@ -10,8 +10,6 @@ using Veil.Desktop;
 
 namespace Veil.VolumeBroker;
 
-internal enum CefMigrationApprovalPublicationResult { Refused, Published, PublicationUncertain }
-
 // Dormant protected publisher. Trusted callers must retain the independent
 // reviewer/source and the exact owner generation through publication. No
 // installed command, desktop callback, cleanup or replacement is provided.
