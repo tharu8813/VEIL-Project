@@ -98,5 +98,58 @@ internal static class CefMigrationRecoveryResumeSignerTests
                 _ => true, default, clock) is null, "Resumption signer replay: " + mode);
         }
         Console.WriteLine("PASS: explicit resumption signer and verifier round trip (21 scenarios)");
+        foreach (string mode in new[] { "persist-valid", "bad-signature", "wrong-request", "writer-refused",
+            "writer-uncertain", "writer-throws", "authority-loss", "proof-change", "pin-change", "expiry-after",
+            "mutated-copy" })
+        {
+            var clock = new Clock(now);
+            bool live = true, changed = false, rotated = false;
+            var session = CefMigrationRecoveryResumeSession.Begin(owner, generation, store,
+                () => prior, () => pin, () => true, clock)
+                ?? throw new InvalidOperationException("Intent session unavailable.");
+            var signed = new CefMigrationRecoveryResumeSigner().Sign(session.CopyReviewPackage(), store,
+                generation, signer, () => pin, () => true, _ => true, default, clock)
+                ?? throw new InvalidOperationException("Intent signature unavailable.");
+            if (mode == "bad-signature") signed.Signature[0] ^= 1;
+            if (mode == "wrong-request") signed.Request[72] ^= 1;
+            int writes = 0;
+            Func<bool>? retained = null;
+            CefMigrationRecoveryConsumptionResult Write(CefMigrationRecoveryResumeIntent intent, Func<bool> guard)
+            {
+                writes++;
+                retained = guard;
+                Check(guard(), "Intent guard unavailable.");
+                var copy = CefMigrationRecoveryResumeIntent.Parse(intent.CopyRecord());
+                Check(copy.Review.CopyRecord().SequenceEqual(session.CopyReviewPackage()) &&
+                    copy.CopySignature().SequenceEqual(signed.Signature) &&
+                    copy.CopyPublicKey().SequenceEqual(key), "Intent exact proof mismatch.");
+                if (mode == "mutated-copy")
+                {
+                    intent.CopyRecord().AsSpan().Clear();
+                    Check(intent.CopyRecord().SequenceEqual(copy.CopyRecord()), "Intent copy was mutable.");
+                }
+                if (mode == "writer-refused") return CefMigrationRecoveryConsumptionResult.Refused;
+                if (mode == "writer-uncertain") return CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
+                if (mode == "writer-throws") throw new IOException("Ambiguous fixture write.");
+                if (mode == "authority-loss") live = false;
+                if (mode == "proof-change") changed = true;
+                if (mode == "pin-change") rotated = true;
+                if (mode == "expiry-after") clock.Now = now.AddMinutes(2);
+                return CefMigrationRecoveryConsumptionResult.Consumed;
+            }
+            var expected = mode is "persist-valid" or "mutated-copy" ? CefMigrationRecoveryConsumptionResult.Consumed :
+                mode is "bad-signature" or "wrong-request" or "writer-refused" ? CefMigrationRecoveryConsumptionResult.Refused :
+                CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;
+            var result = session.RecordOnce(owner, generation, signed.Request, signed.Signature, signed.PublicKey,
+                () => changed ? different : prior, () => rotated ? new byte[32] : pin, () => live, Write);
+            Check(result == expected, "Intent receipt: " + mode);
+            Check(writes == (mode is "bad-signature" or "wrong-request" ? 0 : 1), "Intent writer count: " + mode);
+            Check(retained is null || !retained(), "Intent guard escaped its lifetime.");
+            Check(session.RecordOnce(owner, generation, signed.Request, signed.Signature, signed.PublicKey,
+                () => prior, () => pin, () => true, Write) == CefMigrationRecoveryConsumptionResult.Refused,
+                "Intent replay: " + mode);
+        }
+        Console.WriteLine("PASS: guarded resumption intent persistence (11 scenarios)");
+
     }
 }
