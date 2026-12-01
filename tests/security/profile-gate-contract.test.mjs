@@ -3061,7 +3061,8 @@ test('independent reviewer launch scope retains actual process and cancels on cu
     assert.match(launch, /finally\s*\{\s*if \(owned is not null\) CryptographicOperations.ZeroMemory\(owned\);[\s\S]*?drained = Drain\(\);[\s\S]*?running = false;[\s\S]*?finally\s*\{\s*stop.Cancel\(\);\s*await watcher.ConfigureAwait\(false\);\s*\}/);
     assert.match(launch, /"Veil.MigrationReviewer.exe", "Veil.MigrationReviewer.dll",[\s\S]*?"Veil.VolumeBroker.dll", "Veil.MigrationReviewer.deps.json", "Veil.MigrationReviewer.runtimeconfig.json"[\s\S]*?AdminOnlyFile.RequireProtectedExecutable\(path\)[\s\S]*?FileMode.Open, FileAccess.Read, FileShare.Read[\s\S]*?Native.RequireCanonicalSingleLinkImage/);
     assert.doesNotMatch(lifetime + launch, /Process.Start\(|CreateProcessAsUser|LogonUser|TerminateProcess|File.Write|PublishInstalled/);
-    assert.doesNotMatch(broker + protocol, /CefMigrationReviewerLifetime|RunSessionInstalledAsync/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationReviewerLifetime/);
+    assert.doesNotMatch(protocol, /RunSessionInstalledAsync/);
 });
 
 test('reviewer administrator group check uses query-only token and rejects disabled or deny-only SID', async () => {
@@ -3127,7 +3128,8 @@ test('fixed reviewer creation retains native escrow and requires verified comple
     assert.match(completion, /"VEILMRD1"u8[\s\S]*?channel.WriteAsync\(Record.ToArray\(\), cancellation\)[\s\S]*?cancellation.ThrowIfCancellationRequested\(\);[\s\S]*?new byte\[9\][\s\S]*?channel.IsMessageComplete[\s\S]*?used == 8 && frame.AsSpan\(0, used\).SequenceEqual\(Record\) && current\(\)/);
     assert.match(fixture, /CreateRetainedReviewerFixture\(image, reviewEnvironment, reviewCustody,[\s\S]*?reviewCustody.VerifyRetainedRoot[\s\S]*?reviewCustody.TryDrainAndRelease\(5000\)[\s\S]*?reviewCustody.TakeVerified\(\)[\s\S]*?reviewer.ResumeRetainedRoot\(retained!\)[\s\S]*?reviewer.WaitForNaturalJobExit\(5000\)[\s\S]*?reviewer.TerminateAndDrain\(5000\)/);
     assert.doesNotMatch(launch, /launchAuthorizedReviewer|Func<SafeAccessTokenHandle|Process.Start\(|LogonUser|PublishInstalled/);
-    assert.doesNotMatch(broker + protocol, /CreateRetainedReviewerRoot|CreateSuspendedReviewer|RunSessionInstalledAsync|CefMigrationReviewCompletion/);
+    assert.doesNotMatch(broker + protocol, /CreateRetainedReviewerRoot|CreateSuspendedReviewer|CefMigrationReviewCompletion/);
+    assert.doesNotMatch(protocol, /RunSessionInstalledAsync/);
 });
 
 test('installed review scope has exclusive process-wide custody and verified release', async () => {
@@ -3141,9 +3143,9 @@ test('installed review scope has exclusive process-wide custody and verified rel
     assert.match(launch, /private static readonly CefMigrationReviewSessionSlot<CefMigrationReviewerLaunchScope> sessions = new\(\);/);
     assert.match(launch, /private CefMigrationReviewerLaunchScope\(\) \{ \}/);
     assert.match(launch, /private async Task<CefMigrationReviewSignature\?> RunInstalledAsync/);
-    assert.match(launch, /sessions.TryStart\(scope\);[\s\S]*?if \(ticket is null\) return null;[\s\S]*?await scope.RunInstalledAsync[\s\S]*?drained = !scope.CleanupPending;[\s\S]*?finally[\s\S]*?sessions.CompleteRun\(ticket, drained\)/);
+    assert.match(launch, /sessions.TryStartUnderGateAsync\(serial, scope, admissionCurrent, cancellation\).ConfigureAwait\(false\);[\s\S]*?if \(ticket is null\) return null;[\s\S]*?await scope.RunInstalledAsync[\s\S]*?drained = !scope.CleanupPending;[\s\S]*?finally[\s\S]*?sessions.CompleteRun\(ticket, drained\)/);
     assert.match(launch, /TryDrainPendingInstalled\(\)[\s\S]*?RequireService\(\);[\s\S]*?sessions.TryStartDrain\(out var ticket\)[\s\S]*?ticket.Scope.TryDrainAfterRun\(\) && !ticket.Scope.CleanupPending;[\s\S]*?finally \{ sessions.Complete\(ticket, drained\); \}/);
-    assert.doesNotMatch(broker + protocol, /RunSessionInstalledAsync/);
+    assert.doesNotMatch(protocol, /RunSessionInstalledAsync/);
 });
 
 test('broker review revocation and drain are wired without activating review IPC', async () => {
@@ -3154,7 +3156,7 @@ test('broker review revocation and drain are wired without activating review IPC
     assert.match(slot, /internal void Revoke\(\)[\s\S]*?if \(retained is not null\) revoked = true;/);
     assert.match(slot, /CompleteRun\(Ticket ticket, bool drained\)[\s\S]*?lock \(gate\)[\s\S]*?return Complete\(ticket, drained\) && drained && current;/);
     assert.match(launch, /bool Current\(\) => sessions.Current\(ticket\) && ownerCurrent\(\) && sessions.Current\(ticket\);/);
-    assert.match(launch, /accepted = sessions.CompleteRun\(ticket, drained\);[\s\S]*?return accepted && !cancellation.IsCancellationRequested \? signature : null;/);
+    assert.match(launch, /accepted = sessions.CompleteRun\(ticket, drained\) && current;[\s\S]*?return accepted && !cancellation.IsCancellationRequested \? signature : null;/);
     assert.match(broker, /private void ClearAuthenticatedOwner\(\)[\s\S]*?RevokeSessionInstalled\(\);[\s\S]*?authenticatedGeneration\?\.Revoke\(\)/);
     assert.match(broker, /private void RetryUnresolvedCefStops\(\)\s*\{\s*RetryReviewSession\(\);/);
     assert.equal((broker.match(/if \(CefMigrationReviewerLaunchScope\.SessionOccupied &&\s*request\.Command is BrokerCommand\.Lock or BrokerCommand\.Detach or BrokerCommand\.Unlock or BrokerCommand\.StageCefChild/g) ?? []).length, 2);
@@ -3162,5 +3164,19 @@ test('broker review revocation and drain are wired without activating review IPC
     assert.match(broker, /SessionOccupied\)\s*throw new InvalidOperationException\("CEF reviewer lifetime remains unconfirmed; crash relock deferred\."\)/);
     assert.match(broker, /completedPreflight is null &&\s*!CefMigrationReviewerLaunchScope\.SessionOccupied,/);
     assert.doesNotMatch(protocol, /CefMigrationReviewerLaunchScope|RunSessionInstalledAsync|TryDrainPendingInstalled/);
-    assert.doesNotMatch(broker, /RunSessionInstalledAsync/);
+    assert.equal((broker.match(/RunSessionInstalledAsync\(/g) ?? []).length, 1);
+});
+
+
+test('review admission and final acceptance share broker serialization without holding it through review', async () => {
+    const slot = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewSessionSlot.cs', 'utf8');
+    const launch = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewerLaunchScope.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(slot, /TryStartUnderGateAsync\([\s\S]*?await serial.WaitAsync\(cancellation\)[\s\S]*?Occupied \|\| !current\(\)[\s\S]*?return TryStart\(candidate\);[\s\S]*?finally \{ serial.Release\(\); \}/);
+    assert.match(launch, /await sessions.TryStartUnderGateAsync\(serial, scope, admissionCurrent, cancellation\)[\s\S]*?await scope.RunInstalledAsync[\s\S]*?finally[\s\S]*?await serial.WaitAsync\(\)[\s\S]*?finalCurrent\(\)[\s\S]*?sessions.CompleteRun\(ticket, drained\) && current;[\s\S]*?if \(!drained\) cleanupPending\(\);[\s\S]*?finally \{ serial.Release\(\); \}/);
+    assert.match(broker, /private async Task<CefMigrationReviewSignature\?> RunRegisteredMigrationReviewAsync\([\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\) && CandidateAuthorityCurrent\(expectedGeneration\)[\s\S]*?authenticatedOwner == expectedOwner/);
+    assert.match(broker, /retained = Native.OpenForWait\(expectedOwner, ownerHandle\);[\s\S]*?RunSessionInstalledAsync\(serial, expectedOwner,[\s\S]*?UnderGateCurrent\(\) && RetainedCurrent\(\), EnsureCefStopRetry,[\s\S]*?finally \{ retained\?\.Dispose\(\); \}/);
+    assert.equal((broker.match(/RunRegisteredMigrationReviewAsync\(/g) ?? []).length, 1);
+    assert.doesNotMatch(protocol, /RunRegisteredMigrationReviewAsync|TryStartUnderGateAsync/);
 });
