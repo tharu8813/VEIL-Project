@@ -164,12 +164,17 @@ internal static class CefMigrationCompletionReconciliation
     // not simply return the evidence supplied by the signed package.
     internal static CefMigrationCompletionRestartState Classify(CefMigrationCompletionExecutionRecord execution,
         CefMigrationRecoveryResumeIntent intent, CefMigrationRecoveryConsumedRecord original, Guid expectedStore,
-        Func<CefMigrationCompletionRestartEvidence?> observe, Func<byte[]> observePin, Func<bool> current)
+        Func<CefMigrationCompletionRestartEvidence?> observe, Func<byte[]> observePin, Func<bool> current,
+        CefMigrationCompletionExecutionRecord? expectedExecution = null)
     {
         var unresolved = CefMigrationCompletionRestartState.Unresolved;
         try
         {
             if (expectedStore == Guid.Empty || !current()) return unresolved;
+            // A result query for a particular attempt must match every byte
+            // of its marker, not merely the store or the same clean plan.
+            if (expectedExecution is not null && !MatchesExpectedExecution(execution, expectedExecution))
+                return unresolved;
             var review = execution.Review;
             byte[] key = execution.CopyPublicKey(), pin = SHA256.HashData(key);
             if (review.Store != expectedStore ||
@@ -204,6 +209,10 @@ internal static class CefMigrationCompletionReconciliation
         catch (Exception error) when (error is not OutOfMemoryException) { return unresolved; }
     }
 
+    internal static bool MatchesExpectedExecution(CefMigrationCompletionExecutionRecord actual,
+        CefMigrationCompletionExecutionRecord expected) =>
+        CryptographicOperations.FixedTimeEquals(actual.CopyRecord(), expected.CopyRecord());
+
 #if VEIL_CEF_BROKER || VEIL_CEF_PROFILE_ACCESS_TEST
     // All three protected files stay retained through repeated installed
     // observations. Caller retains broker serialization and owner/admin
@@ -212,7 +221,7 @@ internal static class CefMigrationCompletionReconciliation
         CefProcessTokenObserver.LaunchTokenLease token, SafeProcessHandle administratorProcess,
         CefRecoveryAdministratorObservation administrator, Func<bool> ownerCurrent,
         Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default, CefMigrationCompletionExecutionRecord? expectedExecution = null)
     {
         var unresolved = CefMigrationCompletionRestartState.Unresolved;
         try
@@ -231,13 +240,14 @@ internal static class CefMigrationCompletionReconciliation
             using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationRecoveryInstalled(Current);
             var result = unresolved;
             var read = CefMigrationCompletionExecutionFile.InspectExecutionInstalled(Current, (execution, retainedExecution) =>
-                CefMigrationRecoveryResumeIntentFile.InspectIntentInstalled(retainedExecution, (intent, retainedIntent) =>
+                (expectedExecution is null || MatchesExpectedExecution(execution, expectedExecution)) &&
+                retainedExecution() && CefMigrationRecoveryResumeIntentFile.InspectIntentInstalled(retainedExecution, (intent, retainedIntent) =>
                     CefMigrationRecoveryConsumptionFile.InspectInstalled(retainedIntent, (proof, retainedAll) =>
                     {
                         result = Classify(execution, intent, proof, expectedStore,
                             () => CefMigrationJointRecoveryObservation.ReadRestartInstalled(expectedStore, owner, token,
                                 administratorProcess, administrator, retainedAll, administratorCurrent, openProfile,
-                                execution.Review.Observation.Plan, cancellation), trust.ReadTrustedDigest, retainedAll);
+                                execution.Review.Observation.Plan, cancellation), trust.ReadTrustedDigest, retainedAll, expectedExecution);
                         return result != unresolved && retainedAll();
                     }) == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature)
                 == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature);
