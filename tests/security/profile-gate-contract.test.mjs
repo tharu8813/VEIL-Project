@@ -3468,3 +3468,22 @@ test('matched migration recovery uses distinct evidence and independently pinned
     assert.doesNotMatch(broker + protocol, /CefMigrationSignedRecoveryDecision|CefMigrationMatchedRecoveryEvidence/);
     assert.match(fixture, /Unmatched evidence accepted in matched domain[\s\S]*?foreign-challenge[\s\S]*?changed-fresh[\s\S]*?pin-rotation[\s\S]*?late-expiry[\s\S]*?Signed migration recovery decision/);
 });
+
+test('one-use migration recovery review binds installed matched custody and isolated trust', async () => {
+    const session = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewSession.cs', 'utf8');
+    const trust = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryRecoveryReviewerTrust.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationRecoveryReviewSessionTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(trust, /OpenMigrationRecoveryInstalled\(Func<bool> current\)[\s\S]*?RequireSystem\(\);[\s\S]*?AcquireLibraryAnchor\(\)[\s\S]*?OpenCore\(RegistryHive.LocalMachine, "VEIL.CefLibraryMigrationRecoveryTrust", null, RequireSystem, current, writer\)/);
+    assert.match(session, /started = clock.GetTimestamp\(\);\s*expires = clock.GetUtcNow\(\).AddMinutes\(2\);\s*challenge = RandomNumberGenerator.GetBytes/);
+    assert.match(session, /observeMatched\(\) is not \{ \} first[\s\S]*?observeMatched\(\) is not \{ \} second[\s\S]*?FixedTimeEquals\(first.CopyRecord\(\), second.CopyRecord\(\)\)[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)/);
+    assert.match(session, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?owner == expectedOwner && generation == expectedGeneration[\s\S]*?clock.GetElapsedTime\(started\) < TimeSpan.FromMinutes\(2\)/);
+    assert.match(session, /ReadInt64LittleEndian\(exact.AsSpan\(88\)\) > expires.UtcTicks[\s\S]*?withTrust\(observePin =>[\s\S]*?if \(invoked\) \{ repeated = true; return false; \}[\s\S]*?FixedTimeEquals\(pin, fresh\)[\s\S]*?CefMigrationSignedRecoveryDecision.Verify\(exact, signed, key, challenge, reviewed,[\s\S]*?return result && invoked && verified && !repeated && Current\(\)/);
+    assert.match(session, /CefMigrationApprovalLease.RequireService\(\);\s*token.RequireCurrent\(\);\s*if \(token.VerifiedMigrationOwner\(\) != owner\) return false;[\s\S]*?CefRecoveryAdministratorPolicy.RequireSame\(administrator,/);
+    assert.match(session, /BeginInstalled\([\s\S]*?OpenMigrationRecoveryInstalled\(Current\)[\s\S]*?CefMigrationRecoveryReviewSession.Begin[\s\S]*?ReadMatchedInstalled[\s\S]*?trust.ReadTrustedDigest, Current/);
+    assert.match(session, /VerifyInstalled\([\s\S]*?session.VerifyOnce[\s\S]*?ReadMatchedInstalled[\s\S]*?OpenMigrationRecoveryInstalled\(Current\)[\s\S]*?return verify\(trust.ReadTrustedDigest\)/);
+    assert.doesNotMatch(session, /OpenMigrationInstalled\(|RecoveryReviewerTrustLease.OpenInstalled\(|File.Delete|File.Move|ReplaceFlushed|FinalizeLibraryRecovery|SignData\(/);
+    assert.doesNotMatch(broker + protocol, /CefInstalledMigrationRecoveryReviewSession|CefMigrationRecoveryReviewSession/);
+    assert.match(fixture, /wrong-owner[\s\S]*?pin-changed[\s\S]*?trust-double-callback[\s\S]*?Session replay[\s\S]*?Unsafe challenge issued[\s\S]*?Challenge custody/);
+});
