@@ -48,6 +48,10 @@ internal sealed class CefMigrationApprovalLease : IDisposable
         ClientIdentity owner, Guid generation, Func<bool> current)
     {
         RequireService();
+        using var pins = CefMigrationApprovalPublisher.DirectoryPins.Open(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VEIL"), null);
+        if (pins.ObservePublicationEvidence() != CefMigrationPublicationEvidence.ApprovalPresent)
+            throw new UnauthorizedAccessException("Migration publication evidence requires reconciliation.");
         return ClaimCore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "VEIL"), request, owner, generation, current, RequireService, null);
     }

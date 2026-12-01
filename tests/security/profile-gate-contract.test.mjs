@@ -2836,7 +2836,7 @@ test('dormant protected migration approval publisher never replaces or activates
     assert.match(publisher, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?DirectoryPins.Open\(directory, sid\)[\s\S]*?issuer.Issue\(request, candidate, review, cancellation\)/);
     assert.match(publisher, /approval.Matches\(request, owner, generation, DateTimeOffset.UtcNow\)/);
     assert.match(publisher, /FileMode.CreateNew, FileSystemRights.FullControl,\s*FileShare.None[\s\S]*?file.Write\(record\);\s*file.Flush\(flushToDisk: true\);[\s\S]*?CefMigrationApprovalLease.ReadExact\(file, stage/);
-    assert.match(publisher, /Require\(\);\s*\/\/ Only privileged[\s\S]*?publicationAttempted = true;\s*File.Move\(stage, destination, overwrite: false\);[\s\S]*?ReadExact\(published, destination[\s\S]*?Require\(\);/);
+    assert.match(publisher, /publicationAttempted = true;\s*using \(var file = new FileInfo\(stage\).Create[\s\S]*?Require\(\);\s*\/\/ Only privileged[\s\S]*?File.Move\(stage, destination, overwrite: false\);[\s\S]*?ReadExact\(published, destination[\s\S]*?Require\(\);/);
     assert.match(publisher, /publicationAttempted \? CefMigrationApprovalPublicationResult.PublicationUncertain/);
     assert.match(publisher, /FileShare.ReadWrite, IntPtr.Zero,\s*FileMode.Open, 0x02200000[\s\S]*?GetFinalPathNameByHandleW[\s\S]*?FileAttributes.ReparsePoint/);
     assert.match(publisher, /GetAccessRules\(true, true, typeof\(SecurityIdentifier\)\)[\s\S]*?!allowed.Contains\(rule.IdentityReference.Value\)/);
@@ -3350,4 +3350,16 @@ test('owner proposal submission uses separate request and staging receipt domain
     assert.match(wire, /CefMigrationProposalReply\(bool Staged\)[\s\S]*?VEILMPS1[\s\S]*?request.Digest\(\).CopyTo\(bytes, 8\)[\s\S]*?FixedTimeEquals\(bytes.Slice\(8, 32\), request.Digest\(\)\)/);
     assert.equal((broker.match(/AcceptRegisteredMigrationProposalOnceAsync\(/g) ?? []).length, 1);
     assert.doesNotMatch(protocol, /AcceptRegisteredMigrationProposalOnceAsync|SendProposalInstalledAsync|CefMigrationProposalReply/);
+});
+
+
+test('migration restart retains interrupted publication evidence and refuses consumption', async () => {
+    const publisher = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApprovalPublisher.cs', 'utf8');
+    const lease = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationApprovalLease.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefMigrationApprovalWindowsTests.cs', 'utf8');
+    assert.match(publisher, /DirectoryPins.Open\(directory, sid\)[\s\S]*?pins.ObservePublicationEvidence\(\);[\s\S]*?evidence == CefMigrationPublicationEvidence.Interrupted[\s\S]*?return CefMigrationApprovalPublicationResult.PublicationUncertain;[\s\S]*?evidence != CefMigrationPublicationEvidence.Empty[\s\S]*?issuer.Issue/);
+    assert.match(publisher, /ObservePublicationEvidence\(\)[\s\S]*?RequireCurrent\(\);\s*var result = CefMigrationPublicationEvidence.Empty;[\s\S]*?Directory.EnumerateFileSystemEntries\(pins\[\^1\].Path, "library-migration\*",\s*SearchOption.TopDirectoryOnly\)[\s\S]*?CefMigrationPublicationEvidence.Interrupted;[\s\S]*?break;[\s\S]*?CefMigrationPublicationEvidence.ApprovalPresent;[\s\S]*?RequireCurrent\(\);\s*return result;/);
+    assert.match(lease, /ClaimInstalled\([\s\S]*?RequireService\(\);\s*using var pins = CefMigrationApprovalPublisher.DirectoryPins.Open\([\s\S]*?pins.ObservePublicationEvidence\(\) != CefMigrationPublicationEvidence.ApprovalPresent[\s\S]*?throw new UnauthorizedAccessException[\s\S]*?return ClaimCore/);
+    assert.doesNotMatch(publisher + lease, /File.Delete|Directory.Delete|File.Move\([^;]*overwrite: true/);
+    assert.match(fixture, /orphan-stage[\s\S]*?orphan-claim[\s\S]*?unknown-evidence[\s\S]*?approval-with-stage[\s\S]*?Restart evidence classification[\s\S]*?Restart evidence was modified[\s\S]*?New publisher admitted unresolved evidence/);
 });

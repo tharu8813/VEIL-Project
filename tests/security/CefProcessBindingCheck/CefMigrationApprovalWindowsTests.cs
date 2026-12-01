@@ -111,7 +111,8 @@ internal static class CefMigrationApprovalWindowsTests
         byte[] candidate = CefLibraryMigrationPayload.Encode(new(1, source), CefMigrationUrlPolicy.Allowed);
         var request = CefMigrationWireRequest.Create(Guid.NewGuid(), store, 0, 0, anchor.CopyRecord(), candidate);
         foreach (string mode in new[] { "success", "existing", "denied-review", "revoked-review",
-            "cancelled-review", "revoked-stage", "destination-race", "unprotected-directory" })
+            "cancelled-review", "revoked-stage", "destination-race", "unprotected-directory",
+            "orphan-stage", "orphan-claim", "unknown-evidence", "approval-with-stage" })
         {
             string directory = Directory.CreateTempSubdirectory("veil-approval-publisher-").FullName;
             string destination = Path.Combine(directory, "library-migration.approval");
@@ -138,17 +139,51 @@ internal static class CefMigrationApprovalWindowsTests
             }
             try
             {
-                if (mode == "existing") File.WriteAllBytes(destination, [42]);
+                if (mode is "existing" or "approval-with-stage") File.WriteAllBytes(destination, [42]);
+                string? orphan = mode switch
+                {
+                    "orphan-stage" or "approval-with-stage" => Path.Combine(directory, "library-migration-old.stage"),
+                    "orphan-claim" => Path.Combine(directory, "library-migration-old.claim"),
+                    "unknown-evidence" => Path.Combine(directory, "library-migration-unrecognized"),
+                    _ => null
+                };
+                if (orphan is not null) File.WriteAllBytes(orphan, [17]);
                 var result = publisher.PublishFixture(directory, issuer, request, candidate, owner, generation,
                     Review, Current, sid, cancellation.Token);
                 var expected = mode switch
                 {
                     "success" => CefMigrationApprovalPublicationResult.Published,
-                    "destination-race" => CefMigrationApprovalPublicationResult.PublicationUncertain,
+                    "destination-race" or "revoked-stage" or "orphan-stage" or "orphan-claim" or
+                        "unknown-evidence" or "approval-with-stage" => CefMigrationApprovalPublicationResult.PublicationUncertain,
                     _ => CefMigrationApprovalPublicationResult.Refused
                 };
                 Check(result == expected, "Approval publisher outcome: " + mode + " " + result);
-                Check(reviews == (mode is "existing" or "unprotected-directory" ? 0 : 1), "Unexpected approval review.");
+                Check(reviews == (mode is "existing" or "unprotected-directory" or "orphan-stage" or
+                    "orphan-claim" or "unknown-evidence" or "approval-with-stage" ? 0 : 1), "Unexpected approval review.");
+                if (mode != "unprotected-directory")
+                {
+                    using var pins = CefMigrationApprovalPublisher.DirectoryPins.Open(directory, sid);
+                    var evidence = pins.ObservePublicationEvidence();
+                    var expectedEvidence = mode switch
+                    {
+                        "success" or "existing" => CefMigrationPublicationEvidence.ApprovalPresent,
+                        "revoked-stage" or "destination-race" or "orphan-stage" or "orphan-claim" or
+                            "unknown-evidence" or "approval-with-stage" => CefMigrationPublicationEvidence.Interrupted,
+                        _ => CefMigrationPublicationEvidence.Empty
+                    };
+                    Check(evidence == expectedEvidence, "Restart evidence classification: " + mode);
+                }
+                if (orphan is not null)
+                    Check(File.ReadAllBytes(orphan).SequenceEqual(new byte[] { 17 }), "Restart evidence was modified.");
+                if (mode is "revoked-stage" or "destination-race" or "orphan-stage" or "orphan-claim" or
+                    "unknown-evidence" or "approval-with-stage")
+                {
+                    var freshIssuer = new CefMigrationApprovalIssuer(owner, Guid.NewGuid(), () => true, () => baseline, () => source);
+                    Check(new CefMigrationApprovalPublisher().PublishFixture(directory, freshIssuer, request, candidate,
+                        owner, Guid.NewGuid(), _ => throw new InvalidOperationException("Restart must not review"),
+                        () => true, sid) == CefMigrationApprovalPublicationResult.PublicationUncertain,
+                        "New publisher admitted unresolved evidence.");
+                }
                 if (mode == "success")
                 {
                     var approval = CefMigrationApproval.Parse(File.ReadAllBytes(destination));
@@ -164,7 +199,7 @@ internal static class CefMigrationApprovalWindowsTests
                     });
                     Check(!Directory.EnumerateFiles(directory, "*.stage").Any(), "Published stage remained.");
                 }
-                else if (mode is "existing" or "destination-race")
+                else if (mode is "existing" or "destination-race" or "approval-with-stage")
                     Check(File.ReadAllBytes(destination).SequenceEqual(new byte[] { 42 }), "Existing approval overwritten.");
                 else Check(!File.Exists(destination), "Refused review exposed approval.");
                 Check(publisher.PublishFixture(directory, issuer, request, candidate, owner, generation,
@@ -176,6 +211,6 @@ internal static class CefMigrationApprovalWindowsTests
                 Directory.Delete(directory);
             }
         }
-        Console.WriteLine("PASS: protected approval publication and existing claim compatibility (8 scenarios)");
+        Console.WriteLine("PASS: protected approval publication and existing claim compatibility (12 scenarios; restart evidence quarantine)");
     }
 }

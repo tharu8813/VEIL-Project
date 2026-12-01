@@ -13,6 +13,8 @@ namespace Veil.VolumeBroker;
 // Dormant protected publisher. Trusted callers must retain the independent
 // reviewer/source and the exact owner generation through publication. No
 // installed command, desktop callback, cleanup or replacement is provided.
+internal enum CefMigrationPublicationEvidence { Empty, ApprovalPresent, Interrupted }
+
 internal sealed class CefMigrationApprovalPublisher
 {
     private int attempted;
@@ -78,8 +80,13 @@ internal sealed class CefMigrationApprovalPublisher
             if (!Current()) return CefMigrationApprovalPublicationResult.Refused;
             using var pins = DirectoryPins.Open(directory, sid);
             string destination = Path.Combine(directory, "library-migration.approval");
-            // File.Move below also refuses a directory, hidden or existing entry.
-            if (File.Exists(destination) || Directory.Exists(destination)) return CefMigrationApprovalPublicationResult.Refused;
+            // Existing durable evidence survives broker restart. Do not
+            // discard, repair, reuse or overwrite it in a new publication.
+            var evidence = pins.ObservePublicationEvidence();
+            if (evidence == CefMigrationPublicationEvidence.Interrupted)
+                return CefMigrationApprovalPublicationResult.PublicationUncertain;
+            if (evidence != CefMigrationPublicationEvidence.Empty)
+                return CefMigrationApprovalPublicationResult.Refused;
             var approval = signed is null ? issuer.Issue(request, candidate, review, cancellation) :
                 issuer.IssueSigned(request, candidate, signed, cancellation);
             if (approval is null) return CefMigrationApprovalPublicationResult.Refused;
@@ -101,6 +108,9 @@ internal sealed class CefMigrationApprovalPublisher
             string extra = sid is null || sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;;FA;;;" + sid.Value + ")";
             security.SetSecurityDescriptorSddlForm("O:" + (sid?.Value ?? "BA") + "D:P(A;;FA;;;SY)(A;;FA;;;BA)" + extra,
                 AccessControlSections.Owner | AccessControlSections.Access);
+            // Creation itself can leave a partial durable stage. From
+            // this point an exception is not a clean refusal.
+            publicationAttempted = true;
             using (var file = new FileInfo(stage).Create(FileMode.CreateNew, FileSystemRights.FullControl,
                 FileShare.None, 4096, FileOptions.None, security))
             {
@@ -114,7 +124,6 @@ internal sealed class CefMigrationApprovalPublisher
             Require();
             // Only privileged directory writers can race this path-based
             // rename. No replacement or cleanup, even after interruption.
-            publicationAttempted = true;
             File.Move(stage, destination, overwrite: false);
             using var published = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (!CefMigrationApprovalLease.ReadExact(published, destination, record.Length, sid).AsSpan().SequenceEqual(record))
@@ -133,7 +142,7 @@ internal sealed class CefMigrationApprovalPublisher
 
     // Pin every ancestor against rename/delete. The leaf must be writable
     // only by the privileged identities (or the disposable fixture SID).
-    private sealed class DirectoryPins(SecurityIdentifier? sid) : IDisposable
+    internal sealed class DirectoryPins(SecurityIdentifier? sid) : IDisposable
     {
         private readonly List<(string Path, SafeFileHandle Handle)> pins = new();
 
@@ -186,6 +195,28 @@ internal sealed class CefMigrationApprovalPublisher
                 if (rule.AccessControlType == AccessControlType.Allow && (rule.FileSystemRights & changes) != 0 &&
                     !allowed.Contains(rule.IdentityReference.Value))
                     throw new UnauthorizedAccessException("Approval directory is not protected.");
+        }
+
+        // A reserved-name entry of any kind (including a directory,
+        // partial stage, claim or unexpected suffix) is quarantine evidence.
+        // An approval alone still needs full ACL/record/owner validation.
+        internal CefMigrationPublicationEvidence ObservePublicationEvidence()
+        {
+            RequireCurrent();
+            var result = CefMigrationPublicationEvidence.Empty;
+            foreach (string path in Directory.EnumerateFileSystemEntries(pins[^1].Path, "library-migration*",
+                SearchOption.TopDirectoryOnly))
+            {
+                if (result != CefMigrationPublicationEvidence.Empty ||
+                    !string.Equals(Path.GetFileName(path), "library-migration.approval", StringComparison.OrdinalIgnoreCase))
+                {
+                    result = CefMigrationPublicationEvidence.Interrupted;
+                    break;
+                }
+                result = CefMigrationPublicationEvidence.ApprovalPresent;
+            }
+            RequireCurrent();
+            return result;
         }
 
         public void Dispose()
