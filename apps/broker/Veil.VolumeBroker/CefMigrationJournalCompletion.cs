@@ -86,14 +86,25 @@ internal sealed class CefMigrationJournalCompletion
             // Reopen the exact marker under a retained read-only scope.
             // Continuous external writer exclusion covers the handle handoff.
             // The old armed guard is no longer used after journal mutation.
-            bool entered = false, active = true;
+            bool entered = false, active = true, scopeViolation = false;
             try
             {
                 bool retained = inspectMarker((record, markerCurrent) =>
                 {
-                    if (!active || entered || Environment.CurrentManagedThreadId != thread) return false;
+                    if (!active || entered || Environment.CurrentManagedThreadId != thread)
+                    {
+                        scopeViolation = true;
+                        return false;
+                    }
                     entered = true;
-                    bool Retained() => active && Current() && markerCurrent() && Current();
+                    bool retainedFailed = false;
+                    bool Retained()
+                    {
+                        if (!active || scopeViolation || retainedFailed || Environment.CurrentManagedThreadId != thread) return false;
+                        if (Current() && markerCurrent() && Current()) return true;
+                        retainedFailed = true;
+                        return false;
+                    }
                     if (!Retained() || !CryptographicOperations.FixedTimeEquals(marker, record.CopyRecord()) ||
                         !SameArmed() || !JournalMatches(plan.BeforeJournal) || !Retained()) return false;
                     journalAttempted = true;
@@ -104,7 +115,7 @@ internal sealed class CefMigrationJournalCompletion
                         JournalMatches(plan.AfterJournal) && Retained();
                     return finished;
                 });
-                if (retained && finished && journalAttempted && Current())
+                if (retained && !scopeViolation && finished && journalAttempted && Current())
                     return CefLibraryRecoveryFinalizationResult.Finalized;
             }
             finally { active = false; }
