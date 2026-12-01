@@ -55,14 +55,33 @@ internal sealed class CefMigrationJournalCompletion
                 bytes.AsSpan().SequenceEqual(storage.ReadJournal()) &&
                 plan.Anchor.AsSpan().SequenceEqual(storage.ReadAnchor().CopyRecord());
 
+            // A full projection authenticates the original claim and both
+            // journal states. Subsequent guards reauthenticate the real
+            // armed chain and compare its exact fingerprint (anchor,
+            // journal, namespace and every generation's encoded digest).
+            // No cached bytes can substitute for a live storage read.
+            CefMigrationTransactionMatch.CompletionPlan? authenticatedPlan = null;
             CefMigrationCompletionObservation? Observe()
             {
                 if (!Current() || !JournalMatches(plan.BeforeJournal)) return null;
-                var actual = CefMigrationTransactionMatch.PlanCompletion(claim, key, store, root, storage, Current);
-                if (actual is null || !JournalMatches(plan.BeforeJournal) || !Current()) return null;
-                var library = CefLibraryRecoveryReviewExport.Create(new CefLibraryRecoveryEvidence(store,
-                    CefLibraryRecoveryDisposition.ArmedAnchored, actual.ArmedFingerprint), registered);
-                return new(CefMigrationMatchedRecoveryEvidence.Create(migration, library), actual);
+                if (authenticatedPlan is null)
+                {
+                    var actual = CefMigrationTransactionMatch.PlanCompletion(claim, key, store, root, storage, Current);
+                    if (actual is null || !JournalMatches(plan.BeforeJournal) || !Current()) return null;
+                    var library = CefLibraryRecoveryReviewExport.Create(new CefLibraryRecoveryEvidence(store,
+                        CefLibraryRecoveryDisposition.ArmedAnchored, actual.ArmedFingerprint), registered);
+                    var observation = new CefMigrationCompletionObservation(CefMigrationMatchedRecoveryEvidence.Create(migration, library), actual);
+                    if (!CryptographicOperations.FixedTimeEquals(expected,
+                        CefMigrationCompletionAuthorization.DigestPlan(observation, store))) return null;
+                    authenticatedPlan = actual;
+                    return observation;
+                }
+                var evidence = CefLibraryRecoveryInspector.Inspect(key, store, root, storage, Current);
+                if (evidence?.Disposition != CefLibraryRecoveryDisposition.ArmedAnchored ||
+                    !CryptographicOperations.FixedTimeEquals(authenticatedPlan.ArmedFingerprint, evidence.CopyFingerprint()) ||
+                    !JournalMatches(plan.BeforeJournal) || !Current()) return null;
+                return new(CefMigrationMatchedRecoveryEvidence.Create(migration,
+                    CefLibraryRecoveryReviewExport.Create(evidence, registered)), authenticatedPlan);
             }
             bool SameArmed() => Observe() is { } actual &&
                 CryptographicOperations.FixedTimeEquals(expected,
