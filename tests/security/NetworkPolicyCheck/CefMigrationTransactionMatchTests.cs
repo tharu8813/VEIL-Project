@@ -512,6 +512,49 @@ internal static class CefMigrationTransactionMatchTests
         }
         Console.WriteLine("PASS: bounded exact completion result report (19 scenarios)");
 
+        foreach (string mode in new[] { "query-valid", "query-other-marker", "query-replay", "query-short",
+            "query-trailing", "query-domain", "query-zero-challenge", "query-zero-digest", "query-copy" })
+        {
+            var query = CefMigrationCompletionResultQuery.Create(executionRecord);
+            var next = CefMigrationCompletionResultQuery.Create(executionRecord);
+            Check(!query.CopyChallenge().SequenceEqual(next.CopyChallenge()), "Result query reused challenge.");
+            byte[] frame = query.CopyRecord();
+            if (mode == "query-short") frame = frame[..^1];
+            if (mode == "query-trailing") frame = [..frame, 0];
+            if (mode == "query-domain") frame[0] ^= 1;
+            if (mode == "query-zero-challenge") frame.AsSpan(8, 32).Clear();
+            if (mode == "query-zero-digest") frame.AsSpan(40, 32).Clear();
+            bool malformed = mode is "query-short" or "query-trailing" or "query-domain" or
+                "query-zero-challenge" or "query-zero-digest";
+            try
+            {
+                var parsed = CefMigrationCompletionResultQuery.Parse(frame);
+                Check(!malformed && parsed.Matches(executionRecord), "Invalid query accepted: " + mode);
+                if (mode == "query-copy") { frame.AsSpan().Clear(); parsed.CopyRecord().AsSpan().Clear(); }
+                var expected = executionRecord;
+                if (mode == "query-other-marker")
+                {
+                    byte[] otherSignature = historicalSignature.ToArray(); otherSignature[0] ^= 1;
+                    expected = CefMigrationCompletionExecutionRecord.Create(historicalSession.CopyReviewPackage(), otherSignature, key);
+                    Check(!parsed.Matches(expected), "Wrong execution matched query.");
+                }
+                var report = CefMigrationCompletionResultReport.Observe(executionRecord,
+                    mode == "query-replay" ? next.CopyChallenge() : parsed.CopyChallenge(),
+                    () => CefMigrationCompletionRestartState.CleanObserved, () => true)!;
+                bool refused = mode is "query-other-marker" or "query-replay";
+                try
+                {
+                    var result = parsed.ParseResponse(report.CopyRecord(), expected);
+                    Check(!refused && result.State == CefMigrationCompletionRestartState.CleanObserved,
+                        "Unexpected result response admitted: " + mode);
+                }
+                catch (InvalidDataException) { Check(refused, "Valid response rejected: " + mode); }
+            }
+            catch (InvalidDataException) { Check(malformed, "Valid query rejected: " + mode); }
+        }
+        Console.WriteLine("PASS: exact fresh completion result query (9 scenarios)");
+
+
 
         int genericAuthorityChecks = 0;
         foreach (bool retainedNativeMarkerCustody in new[] { false, true })
