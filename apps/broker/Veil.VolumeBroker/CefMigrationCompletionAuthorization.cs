@@ -15,14 +15,15 @@ internal sealed class CefMigrationCompletionAuthorization
     internal const int Size = 144;
     private readonly ClientIdentity owner;
     private readonly Guid generation, store;
-    private readonly byte[] request, pin, intentDigest, planDigest;
+    private readonly byte[] request, pin, intentDigest, planDigest, reviewPackage;
     private readonly TimeProvider clock;
     private readonly long started;
     private readonly DateTimeOffset expires;
     private int attempted;
 
     private CefMigrationCompletionAuthorization(ClientIdentity owner, Guid generation, Guid store,
-        byte[] intentDigest, byte[] planDigest, byte[] pin, TimeProvider clock)
+        byte[] intentDigest, byte[] planDigest, byte[] pin, TimeProvider clock,
+        CefMigrationRecoveryResumeIntent intent, CefMigrationCompletionObservation observation)
     {
         this.owner = owner;
         this.generation = generation;
@@ -41,9 +42,11 @@ internal sealed class CefMigrationCompletionAuthorization
         planDigest.CopyTo(request, 72);
         RandomNumberGenerator.Fill(request.AsSpan(104, 32));
         System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(request.AsSpan(136), expires.UtcTicks);
+        reviewPackage = CefMigrationCompletionReview.Create(request, intent, observation).CopyRecord();
     }
 
     internal byte[] CopyRequest() => request.ToArray();
+    internal byte[] CopyReviewPackage() => reviewPackage.ToArray();
 
     internal static byte[] SigningMessage(ReadOnlySpan<byte> request)
     {
@@ -73,6 +76,7 @@ internal sealed class CefMigrationCompletionAuthorization
         var old = CefLibraryRecoveryJournalRecord.Parse(before);
         var next = CefLibraryRecoveryJournalRecord.Parse(after);
         if (!old.Armed || next.Armed || !old.Anchor.IsImmediateSuccessor(next.Anchor) ||
+            old.Anchor.StoreId != store || next.Anchor.StoreId != store ||
             !anchor.AsSpan().SequenceEqual(next.Anchor.CopyRecord()) ||
             !before.AsSpan().SequenceEqual(old.CopyRecord()) ||
             !after.AsSpan().SequenceEqual(old.Complete(next.Anchor).CopyRecord()))
@@ -112,7 +116,7 @@ internal sealed class CefMigrationCompletionAuthorization
             byte[] plan = DigestPlan(initial, store), pin = SHA256.HashData(intent.CopyPublicKey());
             bool Trusted() => current() && CryptographicOperations.FixedTimeEquals(pin, observePin()) && current();
             if (!Trusted() || !Match(intent, original, store, plan, observe, observePin, Trusted) || !Trusted()) return null;
-            return new(owner, generation, store, SHA256.HashData(intent.CopyRecord()), plan, pin, clock ?? TimeProvider.System);
+            return new(owner, generation, store, SHA256.HashData(intent.CopyRecord()), plan, pin, clock ?? TimeProvider.System, intent, initial);
         }
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }
     }
@@ -148,5 +152,81 @@ internal sealed class CefMigrationCompletionAuthorization
             return Trusted() && Same() && Trusted() && Current();
         }
         catch (Exception error) when (error is not OutOfMemoryException) { return false; }
+    }
+}
+
+// Detached review package contains the exact plan, not just its digest.
+// The reviewer cannot authenticate live protected storage from these bytes.
+internal sealed class CefMigrationCompletionReview
+{
+    private const int IntentOffset = 8 + CefMigrationCompletionAuthorization.Size;
+    private const int PlanOffset = IntentOffset + CefMigrationRecoveryResumeIntent.Size;
+    internal const int Size = PlanOffset + 64 + CefLibraryAnchorState.Size + 2 * CefLibraryRecoveryJournalRecord.Size;
+    private readonly byte[] record;
+    private CefMigrationCompletionReview(byte[] record) => this.record = record;
+    internal Guid Store => new(record.AsSpan(16, 16));
+    internal Guid Generation => new(record.AsSpan(32, 16));
+    internal DateTimeOffset Expires => new(System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(144, 8)), TimeSpan.Zero);
+    internal bool Fresh(DateTimeOffset now) => Expires > now && Expires - now <= TimeSpan.FromMinutes(2);
+    internal byte[] CopyRecord() => record.ToArray();
+    internal byte[] CopyRequest() => record.AsSpan(8, CefMigrationCompletionAuthorization.Size).ToArray();
+    internal CefMigrationRecoveryResumeIntent Intent => CefMigrationRecoveryResumeIntent.Parse(
+        record.AsSpan(IntentOffset, CefMigrationRecoveryResumeIntent.Size));
+    internal CefMigrationCompletionObservation Observation => new(Intent.Review.Proof.Request.Evidence,
+        new(Store, record.AsSpan(PlanOffset, 32).ToArray(), record.AsSpan(PlanOffset + 32, 32).ToArray(),
+            record.AsSpan(PlanOffset + 64, CefLibraryAnchorState.Size).ToArray(),
+            record.AsSpan(PlanOffset + 64 + CefLibraryAnchorState.Size, CefLibraryRecoveryJournalRecord.Size).ToArray(),
+            record.AsSpan(PlanOffset + 64 + CefLibraryAnchorState.Size + CefLibraryRecoveryJournalRecord.Size,
+                CefLibraryRecoveryJournalRecord.Size).ToArray()));
+
+    internal static CefMigrationCompletionReview Create(ReadOnlySpan<byte> request,
+        CefMigrationRecoveryResumeIntent intent, CefMigrationCompletionObservation observation)
+    {
+        if (request.Length != CefMigrationCompletionAuthorization.Size)
+            throw new InvalidDataException("Invalid completion request length.");
+        byte[] bytes = new byte[Size];
+        "VEILMFP1"u8.CopyTo(bytes);
+        request.CopyTo(bytes.AsSpan(8));
+        intent.CopyRecord().CopyTo(bytes, IntentOffset);
+        var plan = observation.Plan;
+        int offset = PlanOffset;
+        void Append(byte[] field, int length)
+        {
+            if (field.Length != length) throw new InvalidDataException("Invalid completion plan field size.");
+            field.CopyTo(bytes, offset);
+            offset += length;
+        }
+        Append(plan.ArmedFingerprint, 32);
+        Append(plan.CleanFingerprint, 32);
+        Append(plan.Anchor, CefLibraryAnchorState.Size);
+        Append(plan.BeforeJournal, CefLibraryRecoveryJournalRecord.Size);
+        Append(plan.AfterJournal, CefLibraryRecoveryJournalRecord.Size);
+        var result = Parse(bytes);
+        if (observation.Plan.Store != result.Store ||
+            !CryptographicOperations.FixedTimeEquals(observation.Evidence.CopyRecord(), result.Observation.Evidence.CopyRecord()))
+            throw new InvalidDataException("Completion observation mismatch.");
+        return result;
+    }
+
+    internal static CefMigrationCompletionReview Parse(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != Size) throw new InvalidDataException("Invalid completion review size.");
+        byte[] owned = bytes.ToArray();
+        if (!owned.AsSpan(0, 8).SequenceEqual("VEILMFP1"u8) ||
+            !owned.AsSpan(8, 8).SequenceEqual("VEILMFA1"u8) ||
+            new Guid(owned.AsSpan(16, 16)) == Guid.Empty || new Guid(owned.AsSpan(32, 16)) == Guid.Empty ||
+            owned.AsSpan(112, 32).IndexOfAnyExcept((byte)0) < 0)
+            throw new InvalidDataException("Invalid completion review domain or challenge.");
+        long expiry = System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(owned.AsSpan(144, 8));
+        if (expiry <= 0 || expiry > DateTimeOffset.MaxValue.UtcTicks)
+            throw new InvalidDataException("Invalid completion expiry.");
+        var result = new CefMigrationCompletionReview(owned);
+        var intent = result.Intent;
+        if (intent.Review.Store != result.Store ||
+            !CryptographicOperations.FixedTimeEquals(owned.AsSpan(48, 32), SHA256.HashData(intent.CopyRecord())) ||
+            !CryptographicOperations.FixedTimeEquals(owned.AsSpan(80, 32),
+                CefMigrationCompletionAuthorization.DigestPlan(result.Observation, result.Store)))
+            throw new InvalidDataException("Completion review binding mismatch.");
+        return result;
     }
 }
