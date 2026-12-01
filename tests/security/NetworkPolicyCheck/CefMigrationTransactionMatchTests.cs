@@ -200,5 +200,79 @@ internal static class CefMigrationTransactionMatchTests
             () => observation with { Plan = plan with { ArmedFingerprint = new byte[32] } },
             () => pin, () => true) is null, "Unmatched completion plan admitted.");
         Console.WriteLine("PASS: exact completion authorization (15 scenarios; no mutation permit)");
+
+        foreach (string mode in new[] { "sign-valid", "sign-reject", "sign-wrong-store", "sign-wrong-generation",
+            "sign-wrong-key", "sign-wrong-pin", "sign-bad-domain", "sign-zero-nonce", "sign-short-package",
+            "sign-changed-plan", "sign-bad-history", "sign-bad-resume", "sign-expired", "sign-revoked",
+            "sign-late-revoke", "sign-pin-rotation", "sign-cancel-during", "sign-expiry-during",
+            "sign-mutate-input", "sign-mutate-copy", "sign-approval-throw" })
+        {
+            var clock = new Clock(now);
+            var session = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, original,
+                () => observation, () => pin, () => true, clock) ?? throw new InvalidOperationException("Fixture completion review missing.");
+            byte[] package = session.CopyReviewPackage();
+            if (mode == "sign-bad-domain") package[0] ^= 1;
+            if (mode == "sign-zero-nonce") package.AsSpan(112, 32).Clear();
+            if (mode == "sign-short-package") package = package[..^1];
+            if (mode == "sign-changed-plan") package[8 + CefMigrationCompletionAuthorization.Size + CefMigrationRecoveryResumeIntent.Size + 32] ^= 1;
+            if (mode is "sign-bad-history" or "sign-bad-resume")
+            {
+                var old = original;
+                if (mode == "sign-bad-history")
+                {
+                    byte[] corrupted = original.CopySignature(); corrupted[0] ^= 1;
+                    old = CefMigrationRecoveryConsumedRecord.Create(originalRequest.CopyRecord(), decision, corrupted, key);
+                }
+                var challenge = CefMigrationRecoveryResumeSession.Begin(owner, Guid.NewGuid(), store, () => old,
+                    () => pin, () => true, new Clock(now.AddMinutes(-5)))
+                    ?? throw new InvalidOperationException("Fixture malformed history missing.");
+                byte[] resumeSig = Sign(CefMigrationRecoveryResumeSession.SigningMessage(challenge.CopyRequest()));
+                if (mode == "sign-bad-resume") resumeSig[0] ^= 1;
+                var bad = CefMigrationRecoveryResumeIntent.Create(challenge.CopyReviewPackage(), resumeSig, key);
+                byte[] request = session.CopyRequest();
+                SHA256.HashData(bad.CopyRecord()).CopyTo(request, 40);
+                package = CefMigrationCompletionReview.Create(request, bad, observation).CopyRecord();
+            }
+            if (mode == "sign-expired") clock.Now = now.AddMinutes(2);
+            bool live = mode != "sign-revoked";
+            int confirmations = 0;
+            using var cancellation = new CancellationTokenSource();
+            byte[] Pin() => mode == "sign-wrong-pin" || (mode == "sign-pin-rotation" && confirmations > 0)
+                ? new byte[32] : pin;
+            bool Approve(CefMigrationCompletionReview review)
+            {
+                confirmations++;
+                Check(review.CopyRecord().SequenceEqual(session.CopyReviewPackage()) &&
+                    review.CopyRequest().SequenceEqual(session.CopyRequest()) &&
+                    review.Observation.Plan.CleanFingerprint.SequenceEqual(plan.CleanFingerprint), "Completion review content mismatch.");
+                if (mode == "sign-late-revoke") live = false;
+                if (mode == "sign-cancel-during") cancellation.Cancel();
+                if (mode == "sign-expiry-during") clock.Now = review.Expires;
+                if (mode == "sign-mutate-input") package.AsSpan().Clear();
+                if (mode == "sign-mutate-copy")
+                {
+                    review.CopyRecord().AsSpan().Clear();
+                    review.Observation.Plan.CleanFingerprint.AsSpan().Clear();
+                }
+                if (mode == "sign-approval-throw") throw new IOException("Fixture approval failed.");
+                return mode != "sign-reject";
+            }
+            var operation = new CefMigrationCompletionSigner();
+            var signed = operation.Sign(package, mode == "sign-wrong-store" ? Guid.NewGuid() : store,
+                mode == "sign-wrong-generation" ? Guid.NewGuid() : generation, mode == "sign-wrong-key" ? foreign : signer,
+                Pin, () => live, Approve, cancellation.Token, clock);
+            bool accepted = mode is "sign-valid" or "sign-mutate-input" or "sign-mutate-copy";
+            Check((signed is not null) == accepted, "Completion signer: " + mode);
+            Check(confirmations == (mode is "sign-valid" or "sign-reject" or "sign-late-revoke" or
+                "sign-pin-rotation" or "sign-cancel-during" or "sign-expiry-during" or "sign-mutate-input" or
+                "sign-mutate-copy" or "sign-approval-throw" ? 1 : 0), "Unexpected completion approval: " + mode);
+            if (signed is not null)
+                Check(session.VerifyOnce(owner, generation, intent, original, signed.Request, signed.Signature,
+                    signed.PublicKey, () => observation, () => pin, () => true), "Completion signer/verifier round trip failed.");
+            Check(operation.Sign(session.CopyReviewPackage(), store, generation, signer, () => pin, () => true,
+                _ => true, default, clock) is null, "Completion signer replay.");
+        }
+        Console.WriteLine("PASS: explicit independent completion signer (21 scenarios)");
+
     }
 }
