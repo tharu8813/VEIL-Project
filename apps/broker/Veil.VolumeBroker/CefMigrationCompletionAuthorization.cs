@@ -533,6 +533,45 @@ internal sealed class CefInstalledMigrationCompletionAuthorization
         }
     }
 
+    // Dormant report preparation only. The future transport must generate
+    // a fresh challenge, authenticate the peer, and retain serialization
+    // through sending. No authorization is conveyed by the report bytes.
+    internal CefMigrationCompletionResultReport? ObserveInstalledExecutionReport(ClientIdentity owner, Guid generation,
+        ReadOnlyMemory<byte> challenge, CefProcessTokenObserver.LaunchTokenLease token,
+        Microsoft.Win32.SafeHandles.SafeProcessHandle administratorProcess, Func<bool> ownerCurrent,
+        Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
+        CancellationToken cancellation = default)
+    {
+        var attempt = Volatile.Read(ref executionAttempt);
+        if (attempt is null || attempt.Owner != owner || attempt.Generation != generation ||
+            !CefMigrationCompletionResultReport.ValidChallenge(challenge.Span)) return null;
+        int thread = Environment.CurrentManagedThreadId;
+        bool failed = false;
+        bool Current()
+        {
+            if (failed || Environment.CurrentManagedThreadId != thread) return false;
+            try
+            {
+                if (!cancellation.IsCancellationRequested && ownerCurrent() && administratorCurrent())
+                {
+                    CefMigrationApprovalLease.RequireService();
+                    token.RequireCurrent();
+                    CefRecoveryAdministratorPolicy.RequireSame(administrator,
+                        CefProcessTokenObserver.ObserveReviewAdministratorPrimary(administratorProcess, administrator.Identity), owner);
+                    if (token.VerifiedMigrationOwner() == owner && ownerCurrent() && administratorCurrent() &&
+                        !cancellation.IsCancellationRequested && ReferenceEquals(attempt, Volatile.Read(ref executionAttempt)))
+                        return true;
+                }
+            }
+            catch (Exception error) when (error is not OutOfMemoryException) { }
+            failed = true;
+            return false;
+        }
+        return CefMigrationCompletionResultReport.Observe(attempt.Marker, challenge,
+            () => CefMigrationCompletionReconciliation.ClassifyInstalled(store, owner, token, administratorProcess,
+                administrator, Current, administratorCurrent, openProfile, cancellation, attempt.Marker), Current);
+    }
+
     // Read-only post-attempt diagnosis under a new retained observation.
     // The original session may have expired; this never restores authority.
     // The caller must continue to serialize broker operations and preserve
