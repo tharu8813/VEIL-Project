@@ -3511,3 +3511,28 @@ test('independent migration recovery signer requires explicit exact review and i
     assert.doesNotMatch(broker + protocol, /CefMigrationRecoveryReviewSigner|CefMigrationRecoveryReviewerKey|CopyReviewRequest/);
     assert.match(fixture, /rejected[\s\S]*?cancel-during[\s\S]*?pin-changed[\s\S]*?generic-evidence[\s\S]*?mutated-review-copy[\s\S]*?Signer\/verifier round trip failed[\s\S]*?Recovery signer replay/);
 });
+
+test('migration recovery consumption persists exact signed proof without replacement or retry', async () => {
+    const consume = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryConsumption.cs', 'utf8');
+    const disk = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryConsumptionFile.cs', 'utf8');
+    const session = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewSession.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationRecoveryConsumptionTests.cs', 'utf8');
+    const native = await readFile('tests/security/CefProcessBindingCheck/CefMigrationRecoveryConsumptionWindowsTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(consume, /VEILMRC1[\s\S]*?request.CopyTo[\s\S]*?decision.CopyTo[\s\S]*?signature.CopyTo[\s\S]*?publicKey.CopyTo/);
+    assert.match(consume, /byte\[\] owned = bytes.ToArray\(\);[\s\S]*?FixedTimeEquals\(result.Request.CreateDecision\(\), result.CopyDecision\(\)\)/);
+    assert.match(consume, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?!verify\(proof\) \|\| !Current\(\)[\s\S]*?receipt = CefMigrationRecoveryConsumptionResult.ConsumptionUncertain;\s*receipt = write\(proof, Current\);[\s\S]*?Consumed && !Current\(\)/);
+    assert.match(disk, /Name = "migration-recovery.consumed"/);
+    assert.match(disk, /EmptyInstalled\(\)[\s\S]*?RequireService\(\);[\s\S]*?DirectoryPins.Open\(InstalledDirectory, null\)[\s\S]*?Inventory\(InstalledDirectory, pins\).Length == 0/);
+    assert.match(disk, /"migration-recovery\*", SearchOption.TopDirectoryOnly[\s\S]*?Take\(2\)/);
+    assert.match(disk, /Inventory\(directory, pins\).Length != 0[\s\S]*?ConsumptionUncertain[\s\S]*?creationAttempted = true;\s*using var file = new FileInfo\(destination\).Create\(FileMode.CreateNew,[\s\S]*?FileShare.None, 4096, FileOptions.WriteThrough, security\);[\s\S]*?file.Write\(record\);\s*file.Flush\(flushToDisk: true\);[\s\S]*?ReadExact\(file, destination, record.Length, sid\)[\s\S]*?Inventory\(directory, pins\).SequenceEqual[\s\S]*?return CefMigrationRecoveryConsumptionResult.Consumed/);
+    assert.match(disk, /return creationAttempted \? CefMigrationRecoveryConsumptionResult.ConsumptionUncertain/);
+    assert.match(session, /BeginInstalled\([\s\S]*?OpenMigrationRecoveryInstalled\(Current\)[\s\S]*?!CefMigrationRecoveryConsumptionFile.EmptyInstalled\(\)[\s\S]*?result is not null && Current\(\) && CefMigrationRecoveryConsumptionFile.EmptyInstalled\(\)/);
+    assert.match(session, /private bool VerifyInstalled\(/);
+    assert.match(session, /ConsumeInstalled\([\s\S]*?session.IsLive\(owner, generation\)[\s\S]*?SHA256.HashData\(proof.CopyPublicKey\(\)\)[\s\S]*?trust.ReadTrustedDigest\(\)[\s\S]*?ReadMatchedInstalled[\s\S]*?FixedTimeEquals\(proof.Request.Evidence.CopyRecord\(\), observed.CopyRecord\(\)\)[\s\S]*?consumption.Run\(session.CopyReviewRequest\(\)[\s\S]*?trust = [\w.]+.OpenMigrationRecoveryInstalled\(Current\)[\s\S]*?VerifyInstalled\(owner, generation, proof.CopyDecision\(\), proof.CopySignature\(\), proof.CopyPublicKey\(\)[\s\S]*?Fresh, CefMigrationRecoveryConsumptionFile.WriteInstalled[\s\S]*?finally \{ trust\?.Dispose\(\); \}/);
+    assert.doesNotMatch(consume + disk, /File.Delete|Directory.Delete|File.Move|File.Replace|FileMode.OpenOrCreate|FileMode.Truncate|FinalizeLibraryRecovery|AdvanceAnchor/);
+    assert.doesNotMatch(broker + protocol, /ConsumeInstalled|CefMigrationRecoveryConsumptionFile|CefMigrationRecoveryConsumedRecord/);
+    assert.match(fixture, /invalid-signature[\s\S]*?fresh-after[\s\S]*?write-throw[\s\S]*?Consumption replay/);
+    assert.match(native, /partial[\s\S]*?unknown[\s\S]*?revoked-create[\s\S]*?unprotected[\s\S]*?Restart admitted existing recovery consumption evidence/);
+});
