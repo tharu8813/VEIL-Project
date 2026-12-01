@@ -110,6 +110,54 @@ internal static class CefMigrationTransactionMatch
         finally { if (!accepted) key.Revoke(); }
     }
 
+
+    // Read actual state, then reconstruct the exact historical armed view
+    // only in memory. Both branches authenticate the actual generation
+    // chain and correlate the original bound claim; no journal is changed.
+    internal static CefMigrationCompletionRestartObservation? ObserveRestart(CefMigrationBoundClaim claim,
+        CefLibraryKeyLease key, Guid expectedStore, ReadOnlySpan<byte> protectedRoot,
+        ICefLibraryRecoveryEvidenceStorage storage, CompletionPlan reviewed, Func<bool> current)
+    {
+        bool accepted = false;
+        try
+        {
+            bool Current() => !key.IsRevoked && current() && !key.IsRevoked;
+            if (reviewed.Store != expectedStore || claim.Request.StoreId != expectedStore || !Current()) return null;
+            byte[] before = reviewed.BeforeJournal.ToArray(), after = reviewed.AfterJournal.ToArray(),
+                anchorBytes = reviewed.Anchor.ToArray(), armed = reviewed.ArmedFingerprint.ToArray(),
+                clean = reviewed.CleanFingerprint.ToArray();
+            var stable = new StableStorage(storage);
+            var anchor = stable.ReadAnchor();
+            if (!anchorBytes.AsSpan().SequenceEqual(anchor.CopyRecord())) return null;
+            var actual = stable.ReadJournal();
+            bool isArmed = before.AsSpan().SequenceEqual(actual);
+            if (!isArmed && !after.AsSpan().SequenceEqual(actual)) return null;
+            var expectedDisposition = isArmed ? CefLibraryRecoveryDisposition.ArmedAnchored : CefLibraryRecoveryDisposition.Clean;
+            byte[] expectedFingerprint = isArmed ? armed : clean;
+            var observed = CefLibraryRecoveryInspector.Inspect(key, expectedStore, protectedRoot, stable, Current);
+            if (observed is null || observed.Disposition != expectedDisposition ||
+                !CryptographicOperations.FixedTimeEquals(expectedFingerprint, observed.CopyFingerprint()) || !Current()) return null;
+            var historic = isArmed ? (ICefLibraryRecoveryEvidenceStorage)stable :
+                new CompletionProjection(stable, anchor, after, before);
+            var reconstructed = PlanCompletion(claim, key, expectedStore, protectedRoot, historic, Current);
+            if (reconstructed is null ||
+                !armed.AsSpan().SequenceEqual(reconstructed.ArmedFingerprint) ||
+                !clean.AsSpan().SequenceEqual(reconstructed.CleanFingerprint) ||
+                !anchorBytes.AsSpan().SequenceEqual(reconstructed.Anchor) ||
+                !before.AsSpan().SequenceEqual(reconstructed.BeforeJournal) ||
+                !after.AsSpan().SequenceEqual(reconstructed.AfterJournal)) return null;
+            var fresh = CefLibraryRecoveryInspector.Inspect(key, expectedStore, protectedRoot, stable, Current);
+            if (fresh is null || fresh.Disposition != expectedDisposition ||
+                !CryptographicOperations.FixedTimeEquals(expectedFingerprint, fresh.CopyFingerprint()) ||
+                !actual.AsSpan().SequenceEqual(stable.ReadJournal()) || !anchor.Matches(stable.ReadAnchor()) || !Current()) return null;
+            accepted = true;
+            return new(isArmed ? CefMigrationCompletionRestartState.ArmedObserved : CefMigrationCompletionRestartState.CleanObserved,
+                reconstructed);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+        finally { if (!accepted) key.Revoke(); }
+    }
+
     private sealed class CompletionProjection(ICefLibraryRecoveryEvidenceStorage inner,
         CefLibraryAnchorState anchor, byte[] before, byte[] after) : ICefLibraryRecoveryEvidenceStorage
     {
