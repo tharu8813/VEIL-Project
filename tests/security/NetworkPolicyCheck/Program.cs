@@ -1373,6 +1373,7 @@ CefMigrationRecoveryReviewSessionTests.Run();
 CefMigrationRecoveryReviewSignerTests.Run();
 CefMigrationRecoveryConsumptionTests.Run();
 CefMigrationRecoveryReconciliationTests.Run();
+CefMigrationRecoveryResumeSessionTests.Run();
 CefMigrationApprovalIssuerTests.Run();
 CefMigrationSignedReviewTests.Run();
 CefLegacyMigrationProjectionTests.Run();
