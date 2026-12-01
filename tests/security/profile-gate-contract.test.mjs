@@ -3802,7 +3802,7 @@ test('completion revalidates live armed evidence without recursive full plan rec
     const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
     const native = await readFile('tests/security/CefProcessBindingCheck/CefLibraryInitializationWindowsFixture.cs', 'utf8');
     assert.match(execute, /authenticatedPlan = null;[\s\S]*?if \(authenticatedPlan is null\)[\s\S]*?PlanCompletion\(claim, key, store, root, storage, Current\)[\s\S]*?DigestPlan\(observation, store\)[\s\S]*?authenticatedPlan = actual;[\s\S]*?CefLibraryRecoveryInspector.Inspect\(key, store, root, storage, Current\)[\s\S]*?FixedTimeEquals\(authenticatedPlan.ArmedFingerprint, evidence.CopyFingerprint\(\)\)[\s\S]*?!JournalMatches\(plan.BeforeJournal\) \|\| !Current\(\)/);
-    assert.equal([...execute.matchAll(/CefMigrationTransactionMatch\.PlanCompletion\(/g)].length, 1);
+    assert.equal([...execute.matchAll(/CefMigrationTransactionMatch\.PlanCompletion\(/g)].length, 2);
     assert.match(auth, /bool historyVerified = false;[\s\S]*?historyVerified = Match\(intent, original, store, planDigest, observe, observePin, Trusted\)[\s\S]*?return Trusted\(\) && observe\(\) is \{ \} fresh[\s\S]*?verifier.VerifyData\(SigningMessage\(exact\), signed,[\s\S]*?if \(!Trusted\(\) \|\| !Same\(\) \|\| !Trusted\(\)\) return false/);
     assert.match(fixture, /journal-corrupt-during-marker[\s\S]*?journal-corrupt-before-write[\s\S]*?Invalid signature triggered generation scans[\s\S]*?Excessive repeated completion generation scans/);
     assert.match(native, /DIAGNOSTIC: native migration completion invalidSignature=[\s\S]*?elapsedMs=[\s\S]*?live=/);
@@ -3822,3 +3822,16 @@ test('native retained marker stage uses bounded live custody without relaxing fu
     assert.match(fixture, /foreach \(bool retainedNativeMarkerCustody in new\[\] \{ false, true \}\)[\s\S]*?journal-pin-during-marker[\s\S]*?journal-marker-guard-latched[\s\S]*?journal-marker-guard-thread[\s\S]*?Marker guard escaped its write scope/);
 });
 
+
+
+test('native completion scans keep full authority at mutation boundaries without recursive callbacks', async () => {
+    const execute = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationJournalCompletion.cs', 'utf8');
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    assert.match(execute, /bool ScanCurrent\(\) => retainedNativeMarkerCustody[\s\S]*?!key.IsRevoked && session.IsLive\(owner, generation\)[\s\S]*?: Current\(\);/);
+    assert.match(execute, /if \(!Current\(\) \|\| !JournalMatches\(plan.BeforeJournal\)\) return null;[\s\S]*?PlanCompletion\(claim, key, store, root, storage, ScanCurrent\)[\s\S]*?actual is null \|\| !JournalMatches\(plan.BeforeJournal\) \|\| !Current\(\)/);
+    assert.match(execute, /Inspect\(key, store, root, storage, ScanCurrent\)[\s\S]*?FixedTimeEquals\(authenticatedPlan.ArmedFingerprint, evidence.CopyFingerprint\(\)\)[\s\S]*?!JournalMatches\(plan.BeforeJournal\) \|\| !Current\(\)/);
+    assert.match(execute, /!SameArmed\(\) \|\| !JournalMatches\(plan.BeforeJournal\) \|\| !Retained\(\)[\s\S]*?journal.ReplaceFlushed[\s\S]*?!JournalMatches\(plan.AfterJournal\) \|\| !Retained\(\)[\s\S]*?ObserveRestart\(claim, key, store, root, storage, plan, ScanCurrent\)[\s\S]*?CleanObserved &&\s*JournalMatches\(plan.AfterJournal\) && Retained\(\)/);
+    assert.match(auth, /if \(retainedNativeEvidence\)[\s\S]*?observe\(\) is not \{ \} first[\s\S]*?Match\(intent, original, store, planDigest, \(\) => first, observePin, Trusted\)[\s\S]*?observe\(\) is \{ \} after[\s\S]*?FixedTimeEquals\(planDigest, DigestPlan\(after, store\)\)[\s\S]*?FixedTimeEquals\(original.Request.Evidence.CopyRecord\(\), after.Evidence.CopyRecord\(\)\)[\s\S]*?Trusted\(\)/);
+    assert.match(fixture, /journal-expiry-during-scan[\s\S]*?journal-pin-during-scan[\s\S]*?journal-authority-during-scan[\s\S]*?journal-expiry-during-clean-scan[\s\S]*?journal-pin-during-clean-scan[\s\S]*?authorityChecks < genericAuthorityChecks/);
+});
