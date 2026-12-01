@@ -3056,7 +3056,7 @@ test('independent reviewer launch scope retains actual process and cancels on cu
     assert.match(lifetime, /WatchAsync\([\s\S]*?!Current\(owner, generation\)[\s\S]*?operation.Cancel\(\);[\s\S]*?Task.Delay\(100, stop\)/);
     assert.match(lifetime, /Dispose\(\)[\s\S]*?lock \(gate\)[\s\S]*?retired = disposed = true;\s*process.Dispose\(\)/);
     assert.match(launch, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?owned = package.ToArray\(\)[\s\S]*?CefMigrationApprovalLease.RequireService\(\)[\s\S]*?CefMigrationReviewExport.Read\(owned, owner, generation,[\s\S]*?ReviewerFiles.Open\(\)[\s\S]*?CreateReviewInstalled\(\)/);
-    assert.match(launch, /connection.CancelAfter\(TimeSpan.FromSeconds\(15\)\)[\s\S]*?files.RequireCurrent\(\);[\s\S]*?launchAuthorizedReviewer\(\s*CefMigrationReviewPeerLease.InstalledReviewerPath, "--review-migration", connection.Token\)/);
+    assert.match(launch, /connection.CancelAfter\(TimeSpan.FromSeconds\(15\)\)[\s\S]*?files.RequireCurrent\(\);[\s\S]*?authority.Launch\(\s*CefMigrationReviewPeerLease.InstalledReviewerPath, "--review-migration", launchAuthorizedReviewer, connection.Token\)/);
     assert.match(launch, /AcquireInstalled\(launched, owner, generation, BoundOwner\)[\s\S]*?lifetime.WatchAsync\(operation, stop.Token\)[\s\S]*?WaitForConnectionAsync\(connection.Token\)[\s\S]*?OpenInstalledAsync\(pipe, lifetime.ProcessHandle,\s*lifetime.Reviewer, owner, generation, Current, operation.Token\)[\s\S]*?peer.SendInstalledAsync\(owner, generation, owned, operation.Token\)[\s\S]*?signed is not null && Current\(\) && !operation.IsCancellationRequested/);
     assert.match(launch, /finally\s*\{\s*stop.Cancel\(\);\s*await watcher.ConfigureAwait\(false\);\s*\}[\s\S]*?ZeroMemory\(owned\)/);
     assert.match(launch, /"Veil.MigrationReviewer.exe", "Veil.MigrationReviewer.dll",[\s\S]*?"Veil.VolumeBroker.dll", "Veil.MigrationReviewer.deps.json", "Veil.MigrationReviewer.runtimeconfig.json"[\s\S]*?AdminOnlyFile.RequireProtectedExecutable\(path\)[\s\S]*?FileMode.Open, FileAccess.Read, FileShare.Read[\s\S]*?Native.RequireCanonicalSingleLinkImage/);
@@ -3079,4 +3079,28 @@ test('reviewer administrator group check uses query-only token and rejects disab
     assert.match(observer, /IsEnabledBuiltinAdministrator\(string sid, uint attributes\) =>\s*sid == "S-1-5-32-544" && \(attributes & 0x00000004u\) != 0 &&\s*\(attributes & 0x00000010u\) == 0/);
     assert.match(observer, /OpenQueryToken\(SafeProcessHandle process, uint access = 8\)/);
     assert.match(fixture, /"S-1-5-32-544", 0x14, false[\s\S]*?primary.EnabledAdministrator == expectedAdministrator/);
+});
+
+test('independent reviewer administrator token is bound to authorized source and created logon', async () => {
+    const observer = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
+    const policy = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewerAuthorityPolicy.cs', 'utf8');
+    const launch = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewerLaunchScope.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const start = observer.indexOf('internal sealed class ReviewAdministratorLaunchLease');
+    const end = observer.indexOf('internal static void RequireMigrationPipeToken', start);
+    assert.ok(start >= 0 && end > start);
+    const lease = observer.slice(start, end);
+    assert.match(lease, /AcquireInstalled\([\s\S]*?CefMigrationApprovalLease.RequireService\(\);[\s\S]*?Acquire\(authorizedSource, owner, generation, authorized\)/);
+    assert.match(lease, /generation == Guid.Empty \|\| !authorized\(\)[\s\S]*?Native.ObserveProcess\(authorizedSource\)[\s\S]*?ObserveReviewAdministratorPrimary\(authorizedSource, identity\)[\s\S]*?CefRecoveryAdministratorPolicy.Require\(original, owner\)[\s\S]*?Native.OpenForWait\(identity, authorizedSource\)/);
+    assert.match(lease, /Native.SameLiveProcess\(authorizedSource, retained\)[\s\S]*?OpenQueryToken\(retained, 0x0008 \| 0x0002\)[\s\S]*?before.TokenId != original.TokenId[\s\S]*?HasAdministratorGroup\(primary, enabledBuiltinOnly: true\)[\s\S]*?DuplicateTokenEx\(primary, 0x000B, IntPtr.Zero, 2, 1, out var created\)/);
+    assert.match(lease, /copied.Token != before.Token \|\| copied.AuthenticationId != before.AuthenticationId[\s\S]*?copied.TokenId == before.TokenId[\s\S]*?HasAdministratorGroup\(copy, enabledBuiltinOnly: true\)[\s\S]*?copied != ReadTokenSnapshot\(copy, identity, false\)/);
+    assert.match(lease, /Current\(ClientIdentity expectedOwner, Guid expectedGeneration\)[\s\S]*?owner != expectedOwner \|\| generation != expectedGeneration \|\| !authorized\(\)[\s\S]*?RequireSame\(original,[\s\S]*?copied != ReadTokenSnapshot\(duplicate, original.Identity, false\)[\s\S]*?retired = true; return false;/);
+    assert.match(lease, /if \(attempted\)[\s\S]*?attempted = true;[\s\S]*?InstalledReviewerPath[\s\S]*?argument != "--review-migration"[\s\S]*?child = launch\(duplicate, fixedImage, argument, cancellation\)[\s\S]*?CefMigrationReviewerAuthorityPolicy.RequireCreated\(original,[\s\S]*?ObserveReviewAdministratorPrimary\(child, actual\), owner, fixedImage\)/);
+    assert.match(policy, /Require\(source, owner\);[\s\S]*?Require\(created, owner\);[\s\S]*?source.Identity.ProcessId == created.Identity.ProcessId[\s\S]*?created.AuthenticationId != source.AuthenticationId[\s\S]*?created.Identity.UserSid, source.Identity.UserSid[\s\S]*?created.ElevationType != source.ElevationType[\s\S]*?created.Identity.ImagePath, fixedImage/);
+    assert.match(launch, /administratorAuthorized\(\) && OwnerCurrent\(\)[\s\S]*?ReviewAdministratorLaunchLease.AcquireInstalled\(\s*authorizedAdministrator, owner, generation, Authorized\)[\s\S]*?ReviewerFiles.Open\(\)[\s\S]*?authority.Launch/);
+    assert.match(launch, /bool BoundOwner\(\)[\s\S]*?!authority.Current\(owner, generation\)[\s\S]*?files.RequireCurrent\(\);[\s\S]*?authority.Current\(owner, generation\) && OwnerCurrent\(\)/);
+    assert.match(lease, /retired = disposed = true;\s*duplicate.Dispose\(\);\s*source.Dispose\(\)/);
+    assert.doesNotMatch(lease, /LogonUser|TokenLinkedToken|AdjustTokenPrivileges|Process.Start\(|CreateProcessAsUser/);
+    assert.doesNotMatch(broker + protocol, /ReviewAdministratorLaunchLease|CefMigrationReviewerAuthorityPolicy/);
 });
