@@ -3873,3 +3873,26 @@ test('completion result report is fixed, context-bound, and never an authorizati
     assert.match(fixture, /report-clean[\s\S]*?report-unresolved[\s\S]*?report-revoked-after[\s\S]*?report-mutable-challenge[\s\S]*?report-wrong-marker[\s\S]*?report-digest-change[\s\S]*?Invalid report accepted or detached record changed/);
 });
 
+test('isolated migration result IPC uses exact one-message read-only context and retained peer identity', async () => {
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const reconcile = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReconciliation.cs', 'utf8');
+    const transport = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceTransport.cs', 'utf8');
+    const client = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceClient.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefRecoveryMaintenanceTransportTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const query = reconcile.slice(reconcile.indexOf('internal sealed class CefMigrationCompletionResultQuery'));
+    const server = auth.slice(auth.indexOf('internal async Task ServeInstalledExecutionReportAsync('), auth.indexOf('// Read-only post-attempt diagnosis'));
+    const exchange = client.slice(client.indexOf('internal static async Task<CefMigrationCompletionResultReport?> QueryResultInstalledAsync('), client.indexOf('internal static NamedPipeClientStream ConnectAdministratorInstalled()'));
+    assert.match(query, /Size = 72;[\s\S]*?"VEILMFQ1"u8.CopyTo\(bytes\);[\s\S]*?RandomNumberGenerator.Fill\(bytes.AsSpan\(8, 32\)\);[\s\S]*?SHA256.HashData\(expected.CopyRecord\(\), bytes.AsSpan\(40, 32\)\)/);
+    assert.match(query, /if \(!Matches\(expected\)\) throw new InvalidDataException[\s\S]*?ParseExpected\(bytes, CopyChallenge\(\), expected\)/);
+    assert.match(transport, /ResultPipeName = "VEIL.VolumeBroker.LibraryMigrationResult.v1"[\s\S]*?CreateResultInstalled\(\)[\s\S]*?RequireService\(\);[\s\S]*?Create\(ResultPipeName, Descriptor\)/);
+    assert.match(transport, /ReadResultQueryAsync\([\s\S]*?CefMigrationCompletionResultQuery.Size \+ 1[\s\S]*?count != CefMigrationCompletionResultQuery.Size \|\| !pipe.IsMessageComplete[\s\S]*?CefMigrationCompletionResultQuery.Parse/);
+    assert.match(server, /using \(pipe\)[\s\S]*?ReadResultQueryAsync[\s\S]*?attempt.Owner != owner \|\| attempt.Generation != generation[\s\S]*?!query.Matches\(attempt.Marker\)[\s\S]*?Native.Identify\(pipe\)[\s\S]*?using \(process\)[\s\S]*?RequireSame\(administrator,[\s\S]*?ObserveRecoveryAdministrator\(pipe, process, identity\), owner\)/);
+    assert.match(server, /Native.MatchesPipeClient\(pipe, process, identity\)[\s\S]*?ObserveReviewAdministratorPrimary\(process, identity\)[\s\S]*?if \(!Current\(\)\) return;[\s\S]*?ObserveInstalledExecutionReport\(owner, generation, query.CopyChallenge\(\), token,[\s\S]*?if \(report is null \|\| !Current\(\)\) return;[\s\S]*?WriteResultReportAsync[\s\S]*?AwaitClientCloseAsync/);
+    assert.match(exchange, /RequireAdministrator\(\);[\s\S]*?Connect\(CefRecoveryMaintenanceTransport.ResultPipeName\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?server.RequireCurrent\(\)[\s\S]*?CefMigrationCompletionResultQuery.Create\(expected\)[\s\S]*?requireServer\(\);[\s\S]*?pipe.WriteAsync[\s\S]*?count != CefMigrationCompletionResultReport.Size \|\| !pipe.IsMessageComplete[\s\S]*?query.ParseResponse[\s\S]*?requireServer\(\);[\s\S]*?return report/);
+    assert.doesNotMatch(server + exchange + query, /ReplaceFlushed|RecordOnce|File.Delete|Persist|CompleteMigration|WaitNamedPipe/);
+    assert.doesNotMatch(broker + protocol, /ServeInstalledExecutionReportAsync|CreateResultInstalled|QueryResultInstalledAsync|VEILMFQ1/);
+    assert.match(fixture, /ResultQueryFraming\(\)[\s\S]*?"valid", "short", "oversized", "split", "wrong-domain", "zero-challenge", "cancelled"[\s\S]*?ReadResultQueryAsync/);
+});
+
