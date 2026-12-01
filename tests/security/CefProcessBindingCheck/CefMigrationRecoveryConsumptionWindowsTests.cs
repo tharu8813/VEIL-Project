@@ -249,6 +249,86 @@ internal static class CefMigrationRecoveryConsumptionWindowsTests
         }
         Console.WriteLine("PASS: protected resumption intent inspection (9 scenarios)");
 
+        // Structural fixture only; live evidence verification is exercised
+        // separately by the portable transaction match tests.
+        var genesis = CefLibraryAnchorState.CreateGenesis(store, [1]);
+        var successor = genesis.Next(1, genesis.CopyAnchor().Tag, RandomNumberGenerator.GetBytes(32));
+        var armedJournal = CefLibraryRecoveryJournalRecord.CleanGenesis(genesis).Arm();
+        var completionPlan = new CefMigrationTransactionMatch.CompletionPlan(store,
+            Enumerable.Repeat((byte)7, 32).ToArray(), Enumerable.Repeat((byte)8, 32).ToArray(),
+            successor.CopyRecord(), armedJournal.CopyRecord(), armedJournal.Complete(successor).CopyRecord());
+        var completionObservation = new CefMigrationCompletionObservation(matched, completionPlan);
+        var completionSession = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, proof,
+            () => completionObservation, () => pin, () => true)
+            ?? throw new InvalidOperationException("Fixture execution challenge missing.");
+        var completionResponse = new CefMigrationCompletionSigner().Sign(completionSession.CopyReviewPackage(),
+            store, generation, signer, () => pin, () => true, _ => true)
+            ?? throw new InvalidOperationException("Fixture execution signature missing.");
+        var execution = CefMigrationCompletionExecutionRecord.Create(completionSession.CopyReviewPackage(),
+            completionResponse.Signature, completionResponse.PublicKey);
+        foreach (string mode in new[] { "execution-success", "execution-partial", "execution-unknown",
+            "execution-directory", "execution-revoked-create", "execution-refused", "execution-orphan" })
+        {
+            string directory = Directory.CreateTempSubdirectory("veil-completion-execution-").FullName;
+            string path = Path.Combine(directory, CefMigrationCompletionExecutionFile.Name);
+            string extra = sid.Value is "S-1-5-18" or "S-1-5-32-544" ? "" : "(A;OICI;FA;;;" + sid.Value + ")";
+            var security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm("O:" + sid.Value + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" + extra);
+            new DirectoryInfo(directory).SetAccessControl(security);
+            try
+            {
+                if (mode != "execution-orphan")
+                {
+                    Check(CefMigrationRecoveryConsumptionFile.WriteFixture(directory, proof, () => true, sid) ==
+                        CefMigrationRecoveryConsumptionResult.Consumed, "Execution original fixture missing.");
+                    Check(CefMigrationRecoveryResumeIntentFile.PersistFixture(directory, intent, () => true, sid) ==
+                        CefMigrationRecoveryConsumptionResult.Consumed, "Execution intent fixture missing.");
+                }
+                if (mode is "execution-partial" or "execution-orphan") File.WriteAllBytes(path, [17]);
+                if (mode == "execution-unknown") File.WriteAllBytes(Path.Combine(directory, "migration-finalization-unknown"), [19]);
+                if (mode == "execution-directory") Directory.CreateDirectory(path);
+                bool Current() => mode != "execution-refused" && (mode != "execution-revoked-create" || !File.Exists(path));
+                var before = Directory.EnumerateFiles(directory).ToDictionary(p => p, File.ReadAllBytes);
+                var result = CefMigrationCompletionExecutionFile.PersistFixture(directory, execution, Current, sid);
+                var expected = mode == "execution-success" ? CefMigrationRecoveryConsumptionResult.Consumed :
+                    mode == "execution-refused" ? refused : uncertain;
+                Check(result == expected, "Protected execution marker: " + mode);
+                Check(before.All(pair => File.ReadAllBytes(pair.Key).SequenceEqual(pair.Value)), "Prior execution evidence modified.");
+                if (mode == "execution-success")
+                {
+                    Check(File.ReadAllBytes(path).SequenceEqual(execution.CopyRecord()), "Execution record readback mismatch.");
+                    Func<bool>? escaped = null;
+                    Check(CefMigrationCompletionExecutionFile.InspectExecutionFixture(directory, () => true, (record, guard) =>
+                    {
+                        escaped = guard;
+                        bool denied = false;
+                        try { using var write = new FileStream(path, FileMode.Open, FileAccess.Write); }
+                        catch (IOException) { denied = true; }
+                        return denied && guard() && record.CopyRecord().SequenceEqual(execution.CopyRecord());
+                    }, sid) == CefMigrationRecoveryReconciliationResult.MatchedHistoricalSignature &&
+                        escaped is not null && !escaped(), "Execution read handle or guard escaped.");
+                }
+                if (mode == "execution-revoked-create") Check(File.Exists(path) && new FileInfo(path).Length == 0, "Interrupted execution marker lost.");
+                if (mode == "execution-orphan")
+                {
+                    Check(CefMigrationRecoveryConsumptionFile.InspectFixture(directory, () => true, (_, _) => true, sid) ==
+                        CefMigrationRecoveryReconciliationResult.Unresolved, "Orphan execution marker escaped original quarantine.");
+                    Check(CefMigrationRecoveryResumeIntentFile.InspectIntentFixture(directory, () => true, (_, _) => true, sid) ==
+                        CefMigrationRecoveryReconciliationResult.Unresolved, "Orphan execution marker escaped intent quarantine.");
+                    Check(CefMigrationRecoveryConsumptionFile.WriteFixture(directory, proof, () => true, sid) == uncertain &&
+                        CefMigrationRecoveryResumeIntentFile.PersistFixture(directory, intent, () => true, sid) == uncertain,
+                        "Orphan execution marker admitted earlier stage.");
+                }
+                if (expected != refused)
+                    Check(CefMigrationCompletionExecutionFile.PersistFixture(directory, execution, () => true, sid) == uncertain,
+                        "Restart admitted existing execution marker.");
+                else Check(!File.Exists(path), "Refused execution marker created.");
+            }
+            finally { Directory.Delete(directory, true); }
+        }
+        Console.WriteLine("PASS: protected completion execution and orphan quarantine (7 scenarios)");
+
+
 
 
     }
