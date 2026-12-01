@@ -50,7 +50,8 @@ internal static class CefMigrationRecoveryReconciliation
         CefProcessTokenObserver.LaunchTokenLease token, SafeProcessHandle administratorProcess,
         CefRecoveryAdministratorObservation administrator, Func<bool> ownerCurrent,
         Func<bool> administratorCurrent, Func<Func<bool>, CefRegisteredProfileLease> openProfile,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default,
+        Func<CefMigrationRecoveryConsumedRecord, Func<bool>, bool>? inspectVerified = null)
     {
         try
         {
@@ -70,7 +71,8 @@ internal static class CefMigrationRecoveryReconciliation
                 MatchesHistoricalSignature(proof, expectedStore,
                     () => CefMigrationJointRecoveryObservation.ReadMatchedInstalled(expectedStore, owner, token,
                         administratorProcess, administrator, retained, administratorCurrent, openProfile, cancellation),
-                    trust.ReadTrustedDigest, retained));
+                    trust.ReadTrustedDigest, retained) &&
+                (inspectVerified is null || (retained() && inspectVerified(proof, retained) && retained())));
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         { return CefMigrationRecoveryReconciliationResult.Unresolved; }
