@@ -1375,6 +1375,7 @@ CefMigrationReviewExportTests.Run();
 await CefMigrationReviewWireTests.RunAsync();
 await CefMigrationReviewContextTests.RunAsync();
 await CefMigrationReviewCompletionTests.RunAsync();
+CefMigrationReviewSessionSlotTests.Run();
 CefMigrationReviewerTextTests.Run();
 await CefLibraryEnrollmentCoordinatorTests.RunAsync();
 
