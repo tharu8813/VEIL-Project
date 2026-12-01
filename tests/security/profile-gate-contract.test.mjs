@@ -2229,6 +2229,7 @@ test('durable library journal contract arms before mutation and never enables in
 function requireInstalledJournalRoutes(root) {
     const routes = [
         ['InspectRecoveryEvidenceInstalled', 'store, blob, check, readOnly: true'],
+        ['InspectMigrationCompletionInstalled', 'store, blob, check, readOnly: true'],
         ['ReadMigrationBaselineInstalled', 'store, blob, check, readOnly: true'],
         ['WithMigrationObservationsInstalled', 'store, blob, check, readOnly: true'],
         ['FinalizeRecoveryInstalled', 'store, blob, check'],
@@ -3679,4 +3680,25 @@ test('completion reviewer receives exact owned plan and signs only after indepen
     assert.doesNotMatch(completion + key, /File.Write|File.Delete|ReplaceFlushed|AdvanceAnchor|CngKey.Create|CngKey.Import/);
     assert.doesNotMatch(broker + protocol, /CefMigrationCompletionSigner|SignCompletionInstalled|VEILMFP1/);
     assert.match(fixture, /sign-bad-history[\s\S]*?sign-bad-resume[\s\S]*?sign-cancel-during[\s\S]*?sign-mutate-copy[\s\S]*?Completion signer\/verifier round trip failed[\s\S]*?Completion signer replay/);
+});
+
+
+test('installed completion observation derives exact plan under protected read-only custody', async () => {
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const joint = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationJointRecoveryObservation.cs', 'utf8');
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefProcessBindingCheck/CefLibraryInitializationWindowsFixture.cs', 'utf8');
+    assert.match(profile, /InspectMigrationCompletion\([\s\S]*?if \(!accessVerified\)[\s\S]*?accessVerified = false;[\s\S]*?CefMigrationTransactionMatch.PlanCompletion\(claim, key, store, protectedRoot,\s*new EvidenceStorage\(snapshot, readAnchor, readJournal\), Current\)/);
+    assert.match(root, /InspectMigrationCompletionInstalled[\s\S]*?RequireServiceIdentity\(\);[\s\S]*?OpenInstalled\(store, blob, check, readOnly: true\)[\s\S]*?private CefMigrationTransactionMatch.CompletionPlan\? InspectMigrationCompletionBound[\s\S]*?using var journal = openJournal\(Current\)[\s\S]*?profile.InspectLibraryRecoveryEvidence\(ReadAnchor\(\)\)[\s\S]*?inspection.RequireUserAccess\(access\)[\s\S]*?inspection.InspectMigrationCompletion\(claim, Key, store, blob, ReadAnchor, journal.ReadRecord, Current\)[\s\S]*?finally \{ retired = true; key\?\.Revoke\(\); \}/);
+    assert.match(registered, /ExportMigrationCompletion\([\s\S]*?CefLibraryRegistrationLease.OpenInstalled[\s\S]*?library.OpenExistingRoot\(\)[\s\S]*?library.CopyRecoveryRegistration\(\)[\s\S]*?WithLibraryRecoveryToken[\s\S]*?root.InspectMigrationCompletionInstalled\(profile, access, Bound, claim\)[\s\S]*?CefLibraryRecoveryReviewExport.Create\(evidence, registrationBytes\)[\s\S]*?finally \{ retired = true; \}/);
+    assert.match(joint, /ReadCompletionInstalled[\s\S]*?WithConsumedEvidenceInstalled[\s\S]*?claim.Request.StoreId != expectedStore[\s\S]*?profile.ExportMigrationCompletion\(token, evidenceCurrent, claim\)[\s\S]*?CefMigrationMatchedRecoveryEvidence.Create\(migration, result.Library\)[\s\S]*?DigestPlan\(completion, expectedStore\)/);
+    assert.match(auth, /CefInstalledMigrationCompletionAuthorization[\s\S]*?OpenMigrationRecoveryInstalled\(Current\)[\s\S]*?InspectIntentInstalled\(Current, \(intent, retainedIntent\)[\s\S]*?InspectInstalled\(retainedIntent, \(proof, retainedBoth\)[\s\S]*?ReadCompletionInstalled[\s\S]*?inspect\(intent, proof, Observe, trust.ReadTrustedDigest, retainedBoth\)/);
+    assert.match(auth, /VerifyInstalled[\s\S]*?Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?WithEvidence[\s\S]*?session.VerifyOnce/);
+    assert.doesNotMatch(broker + protocol, /CefInstalledMigrationCompletionAuthorization|ReadCompletionInstalled|ExportMigrationCompletion|InspectMigrationCompletion/);
+    assert.match(fixture, /Unanchored completion plan admitted[\s\S]*?completion-valid[\s\S]*?completion-revoked[\s\S]*?completion-wrong-claim[\s\S]*?Completion root lifetime remained usable[\s\S]*?Completion observation mutated generation files/);
+    requireInstalledJournalRoutes(root);
 });
