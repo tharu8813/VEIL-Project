@@ -177,15 +177,16 @@ internal sealed class CefMigrationReviewerLaunchScope
 
     internal static void RevokeSessionInstalled() => sessions.Revoke();
 
-    internal static async Task<CefMigrationReviewSignature?> RunSessionInstalledAsync(ClientIdentity owner, Guid generation,
-        ReadOnlyMemory<byte> package, Func<bool> ownerCurrent,
-        SafeProcessHandle authorizedAdministrator, Func<bool> administratorAuthorized,
+    internal static async Task<CefMigrationReviewSignature?> RunSessionInstalledAsync(CefBrokerOperationGate serial,
+        ClientIdentity owner, Guid generation, ReadOnlyMemory<byte> package,
+        Func<bool> admissionCurrent, Func<bool> ownerCurrent, Func<bool> finalCurrent,
+        Action cleanupPending, SafeProcessHandle authorizedAdministrator, Func<bool> administratorAuthorized,
         CancellationToken cancellation)
     {
         CefMigrationApprovalLease.RequireService();
         if (cancellation.IsCancellationRequested) return null;
         var scope = new CefMigrationReviewerLaunchScope();
-        var ticket = sessions.TryStart(scope);
+        var ticket = await sessions.TryStartUnderGateAsync(serial, scope, admissionCurrent, cancellation).ConfigureAwait(false);
         if (ticket is null) return null;
         bool drained = false, accepted = false;
         CefMigrationReviewSignature? signature = null;
@@ -198,8 +199,24 @@ internal sealed class CefMigrationReviewerLaunchScope
         }
         finally
         {
-            // Refuse revoked results, retain exceptional cleanup.
-            accepted = sessions.CompleteRun(ticket, drained);
+            // Reenter only after the reviewer and its watcher have returned.
+            // Cancellation must not prevent final custody accounting.
+            await serial.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                bool current = false;
+                try
+                {
+                    current = drained && !cancellation.IsCancellationRequested && finalCurrent() &&
+                        !cancellation.IsCancellationRequested;
+                }
+                finally
+                {
+                    accepted = sessions.CompleteRun(ticket, drained) && current;
+                    if (!drained) cleanupPending();
+                }
+            }
+            finally { serial.Release(); }
         }
         return accepted && !cancellation.IsCancellationRequested ? signature : null;
     }
