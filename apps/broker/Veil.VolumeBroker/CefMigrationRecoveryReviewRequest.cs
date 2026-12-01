@@ -37,14 +37,17 @@ internal sealed class CefMigrationRecoveryReviewRequest
 
     internal static CefMigrationRecoveryReviewRequest Parse(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.Length != Size || !bytes[..8].SequenceEqual("VEILMRQ1"u8) ||
-            bytes.Slice(ChallengeOffset, CefMigrationSignedRecoveryDecision.ChallengeSize).IndexOfAnyExcept((byte)0) < 0)
+        if (bytes.Length != Size)
+            throw new InvalidDataException("Invalid recovery review request size.");
+        byte[] owned = bytes.ToArray();
+        if (!owned.AsSpan(0, 8).SequenceEqual("VEILMRQ1"u8) ||
+            owned.AsSpan(ChallengeOffset, CefMigrationSignedRecoveryDecision.ChallengeSize).IndexOfAnyExcept((byte)0) < 0)
             throw new InvalidDataException("Invalid recovery review request.");
-        long expiry = BinaryPrimitives.ReadInt64LittleEndian(bytes[ExpiryOffset..]);
+        long expiry = BinaryPrimitives.ReadInt64LittleEndian(owned.AsSpan(ExpiryOffset));
         if (expiry <= 0 || expiry > DateTimeOffset.MaxValue.UtcTicks)
             throw new InvalidDataException("Invalid recovery review expiry.");
-        _ = CefMigrationMatchedRecoveryEvidence.Parse(bytes.Slice(8, CefMigrationMatchedRecoveryEvidence.Size));
-        return new(bytes.ToArray());
+        _ = CefMigrationMatchedRecoveryEvidence.Parse(owned.AsSpan(8, CefMigrationMatchedRecoveryEvidence.Size));
+        return new(owned);
     }
 
     internal bool Fresh(DateTimeOffset now) => Expires > now && Expires - now <= TimeSpan.FromMinutes(2);
