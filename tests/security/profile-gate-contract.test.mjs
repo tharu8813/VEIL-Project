@@ -2230,6 +2230,7 @@ function requireInstalledJournalRoutes(root) {
     const routes = [
         ['InspectRecoveryEvidenceInstalled', 'store, blob, check, readOnly: true'],
         ['InspectMigrationCompletionInstalled', 'store, blob, check, readOnly: true'],
+        ['InspectMigrationRestartInstalled', 'store, blob, check, readOnly: true'],
         ['ReadMigrationBaselineInstalled', 'store, blob, check, readOnly: true'],
         ['WithMigrationObservationsInstalled', 'store, blob, check, readOnly: true'],
         ['FinalizeRecoveryInstalled', 'store, blob, check'],
@@ -3722,4 +3723,29 @@ test('completion execution record consumes exact fresh signed approval before an
     assert.doesNotMatch(broker + protocol, /RecordInstalledExecution|CefMigrationCompletionExecutionRecord|VEILMFE1/);
     assert.match(fixture, /execution-bad-signature[\s\S]*?execution-guard-latched[\s\S]*?Execution guard escaped[\s\S]*?Completion execution replay admitted/);
     assert.match(native, /execution-partial[\s\S]*?execution-orphan[\s\S]*?Execution record readback mismatch[\s\S]*?Orphan execution marker admitted earlier stage[\s\S]*?Restart admitted existing execution marker/);
+});
+
+
+test('historical completion restart classifies exact authenticated armed or clean state without authorization', async () => {
+    const match = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationTransactionMatch.cs', 'utf8');
+    const reconcile = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReconciliation.cs', 'utf8');
+    const profile = await readFile('apps/broker/Veil.VolumeBroker/CefProtectedProfileLease.cs', 'utf8');
+    const root = await readFile('apps/broker/Veil.VolumeBroker/CefLibraryProtectedRootLease.cs', 'utf8');
+    const registered = await readFile('apps/broker/Veil.VolumeBroker/CefRegisteredProfileLease.cs', 'utf8');
+    const joint = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationJointRecoveryObservation.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(match, /ObserveRestart\([\s\S]*?var stable = new StableStorage\(storage\)[\s\S]*?before.AsSpan\(\).SequenceEqual\(actual\)[\s\S]*?!after.AsSpan\(\).SequenceEqual\(actual\)[\s\S]*?CefLibraryRecoveryInspector.Inspect\(key, expectedStore, protectedRoot, stable, Current\)[\s\S]*?new CompletionProjection\(stable, anchor, after, before\)[\s\S]*?PlanCompletion\(claim, key, expectedStore, protectedRoot, historic, Current\)[\s\S]*?actual.AsSpan\(\).SequenceEqual\(stable.ReadJournal\(\)\)[\s\S]*?finally \{ if \(!accepted\) key.Revoke\(\); \}/);
+    assert.match(reconcile, /CefMigrationCompletionRestartState[\s\S]*?Unresolved, ArmedObserved, CleanObserved/);
+    assert.match(reconcile, /Classify\([\s\S]*?FixedTimeEquals\(review.Intent.CopyRecord\(\), intent.CopyRecord\(\)\)[\s\S]*?DigestPlan\(fresh.Observation, expectedStore\)[\s\S]*?state != fresh.State[\s\S]*?MatchesHistoricalIntent\(intent, original, expectedStore,[\s\S]*?VerifyData\(CefMigrationCompletionAuthorization.SigningMessage\(review.CopyRequest\(\)\),[\s\S]*?return Trusted\(\) && History\(\) && Trusted\(\) && current\(\) \? state : unresolved/);
+    assert.match(profile, /InspectMigrationRestart\([\s\S]*?if \(!accessVerified\)[\s\S]*?accessVerified = false;[\s\S]*?ObserveRestart\(claim, key, store, protectedRoot,[\s\S]*?new EvidenceStorage\(snapshot, readAnchor, readJournal\), reviewed, Current\)/);
+    assert.match(root, /InspectMigrationRestartInstalled[\s\S]*?OpenInstalled\(store, blob, check, readOnly: true\)[\s\S]*?private CefMigrationCompletionRestartObservation\? InspectMigrationRestartBound[\s\S]*?using var journal = openJournal\(Current\)[\s\S]*?inspection.RequireUserAccess\(access\)[\s\S]*?inspection.InspectMigrationRestart\(claim, Key, store, blob, ReadAnchor, journal.ReadRecord, reviewed, Current\)[\s\S]*?finally \{ retired = true; key\?\.Revoke\(\); \}/);
+    assert.match(registered, /ExportMigrationRestart\([\s\S]*?library.CopyRecoveryRegistration\(\)[\s\S]*?root.InspectMigrationRestartInstalled\(profile, access, Bound, claim, reviewed\)[\s\S]*?restart.Plan.ArmedFingerprint[\s\S]*?CefLibraryRecoveryReviewExport.Create\(evidence, registrationBytes\)/);
+    assert.match(joint, /ReadRestartInstalled[\s\S]*?WithConsumedEvidenceInstalled[\s\S]*?profile.ExportMigrationRestart\(token, evidenceCurrent, claim, reviewed\)[\s\S]*?new CefMigrationCompletionRestartEvidence\(result.Restart.State, completion\)/);
+    assert.match(reconcile, /ClassifyInstalled[\s\S]*?InspectExecutionInstalled\(Current, \(execution, retainedExecution\)[\s\S]*?InspectIntentInstalled\(retainedExecution, \(intent, retainedIntent\)[\s\S]*?InspectInstalled\(retainedIntent, \(proof, retainedAll\)[\s\S]*?ReadRestartInstalled[\s\S]*?execution.Review.Observation.Plan, cancellation\), trust.ReadTrustedDigest, retainedAll/);
+    assert.doesNotMatch(reconcile + match, /ReplaceFlushed|File.Delete|File.Move|AdvanceAnchor|RecordInstalledExecution|VerifyOnce\(/);
+    assert.doesNotMatch(broker + protocol, /ClassifyInstalled|ReadRestartInstalled|CefMigrationCompletionReconciliation|InspectMigrationRestart/);
+    assert.match(fixture, /restart-armed[\s\S]*?restart-clean[\s\S]*?restart-bad-signature[\s\S]*?restart-state-change[\s\S]*?Restart reconciliation modified real evidence/);
+    requireInstalledJournalRoutes(root);
 });
