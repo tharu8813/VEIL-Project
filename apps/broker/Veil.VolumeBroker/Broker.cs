@@ -698,6 +698,51 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { serial.Release(); }
     }
 
+    // Dormant trusted internal bridge only. The caller supplies the exact
+    // detached proposal, independently authorized administrator and proposal
+    // generation from retained review material, never a browser nomination.
+    // No lock is held across interactive review or process drain.
+    private async Task<CefMigrationReviewSignature?> RunRegisteredMigrationReviewAsync(
+        object expectedGeneration, ClientIdentity expectedOwner, Guid reviewGeneration,
+        ReadOnlyMemory<byte> package, SafeProcessHandle authorizedAdministrator,
+        Func<bool> administratorAuthorized, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(administratorAuthorized);
+        if (reviewGeneration == Guid.Empty ||
+            package.Length is < CefMigrationReviewExport.HeaderSize or > CefMigrationReviewExport.MaximumBytes)
+            return null;
+        SafeProcessHandle? retained = null;
+        bool UnderGateCurrent() => !cancellation.IsCancellationRequested && !config.Development &&
+            !diagnosticRelock.Pending && !diagnosticSession.Occupied && pendingCefChild is null &&
+            completedPreflight is null && unresolvedCefStops.Count == 0 &&
+            ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration) &&
+            authenticatedOwner == expectedOwner && !cancellation.IsCancellationRequested;
+        bool RetainedCurrent()
+        {
+            // This callback is also sampled off gate: never read mutable broker fields here.
+            try
+            {
+                return !cancellation.IsCancellationRequested && retained is { IsInvalid: false, IsClosed: false } &&
+                    Native.IsRunning(retained) && Native.ObserveProcess(retained) == expectedOwner;
+            }
+            catch (Exception error) when (error is not OutOfMemoryException) { return false; }
+        }
+        bool Admit()
+        {
+            if (!UnderGateCurrent() || authenticatedOwnerHandle is not { } ownerHandle) return false;
+            retained = Native.OpenForWait(expectedOwner, ownerHandle);
+            return RetainedCurrent() && UnderGateCurrent();
+        }
+        try
+        {
+            return await CefMigrationReviewerLaunchScope.RunSessionInstalledAsync(serial, expectedOwner,
+                reviewGeneration, package, Admit, RetainedCurrent,
+                () => UnderGateCurrent() && RetainedCurrent(), EnsureCefStopRetry,
+                authorizedAdministrator, administratorAuthorized, cancellation).ConfigureAwait(false);
+        }
+        finally { retained?.Dispose(); }
+    }
+
     // Dormant read-only bridge. Keep the exact owner generation serialized
     // through bounded response delivery. Neither authority nor store comes from the wire.
     private async Task<bool> ReadRegisteredMigrationBaselineAsync(
