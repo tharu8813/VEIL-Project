@@ -106,6 +106,30 @@ internal static partial class CefLibraryAnchorRegistryReader
             catch { writer.Dispose(); throw; }
         }
 
+        // Independent recovery signer must retain its own exact administrator
+        // token observation. This does not grant generic migration key access.
+        internal static RecoveryReviewerTrustLease OpenMigrationRecoveryReviewerInstalled(ClientIdentity owner,
+            CefRecoveryAdministratorObservation expected, Func<bool> current)
+        {
+            void Identity()
+            {
+                using var impersonated = WindowsIdentity.GetCurrent(true);
+                using var user = WindowsIdentity.GetCurrent();
+                if (!OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != Architecture.X64 ||
+                    RuntimeInformation.ProcessArchitecture != Architecture.X64 || impersonated is not null ||
+                    user.IsSystem || !string.Equals(Environment.ProcessPath, CefMigrationReviewPeerLease.InstalledReviewerPath,
+                        StringComparison.OrdinalIgnoreCase))
+                    throw new UnauthorizedAccessException("Installed migration recovery reviewer required.");
+                using var process = System.Diagnostics.Process.GetCurrentProcess();
+                CefRecoveryAdministratorPolicy.RequireSame(expected,
+                    CefProcessTokenObserver.ObserveReviewAdministratorPrimary(process.SafeHandle, expected.Identity), owner);
+            }
+            Identity();
+            var writer = CefSystemBaselineWriterLock.AcquireLibraryAnchor();
+            try { return OpenCore(RegistryHive.LocalMachine, "VEIL.CefLibraryMigrationRecoveryTrust", null, Identity, current, writer); }
+            catch { writer.Dispose(); throw; }
+        }
+
 #if VEIL_CEF_PROFILE_ACCESS_TEST
         internal static RecoveryReviewerTrustLease OpenFixture(Guid fixture, string sid, Func<bool> current)
         {
