@@ -448,6 +448,71 @@ internal static class CefMigrationTransactionMatchTests
         }
         Console.WriteLine("PASS: historical signed execution restart classification (21 scenarios)");
 
+        foreach (string mode in new[] { "report-clean", "report-armed", "report-unresolved", "report-unknown-state",
+            "report-empty-challenge", "report-zero-challenge", "report-long-challenge", "report-revoked-before",
+            "report-revoked-after", "report-classifier-throw", "report-mutable-challenge", "report-copy-isolation",
+            "report-wrong-challenge", "report-wrong-marker", "report-bad-domain", "report-bad-status",
+            "report-short", "report-trailing", "report-digest-change" })
+        {
+            byte[] nonce = RandomNumberGenerator.GetBytes(CefMigrationCompletionResultReport.ChallengeSize);
+            if (mode == "report-empty-challenge") nonce = [];
+            if (mode == "report-zero-challenge") nonce.AsSpan().Clear();
+            if (mode == "report-long-challenge") nonce = new byte[33];
+            byte[] exactNonce = nonce.ToArray();
+            bool current = mode != "report-revoked-before";
+            int samples = 0;
+            var report = CefMigrationCompletionResultReport.Observe(executionRecord, nonce, () =>
+            {
+                samples++;
+                if (mode == "report-classifier-throw") throw new IOException("Fixture classifier failed.");
+                if (mode == "report-revoked-after") current = false;
+                if (mode == "report-mutable-challenge") nonce.AsSpan().Clear();
+                return mode switch
+                {
+                    "report-armed" => CefMigrationCompletionRestartState.ArmedObserved,
+                    "report-unresolved" => CefMigrationCompletionRestartState.Unresolved,
+                    "report-unknown-state" => (CefMigrationCompletionRestartState)99,
+                    _ => CefMigrationCompletionRestartState.CleanObserved
+                };
+            }, () => current);
+            bool refused = mode is "report-unresolved" or "report-unknown-state" or "report-empty-challenge" or
+                "report-zero-challenge" or "report-long-challenge" or "report-revoked-before" or
+                "report-revoked-after" or "report-classifier-throw";
+            Check((report is null) == refused, "Completion result report: " + mode);
+            if (mode is "report-empty-challenge" or "report-zero-challenge" or "report-long-challenge" or "report-revoked-before")
+                Check(samples == 0, "Invalid report context reached classifier.");
+            if (report is null) continue;
+            byte[] bytes = report.CopyRecord();
+            Check(bytes.Length == CefMigrationCompletionResultReport.Size &&
+                report.State == (mode == "report-armed" ? CefMigrationCompletionRestartState.ArmedObserved :
+                    CefMigrationCompletionRestartState.CleanObserved), "Report state/size mismatch.");
+            byte[] parseNonce = exactNonce.ToArray();
+            var parseMarker = executionRecord;
+            if (mode == "report-copy-isolation") report.CopyRecord().AsSpan().Clear();
+            if (mode == "report-wrong-challenge") parseNonce[0] ^= 1;
+            if (mode == "report-wrong-marker")
+            {
+                byte[] differentSignature = historicalSignature.ToArray(); differentSignature[0] ^= 1;
+                parseMarker = CefMigrationCompletionExecutionRecord.Create(historicalSession.CopyReviewPackage(), differentSignature, key);
+            }
+            if (mode == "report-bad-domain") bytes[0] ^= 1;
+            if (mode == "report-bad-status") bytes[8] = 0;
+            if (mode == "report-short") bytes = bytes[..^1];
+            if (mode == "report-trailing") bytes = [..bytes, 0];
+            if (mode == "report-digest-change") bytes[^1] ^= 1;
+            bool invalid = mode is "report-wrong-challenge" or "report-wrong-marker" or "report-bad-domain" or
+                "report-bad-status" or "report-short" or "report-trailing" or "report-digest-change";
+            try
+            {
+                var parsed = CefMigrationCompletionResultReport.ParseExpected(bytes, parseNonce, parseMarker);
+                Check(!invalid && parsed.State == report.State && parsed.CopyRecord().SequenceEqual(report.CopyRecord()),
+                    "Invalid report accepted or detached record changed: " + mode);
+            }
+            catch (InvalidDataException) { Check(invalid, "Valid report rejected: " + mode); }
+        }
+        Console.WriteLine("PASS: bounded exact completion result report (19 scenarios)");
+
+
         int genericAuthorityChecks = 0;
         foreach (bool retainedNativeMarkerCustody in new[] { false, true })
         foreach (string mode in new[] { "journal-valid", "journal-bad-signature", "journal-expired",
