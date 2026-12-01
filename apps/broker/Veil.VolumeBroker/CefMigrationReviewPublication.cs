@@ -9,7 +9,7 @@ internal enum CefMigrationApprovalPublicationResult { Refused, Published, Public
 
 // Trusted synchronous integration seam. The installed adapter supplies a
 // freshly opened joint observation scope and the protected signed publisher.
-// No thread-bound lease crosses an await or survives this operation.
+// Thread-bound leases remain local to this synchronous operation.
 internal sealed class CefMigrationReviewPublication
 {
     private int attempted;
