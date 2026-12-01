@@ -3536,3 +3536,27 @@ test('migration recovery consumption persists exact signed proof without replace
     assert.match(fixture, /invalid-signature[\s\S]*?fresh-after[\s\S]*?write-throw[\s\S]*?Consumption replay/);
     assert.match(native, /partial[\s\S]*?unknown[\s\S]*?revoked-create[\s\S]*?unprotected[\s\S]*?Restart admitted existing recovery consumption evidence/);
 });
+
+test('retained recovery consumption reconciliation is historical and read-only', async () => {
+    const reconcile = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReconciliation.cs', 'utf8');
+    const disk = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryConsumptionFile.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationRecoveryReconciliationTests.cs', 'utf8');
+    const native = await readFile('tests/security/CefProcessBindingCheck/CefMigrationRecoveryConsumptionWindowsTests.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    assert.match(reconcile, /Unresolved, Empty, MatchedHistoricalSignature/);
+    assert.match(reconcile, /expectedStore == Guid.Empty[\s\S]*?request.Store != expectedStore[\s\S]*?FixedTimeEquals\(request.CreateDecision\(\), decision\)[\s\S]*?SHA256.HashData\(key\)[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)[\s\S]*?observed.Store == expectedStore[\s\S]*?FixedTimeEquals\(evidence, observed.CopyRecord\(\)\)/);
+    assert.match(reconcile, /!Trusted\(\) \|\| !Same\(\)[\s\S]*?ImportSubjectPublicKeyInfo\(key, out int consumed\)[\s\S]*?verifier.KeySize != 256[\s\S]*?1\.2\.840\.10045\.3\.1\.7[\s\S]*?verifier.VerifyData\(CefMigrationSignedRecoveryDecision.SigningMessage\(decision\), signature,[\s\S]*?return Trusted\(\) && Same\(\) && Trusted\(\) && current\(\)/);
+    assert.match(reconcile, /InspectInstalled\([\s\S]*?RequireService\(\);[\s\S]*?token.RequireCurrent\(\);[\s\S]*?token.VerifiedMigrationOwner\(\) != owner[\s\S]*?CefRecoveryAdministratorPolicy.RequireSame\(administrator,[\s\S]*?OpenMigrationRecoveryInstalled\(Current\)[\s\S]*?CefMigrationRecoveryConsumptionFile.InspectInstalled\(Current, \(proof, retained\) =>[\s\S]*?ReadMatchedInstalled\(expectedStore, owner, token,[\s\S]*?trust.ReadTrustedDigest, retained/);
+    assert.doesNotMatch(reconcile, /CefMigrationSignedRecoveryDecision.Verify\(|VerifyOnce\(|ConsumeInstalled\(|WriteInstalled\(|File.Delete|File.Move|FinalizeLibraryRecovery|AdvanceAnchor|OpenMigrationInstalled\(/);
+    const start = disk.indexOf('private static CefMigrationRecoveryReconciliationResult InspectCore(');
+    const end = disk.indexOf('private static string[] Inventory(', start);
+    assert.ok(start >= 0 && end > start);
+    const read = disk.slice(start, end);
+    assert.match(read, /DirectoryPins.Open\(directory, sid\)[\s\S]*?names.Length == 0[\s\S]*?Inventory\(directory, pins\).Length == 0[\s\S]*?names.SequenceEqual\(new\[\] \{ Name \}, StringComparer.Ordinal\)[\s\S]*?FileMode.Open, FileAccess.Read, FileShare.Read[\s\S]*?CefMigrationApprovalLease.ReadExact[\s\S]*?CefMigrationRecoveryConsumedRecord.Parse\(exact\)/);
+    assert.match(read, /!active \|\| failed \|\| Environment.CurrentManagedThreadId != thread[\s\S]*?Inventory\(directory, pins\).SequenceEqual\(names, StringComparer.Ordinal\)[\s\S]*?FixedTimeEquals\(exact,[\s\S]*?ReadExact\(file, path, exact.Length, sid\)[\s\S]*?failed = true;[\s\S]*?Retained\(\) && inspect\(proof, Retained\) && Retained\(\)[\s\S]*?finally \{ active = false; \}/);
+    assert.doesNotMatch(read, /FileMode.Create|FileAccess.Write|\.Write\(|File.Delete|File.Move|Directory.Delete/);
+    assert.doesNotMatch(broker + protocol, /CefMigrationRecoveryReconciliation|MatchesHistoricalSignature/);
+    assert.match(fixture, /expired-history[\s\S]*?rotated-pin[\s\S]*?late-change[\s\S]*?Historical signature became live approval/);
+    assert.match(native, /partial-read[\s\S]*?changed-inventory[\s\S]*?bad-acl-read[\s\S]*?corrupt-read[\s\S]*?Recovery consumption handle not retained[\s\S]*?Recovery inspection guard escaped[\s\S]*?Recovery inspection modified original evidence/);
+});
