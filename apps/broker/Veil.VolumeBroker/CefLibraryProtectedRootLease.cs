@@ -300,6 +300,46 @@ internal sealed partial class CefLibraryProtectedRootLease : IDisposable
         finally { retired = true; key?.Revoke(); }
     }
 
+    internal CefMigrationCompletionRestartObservation? InspectMigrationRestartInstalled(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent, CefMigrationBoundClaim claim, CefMigrationTransactionMatch.CompletionPlan reviewed)
+    {
+        RequireServiceIdentity();
+        return InspectMigrationRestartBound(profile, access, transactionCurrent, claim, reviewed,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenInstalled(store, blob, check, readOnly: true));
+    }
+
+#if VEIL_CEF_PROFILE_ACCESS_TEST
+    internal CefMigrationCompletionRestartObservation? InspectMigrationRestartFixture(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent, CefMigrationBoundClaim claim, CefMigrationTransactionMatch.CompletionPlan reviewed, Guid fixture, string sid)
+    {
+        if (fixtureSid?.Value != sid) throw new UnauthorizedAccessException("Fixture root identity mismatch.");
+        return InspectMigrationRestartBound(profile, access, transactionCurrent, claim, reviewed,
+            check => CefLibraryAnchorRegistryReader.RecoveryJournalLease.OpenFixture(fixture, sid, store, blob, check, readOnly: true));
+    }
+#endif
+
+    private CefMigrationCompletionRestartObservation? InspectMigrationRestartBound(CefProtectedProfileLease profile,
+        SafeAccessTokenHandle access, Func<bool> transactionCurrent, CefMigrationBoundClaim claim, CefMigrationTransactionMatch.CompletionPlan reviewed,
+        Func<Func<bool>, CefLibraryAnchorRegistryReader.RecoveryJournalLease> openJournal)
+    {
+        try
+        {
+            bool Current()
+            {
+                if (!transactionCurrent()) return false;
+                RequireCurrent();
+                return transactionCurrent();
+            }
+            if (!Current()) return null;
+            using var journal = openJournal(Current);
+            using var inspection = profile.InspectLibraryRecoveryEvidence(ReadAnchor());
+            inspection.RequireUserAccess(access);
+            var result = inspection.InspectMigrationRestart(claim, Key, store, blob, ReadAnchor, journal.ReadRecord, reviewed, Current);
+            return Current() ? result : null;
+        }
+        finally { retired = true; key?.Revoke(); }
+    }
+
     // Clean authenticated snapshot only. The read-only journal lease
     // holds the same cross-process exclusion as the mutation path.
     internal Veil.Desktop.CefMigrationBaseline ReadMigrationBaselineInstalled(CefProtectedProfileLease profile,
