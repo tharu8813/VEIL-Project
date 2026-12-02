@@ -38,6 +38,37 @@ internal static class CefMigrationTransactionMatchTests
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
+    private sealed class HandoffChannel(params byte[][] input) : ICefMigrationMessageChannel
+    {
+        private int message, offset;
+        internal readonly List<byte[]> Written = [];
+        internal Action? OnRead, OnWrite;
+        internal int? Boundary;
+        public bool IsMessageComplete { get; private set; }
+        public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (message >= input.Length) return ValueTask.FromResult(0);
+            var frame = input[message];
+            int length = message == 0 ? Math.Min(frame.Length, Boundary ?? frame.Length) : frame.Length;
+            int count = Math.Min(Math.Min(buffer.Length, 19), length - offset);
+            if (count <= 0) return ValueTask.FromResult(0);
+            frame.AsMemory(offset, count).CopyTo(buffer);
+            offset += count;
+            IsMessageComplete = offset == length;
+            if (IsMessageComplete) { message++; offset = 0; }
+            OnRead?.Invoke();
+            return ValueTask.FromResult(count);
+        }
+        public ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            Written.Add(buffer.ToArray());
+            OnWrite?.Invoke();
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private static void Check(bool ok, string message)
     {
         if (!ok) throw new InvalidOperationException(message);
@@ -420,6 +451,92 @@ internal static class CefMigrationTransactionMatchTests
                 "Client query replay admitted.");
         }
         Console.WriteLine("PASS: exact signed client context and single query (17 scenarios)");
+
+
+        // A fresh package for the live wire; historical fixtures above use a
+        // deliberately fixed wall clock and must never enter this exchange.
+        var wireSession = CefMigrationCompletionAuthorization.Begin(owner, generation, store, intent, original,
+            () => observation, () => pin, () => true)
+            ?? throw new InvalidOperationException("Fixture completion wire challenge missing.");
+        byte[] wirePackage = wireSession.CopyReviewPackage();
+        var wireReview = CefMigrationCompletionReview.Parse(wirePackage);
+        var wireSigned = new CefMigrationRecoveryResumeSignature(wireSession.CopyRequest(),
+            Sign(CefMigrationCompletionAuthorization.SigningMessage(wireSession.CopyRequest())), key);
+        var wireMarker = CefMigrationCompletionExecutionRecord.Create(wirePackage, wireSigned.Signature, key);
+        foreach (string mode in new[] { "handoff-send-valid", "handoff-send-domain", "handoff-send-digest",
+            "handoff-send-signature", "handoff-send-short", "handoff-send-trailing", "handoff-send-split",
+            "handoff-send-wrong-generation", "handoff-send-pin", "handoff-send-revoked", "handoff-ready-revoked" })
+        {
+            byte[] reply = CefMigrationCompletionHandoffWire.EncodeSigned(wireReview, wireSigned);
+            if (mode == "handoff-send-domain") reply[0] ^= 1;
+            if (mode == "handoff-send-digest") reply[8] ^= 1;
+            if (mode == "handoff-send-signature") reply[40 + CefMigrationCompletionAuthorization.Size] ^= 1;
+            if (mode == "handoff-send-short") reply = reply[..^1];
+            if (mode == "handoff-send-trailing") reply = [..reply, 0];
+            var channel = new HandoffChannel(reply);
+            if (mode == "handoff-send-split") channel.Boundary = 20;
+            bool live = true;
+            byte[] trusted = pin.ToArray();
+            if (mode == "handoff-send-pin") channel.OnRead = () => trusted = new byte[32];
+            if (mode == "handoff-send-revoked") channel.OnRead = () => live = false;
+            var handoff = new CefMigrationCompletionHandoff();
+            var pending = handoff.SendAsync(channel, wirePackage, store,
+                mode == "handoff-send-wrong-generation" ? Guid.NewGuid() : generation,
+                () => trusted, () => live, CancellationToken.None).GetAwaiter().GetResult();
+            bool valid = mode is "handoff-send-valid" or "handoff-ready-revoked";
+            Check((pending is not null) == valid, "Completion handoff sender: " + mode);
+            if (pending is not null)
+            {
+                Check(pending.CopySigned().Signature.SequenceEqual(wireSigned.Signature), "Handoff signature changed.");
+                Check(channel.Written.Count == 1, "Readiness sent before listener creation.");
+                if (mode == "handoff-ready-revoked") live = false;
+                bool refused = false;
+                try { pending.SignalReadyAsync(CancellationToken.None).GetAwaiter().GetResult(); }
+                catch (UnauthorizedAccessException) { refused = true; }
+                Check(refused == !live && channel.Written.Count == (live ? 2 : 1), "Readiness authority boundary.");
+                if (live) Check(CefMigrationCompletionHandoffWire.MatchesReady(channel.Written[1], wireMarker), "Wrong ready marker.");
+                live = true;
+                bool replay = false;
+                try { pending.SignalReadyAsync(CancellationToken.None).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException) { replay = true; }
+                Check(replay, "Readiness replay accepted.");
+            }
+            Check(handoff.SendAsync(channel, wirePackage, store, generation, () => pin, () => true,
+                CancellationToken.None).GetAwaiter().GetResult() is null, "Handoff sender replay accepted.");
+        }
+        foreach (string mode in new[] { "handoff-receive-valid", "handoff-receive-domain", "handoff-receive-split",
+            "handoff-receive-denied", "handoff-receive-refused", "handoff-receive-wrong-store",
+            "handoff-receive-ready-domain", "handoff-receive-ready-digest", "handoff-receive-ready-short",
+            "handoff-receive-ready-trailing", "handoff-receive-ready-missing", "handoff-receive-pin" })
+        {
+            byte[] package = CefMigrationCompletionHandoffWire.EncodePackage(wirePackage);
+            byte[] ready = CefMigrationCompletionHandoffWire.EncodeReady(wireMarker);
+            if (mode == "handoff-receive-domain") package[0] ^= 1;
+            if (mode == "handoff-receive-ready-domain") ready[0] ^= 1;
+            if (mode == "handoff-receive-ready-digest") ready[8] ^= 1;
+            if (mode == "handoff-receive-ready-short") ready = ready[..^1];
+            if (mode == "handoff-receive-ready-trailing") ready = [..ready, 0];
+            var channel = mode == "handoff-receive-ready-missing" ? new HandoffChannel(package) : new HandoffChannel(package, ready);
+            if (mode == "handoff-receive-split") channel.Boundary = 20;
+            byte[] trusted = pin.ToArray();
+            if (mode == "handoff-receive-pin") channel.OnWrite = () => trusted = new byte[32];
+            int signs = 0;
+            Task<CefMigrationRecoveryResumeSignature?> SignReview(ReadOnlyMemory<byte> bytes, Func<bool> current, CancellationToken token)
+            {
+                signs++;
+                Check(current() && bytes.Span.SequenceEqual(wirePackage), "Wrong completion package reviewed.");
+                return Task.FromResult<CefMigrationRecoveryResumeSignature?>(mode == "handoff-receive-refused" ? null : wireSigned);
+            }
+            var handoff = new CefMigrationCompletionHandoff();
+            bool accepted = handoff.ReceiveAsync(channel, mode == "handoff-receive-wrong-store" ? Guid.NewGuid() : store,
+                generation, () => trusted, () => mode != "handoff-receive-denied", SignReview,
+                CancellationToken.None).GetAwaiter().GetResult();
+            bool shouldSign = mode is not ("handoff-receive-domain" or "handoff-receive-split" or "handoff-receive-denied" or "handoff-receive-wrong-store");
+            Check(accepted == (mode == "handoff-receive-valid") && signs == (shouldSign ? 1 : 0), "Completion handoff receiver: " + mode);
+            Check(!handoff.ReceiveAsync(channel, store, generation, () => pin, () => true, SignReview,
+                CancellationToken.None).GetAwaiter().GetResult(), "Handoff receiver replay accepted.");
+        }
+        Console.WriteLine("PASS: signed completion handoff and correlated readiness (23 scenarios)");
 
         historicalClock.Now = now.AddDays(1);
         Check(!CefMigrationCompletionReview.Parse(historicalSession.CopyReviewPackage()).Fresh(historicalClock.Now),
