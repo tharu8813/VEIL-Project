@@ -941,7 +941,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
     // are bounded synchronous custody checks/resume, not broker reentry.
     private async Task<CefLibraryRecoveryFinalizationResult> CoordinateRegisteredMigrationCompletionAsync(
         object expectedGeneration, SafeProcessHandle reviewerProcess, ClientIdentity reviewer,
-        Func<bool> reviewerCurrent, Action resumeRetainedReviewer, CancellationToken stop)
+        Func<bool> reviewerCurrent, Action resumeRetainedReviewer, CancellationToken stop,
+        CefMigrationReviewSessionSlot<CefMigrationReviewerLaunchScope>.Ticket reviewerSession)
     {
         NamedPipeServerStream? reviewPipe = null;
         CefMigrationReviewPeerLease? peer = null;
@@ -957,7 +958,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             authenticatedOwner == capturedOwner && ReferenceEquals(unlockOwner, expectedGeneration) &&
             !diagnosticRelock.Pending && !diagnosticSession.Occupied && pendingCefChild is null &&
             completedPreflight is null && unresolvedCefStops.Count == 0 &&
-            !CefMigrationReviewerLaunchScope.SessionOccupied && CandidateAuthorityCurrent(expectedGeneration) &&
+            CefMigrationReviewerLaunchScope.CompletionSessionCurrent(reviewerSession) && CandidateAuthorityCurrent(expectedGeneration) &&
+            CefMigrationReviewerLaunchScope.CompletionSessionCurrent(reviewerSession) &&
             ReferenceEquals(authenticatedGeneration, captured) && authenticatedOwner == capturedOwner;
         bool AdministratorCurrent()
         {
@@ -1020,7 +1022,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             receipt = await pending!.ExecuteOnceAsync((signed, signalReady) =>
                 CompleteRegisteredMigrationAndReportAsync(expectedGeneration, generation, completion!,
                     signed.Request, signed.Signature, signed.PublicKey, reviewerProcess,
-                    AdministratorCurrent, stop, signalReady)).ConfigureAwait(false);
+                    AdministratorCurrent, stop, reviewerSession, signalReady)).ConfigureAwait(false);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -1060,6 +1062,7 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         object expectedGeneration, Guid completionGeneration, CefInstalledMigrationCompletionAuthorization completion,
         ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
         SafeProcessHandle administratorProcess, Func<bool> administratorCurrent, CancellationToken stop,
+        CefMigrationReviewSessionSlot<CefMigrationReviewerLaunchScope>.Ticket reviewerSession,
         Func<CancellationToken, Task>? signalReady = null)
     {
         if (completionGeneration == Guid.Empty || reviewed.Length != CefMigrationCompletionAuthorization.Size ||
@@ -1074,8 +1077,9 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             bool IdleOwner() => !stop.IsCancellationRequested && !config.Development &&
                 !diagnosticRelock.Pending && !diagnosticSession.Occupied && pendingCefChild is null &&
                 completedPreflight is null && unresolvedCefStops.Count == 0 &&
-                !CefMigrationReviewerLaunchScope.SessionOccupied &&
-                ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration);
+                CefMigrationReviewerLaunchScope.CompletionSessionCurrent(reviewerSession) &&
+                ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration) &&
+                CefMigrationReviewerLaunchScope.CompletionSessionCurrent(reviewerSession);
             if (!IdleOwner() || authenticatedGeneration is not { } authority ||
                 authenticatedOwner is not { } owner || authenticatedOwnerHandle is not { } ownerHandle)
                 return CefLibraryRecoveryFinalizationResult.Refused;
