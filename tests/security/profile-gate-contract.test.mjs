@@ -3999,7 +3999,7 @@ test('signed completion workflow holds serialization until owner retirement even
     const route = broker.slice(broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> CompleteRegisteredMigrationAndReportAsync('), broker.indexOf('// Operation-local read-only result listener.'));
     const workflow = reconcile.slice(reconcile.indexOf('internal static class CefMigrationCompletionWorkflow'));
     assert.match(route, /completionGeneration == Guid.Empty \|\| reviewed.Length != CefMigrationCompletionAuthorization.Size[\s\S]*?signature.Length != CefMigrationSignedRecoveryDecision.SignatureSize[\s\S]*?publicKey.Length != CefMigrationSignedRecoveryDecision.PublicKeySize[\s\S]*?reviewed.ToArray\(\), exactSignature = signature.ToArray\(\), exactKey = publicKey.ToArray\(\);[\s\S]*?await serial.WaitAsync\(stop\)/);
-    assert.match(route, /!CefMigrationReviewerLaunchScope.SessionOccupied[\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\) && CandidateAuthorityCurrent\(expectedGeneration\)[\s\S]*?ReferenceEquals\(authenticatedGeneration, authority\) && authenticatedOwner == owner[\s\S]*?administratorCurrent\(\)[\s\S]*?LaunchTokenLease.Acquire\(ownerHandle, owner\)/);
+    assert.match(route, /CefMigrationReviewerLaunchScope.CompletionSessionCurrent\(reviewerSession\)[\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\) && CandidateAuthorityCurrent\(expectedGeneration\) &&\s*CefMigrationReviewerLaunchScope.CompletionSessionCurrent\(reviewerSession\)[\s\S]*?ReferenceEquals\(authenticatedGeneration, authority\) && authenticatedOwner == owner[\s\S]*?administratorCurrent\(\)[\s\S]*?LaunchTokenLease.Acquire\(ownerHandle, owner\)/);
     assert.match(route, /token.RequireCurrent\(\);[\s\S]*?CefRegisteredProfileLease.OpenInstalled[\s\S]*?TokenCurrent\(\) && retained\(\)[\s\S]*?admitted = true;[\s\S]*?CefMigrationCompletionWorkflow.RunAsync\([\s\S]*?completion.CompleteInstalledExecution\(owner, completionGeneration, exactRequest, exactSignature, exactKey,\s*token, administratorProcess, TokenCurrent, administratorCurrent, OpenProfile, stop\)/);
     assert.match(route, /!TokenCurrent\(\) \|\| !completion.TryReserveResultListener\(owner, completionGeneration, stop\)[\s\S]*?CreateResultInstalled\(\)[\s\S]*?connect.CancelAfter\(TimeSpan.FromSeconds\(15\)\)[\s\S]*?WaitForConnectionAsync\(connect.Token\)[\s\S]*?if \(!TokenCurrent\(\)\) return;[\s\S]*?ServeInstalledExecutionReportAsync\(pipe, owner, completionGeneration, token,\s*TokenCurrent, OpenProfile, stop\)[\s\S]*?if \(ReferenceEquals\(unlockOwner, expectedGeneration\)\) ClearAuthenticatedOwner\(\);[\s\S]*?return admitted \? CefLibraryRecoveryFinalizationResult.CompletionUncertain : CefLibraryRecoveryFinalizationResult.Refused;[\s\S]*?finally \{ serial.Release\(\); \}/);
     assert.equal([...route.matchAll(/serial.WaitAsync\(/g)].length, 1);
@@ -4082,7 +4082,7 @@ test('completion coordinator binds protected registration and retained peer to o
     assert.match(route, /ReferenceEquals\(authenticatedGeneration, captured\)[\s\S]*?authenticatedOwner == capturedOwner[\s\S]*?CandidateAuthorityCurrent\(expectedGeneration\)[\s\S]*?peer.RequireCompletionAdministrator\(owner, generation\)/);
     assert.match(route, /await serial.WaitAsync\(stop\)[\s\S]*?captured = authority;\s*capturedOwner = owner;\s*generation = authority.MigrationApprovalGeneration;[\s\S]*?LaunchTokenLease.Acquire\(ownerHandle, owner\)[\s\S]*?token.RequireCurrent\(\);[\s\S]*?profile.OpenLibraryRegistration\(\)\)\s*store = registration.ReadStore\(\);/);
     assert.match(route, /CreateCompletionReviewInstalled\(\);[\s\S]*?connect.CancelAfter\(TimeSpan.FromSeconds\(15\)\)[\s\S]*?resumeRetainedReviewer\(\);[\s\S]*?WaitForConnectionAsync\(connect.Token\)[\s\S]*?CefMigrationReviewPeerLease.OpenInstalledAsync\(reviewPipe, reviewerProcess, reviewer,[\s\S]*?peer.RequireCompletionAdministrator\(owner, generation\)/);
-    assert.match(route, /CefInstalledMigrationCompletionAuthorization.BeginInstalled\(store, owner, generation,[\s\S]*?peer.SendCompletionInstalledAsync\(owner, generation, store,\s*completion.CopyReviewPackage\(\), stop\)[\s\S]*?if \(pending is null \|\| !TokenCurrent\(\) \|\| !AdministratorCurrent\(\)\) return receipt;[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?pending!.ExecuteOnceAsync\(\(signed, signalReady\) =>\s*CompleteRegisteredMigrationAndReportAsync\(expectedGeneration, generation, completion!,\s*signed.Request, signed.Signature, signed.PublicKey, reviewerProcess,\s*AdministratorCurrent, stop, signalReady\)/);
+    assert.match(route, /CefInstalledMigrationCompletionAuthorization.BeginInstalled\(store, owner, generation,[\s\S]*?peer.SendCompletionInstalledAsync\(owner, generation, store,\s*completion.CopyReviewPackage\(\), stop\)[\s\S]*?if \(pending is null \|\| !TokenCurrent\(\) \|\| !AdministratorCurrent\(\)\) return receipt;[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?pending!.ExecuteOnceAsync\(\(signed, signalReady\) =>\s*CompleteRegisteredMigrationAndReportAsync\(expectedGeneration, generation, completion!,\s*signed.Request, signed.Signature, signed.PublicKey, reviewerProcess,\s*AdministratorCurrent, stop, reviewerSession, signalReady\)/);
     assert.match(route, /if \(prepared\)[\s\S]*?await serial.WaitAsync\(\)[\s\S]*?ReferenceEquals\(authenticatedGeneration, captured\)[\s\S]*?authenticatedOwner == capturedOwner[\s\S]*?ClearAuthenticatedOwner\(\);[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?peer\?\.Dispose\(\);[\s\S]*?reviewPipe\?\.Dispose\(\);/);
     assert.match(wire, /ExecuteOnceAsync\([\s\S]*?Interlocked.Exchange\(ref executed, 1\)[\s\S]*?return CefLibraryRecoveryFinalizationResult.Refused;[\s\S]*?await execute\(CopySigned\(\), SignalReadyAsync\)[\s\S]*?return CefLibraryRecoveryFinalizationResult.CompletionUncertain;/);
     assert.equal([...wire.matchAll(/Interlocked.Exchange\(ref executed, 1\)/g)].length, 1);
@@ -4092,3 +4092,31 @@ test('completion coordinator binds protected registration and retained peer to o
     assert.match(fixture, /execute-handoff-success[\s\S]*?execute-handoff-refused[\s\S]*?execute-handoff-exception[\s\S]*?Execution handoff changed signed context[\s\S]*?Execution handoff replay accepted/);
 });
 
+
+
+test('completion requires exact live launch ticket across both serialized phases', async () => {
+    const slot = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewSessionSlot.cs', 'utf8');
+    const launch = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewerLaunchScope.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationReviewSessionSlotTests.cs', 'utf8');
+    const start = broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> CoordinateRegisteredMigrationCompletionAsync(');
+    const middle = broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> CompleteRegisteredMigrationAndReportAsync(', start);
+    const end = broker.indexOf('// Operation-local read-only result listener.', middle);
+    assert.ok(start >= 0 && middle > start && end > middle);
+    const coordinator = broker.slice(start, middle);
+    const execution = broker.slice(middle, end);
+    assert.match(slot, /active = ticket;\s*launch = ticket;\s*revoked = false;/);
+    assert.match(slot, /Current\(Ticket ticket\)[\s\S]*?launch is not null && ReferenceEquals\(launch, ticket\) &&\s*ReferenceEquals\(active, ticket\) && !revoked;/);
+    assert.match(slot, /bool current = launch is not null && ReferenceEquals\(launch, ticket\) && !revoked;\s*return Complete\(ticket, drained\) && drained && current;/);
+    assert.match(slot, /active = null;\s*launch = null;/);
+    assert.match(launch, /CompletionSessionCurrent\(CefMigrationReviewSessionSlot<CefMigrationReviewerLaunchScope>.Ticket ticket\) =>\s*sessions.Current\(ticket\);/);
+    for (const phase of [coordinator, execution]) {
+        assert.match(phase, /CefMigrationReviewSessionSlot<CefMigrationReviewerLaunchScope>.Ticket reviewerSession/);
+        assert.equal([...phase.matchAll(/CefMigrationReviewerLaunchScope\.CompletionSessionCurrent\(reviewerSession\)/g)].length, 2);
+        assert.doesNotMatch(phase, /!CefMigrationReviewerLaunchScope.SessionOccupied/);
+    }
+    assert.match(coordinator, /AdministratorCurrent, stop, reviewerSession, signalReady/);
+    assert.doesNotMatch(protocol, /CompletionSessionCurrent|reviewerSession/);
+    assert.match(fixture, /Null ticket admitted[\s\S]*?Foreign execution ticket admitted[\s\S]*?Cleanup ticket gained execution authority[\s\S]*?Stale ticket admitted[\s\S]*?Revoked execution admitted/);
+});
