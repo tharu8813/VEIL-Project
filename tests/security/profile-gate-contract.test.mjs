@@ -804,22 +804,23 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.match(lease, /catch \{ copy\.Dispose\(\); throw; \}/);
     assert.match(lease, /ObjectDisposedException\.ThrowIf\(disposed, this\);[\s\S]*?RequireSame\(sourceSnapshot, ObserveLaunchToken[\s\S]*?RequireSame\(duplicateSnapshot,/);
     assert.doesNotMatch(lease, /CreateProcessAsUser|AdjustTokenPrivileges|SetTokenInformation|WindowsIdentity\.GetCurrent|GetLinkedToken/);
-    // Five original serialized entries and the read-only result listener
-    // each retain one approved acquisition. The review orchestration has
-    // two separately serialized acquisitions; its interactive bridge has none.
+    // Five original serialized entries, the completion workflow and the
+    // read-only result listener each retain one approved acquisition. The
+    // review orchestration has two acquisitions; its interactive bridge has none.
     const start = broker.indexOf('private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync(');
     const pipeline = broker.indexOf('private async Task<CefMigrationApprovalPublicationResult> ReviewAndPublishRegisteredMigrationAsync(', start);
     const runner = broker.indexOf('private async Task<CefMigrationReviewSignature?> RunRegisteredMigrationReviewAsync(', pipeline);
-    const resultListener = broker.indexOf('private async Task AcceptRegisteredMigrationResultOnceAsync(', runner);
+    const completionWorkflow = broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> CompleteRegisteredMigrationAndReportAsync(', runner);
+    const resultListener = broker.indexOf('private async Task AcceptRegisteredMigrationResultOnceAsync(', completionWorkflow);
     const baseline = broker.indexOf('private async Task<bool> ReadRegisteredMigrationBaselineAsync(', resultListener);
     const middle = broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(', baseline);
     const recovery = broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> FinalizeRegisteredLibraryRecoveryAsync(', middle);
     const review = broker.indexOf('private async Task<CefLibraryRecoveryReviewExport?> ExportRegisteredLibraryRecoveryReviewAsync(', recovery);
     const end = broker.indexOf('private static string? LockCode', review);
-    assert.ok(start >= 0 && pipeline > start && runner > pipeline && resultListener > runner && baseline > resultListener &&
+    assert.ok(start >= 0 && pipeline > start && runner > pipeline && completionWorkflow > runner && resultListener > completionWorkflow && baseline > resultListener &&
         middle > baseline && recovery > middle && review > recovery && end > review);
     const permitted = 'using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);';
-    for (const entry of [broker.slice(start, pipeline), broker.slice(resultListener, baseline), broker.slice(baseline, middle), broker.slice(middle, recovery), broker.slice(recovery, review), broker.slice(review, end)]) {
+    for (const entry of [broker.slice(start, pipeline), broker.slice(completionWorkflow, resultListener), broker.slice(resultListener, baseline), broker.slice(baseline, middle), broker.slice(middle, recovery), broker.slice(recovery, review), broker.slice(review, end)]) {
         assert.equal(entry.split(permitted).length, 2);
         assert.doesNotMatch(entry.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
     }
@@ -838,8 +839,10 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.match(route, /migrationReview.RunAsync\(serial, claim!\.Candidate, Export, Current, Review, Publish, cancellation\)/);
     const resultRoute = broker.slice(resultListener, baseline);
     assert.match(resultRoute, /WaitForConnectionAsync\(connect.Token\)[\s\S]*?await serial.WaitAsync\(stop\)[\s\S]*?ReferenceEquals\(authenticatedGeneration, authority\)[\s\S]*?if \(!Current\(\) \|\| authenticatedOwnerHandle is not \{ \} ownerHandle\) return;\s*using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire\(ownerHandle, owner\);[\s\S]*?token.RequireCurrent\(\);[\s\S]*?if \(!TokenCurrent\(\)\) return;[\s\S]*?ServeInstalledExecutionReportAsync\(pipe, owner, completionGeneration, token,[\s\S]*?finally \{ serial.Release\(\); \}/);
-    assert.doesNotMatch(broker.slice(0, start) + broker.slice(runner, resultListener) + broker.slice(end), /LaunchTokenLease|DuplicateTokenEx/);
-    assert.equal((broker.match(/LaunchTokenLease\.Acquire\(/g) ?? []).length, 8);
+    const completionRoute = broker.slice(completionWorkflow, resultListener);
+    assert.match(completionRoute, /await serial.WaitAsync\(stop\)[\s\S]*?authenticatedOwnerHandle is not \{ \} ownerHandle[\s\S]*?if \(!Current\(\) \|\| !administratorCurrent\(\) \|\| !Current\(\)\) return CefLibraryRecoveryFinalizationResult.Refused;\s*using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire\(ownerHandle, owner\);[\s\S]*?token.RequireCurrent\(\);[\s\S]*?CompleteInstalledExecution[\s\S]*?ServeInstalledExecutionReportAsync[\s\S]*?ClearAuthenticatedOwner\(\);[\s\S]*?finally \{ serial.Release\(\); \}/);
+    assert.doesNotMatch(broker.slice(0, start) + broker.slice(runner, completionWorkflow) + broker.slice(end), /LaunchTokenLease|DuplicateTokenEx/);
+    assert.equal((broker.match(/LaunchTokenLease\.Acquire\(/g) ?? []).length, 9);
     assert.doesNotMatch(broker, /DuplicateTokenEx/);
     assert.equal([...broker.matchAll(/\bEnrollRegisteredLibraryAsync\(/g)].length, 1);
     assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 2);
@@ -3719,7 +3722,7 @@ test('installed completion observation derives exact plan under protected read-o
     assert.match(auth, /VerifyInstalled[\s\S]*?Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?WithEvidence[\s\S]*?session.VerifyOnce/);
     assert.doesNotMatch(protocol, /CefInstalledMigrationCompletionAuthorization|ReadCompletionInstalled|ExportMigrationCompletion|InspectMigrationCompletion/);
     assert.doesNotMatch(broker, /ReadCompletionInstalled|ExportMigrationCompletion|InspectMigrationCompletion/);
-    assert.equal([...broker.matchAll(/CefInstalledMigrationCompletionAuthorization/g)].length, 1);
+    assert.equal([...broker.matchAll(/CefInstalledMigrationCompletionAuthorization/g)].length, 2);
     assert.match(fixture, /Unanchored completion plan admitted[\s\S]*?completion-valid[\s\S]*?completion-revoked[\s\S]*?completion-wrong-claim[\s\S]*?Completion root lifetime remained usable[\s\S]*?Completion observation mutated generation files/);
     requireInstalledJournalRoutes(root);
 });
@@ -3810,7 +3813,9 @@ test('installed migration execution retains all native custody and adds only exa
     assert.equal([...root.matchAll(/new CefMigrationJournalCompletion\(\)/g)].length, 1);
     assert.match(fixture, /journal-migration-completion[\s\S]*?InspectIntentFixture[\s\S]*?InspectFixture[\s\S]*?executionRoot.CompleteMigrationFixture[\s\S]*?Native migration marker ordering failed[\s\S]*?Native migration journal exact transition mismatch[\s\S]*?Native migration execution modified immutable evidence/);
     assert.match(native, /scope-approval-success[\s\S]*?scope-approval-empty[\s\S]*?Retained approval bytes mismatch/);
-    assert.doesNotMatch(broker + protocol, /CompleteInstalledExecution|CompleteMigrationInstalled|CefMigrationJournalCompletion/);
+    assert.doesNotMatch(protocol, /CompleteInstalledExecution|CompleteMigrationInstalled|CefMigrationJournalCompletion/);
+    assert.doesNotMatch(broker, /CompleteMigrationInstalled|CefMigrationJournalCompletion/);
+    assert.equal([...broker.matchAll(/CompleteInstalledExecution\(/g)].length, 1);
     requireInstalledJournalRoutes(root);
 });
 
@@ -3913,8 +3918,8 @@ test('isolated migration result IPC uses exact one-message read-only context and
     assert.doesNotMatch(server + exchange + query, /ReplaceFlushed|RecordOnce|File.Delete|Persist|CompleteMigration|WaitNamedPipe/);
     assert.doesNotMatch(protocol, /ServeInstalledExecutionReportAsync|CreateResultInstalled|QueryResultInstalledAsync|VEILMFQ1/);
     assert.doesNotMatch(broker, /QueryResultInstalledAsync|VEILMFQ1/);
-    assert.equal([...broker.matchAll(/ServeInstalledExecutionReportAsync\(/g)].length, 1);
-    assert.equal([...broker.matchAll(/CreateResultInstalled\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/ServeInstalledExecutionReportAsync\(/g)].length, 2);
+    assert.equal([...broker.matchAll(/CreateResultInstalled\(/g)].length, 2);
     assert.match(fixture, /ResultQueryFraming\(\)[\s\S]*?"valid", "short", "oversized", "split", "wrong-domain", "zero-challenge", "cancelled"[\s\S]*?ReadResultQueryAsync/);
 });
 
@@ -3937,5 +3942,27 @@ test('result listener is operation-local, one shot, and serialized only after co
     assert.doesNotMatch(service + program + protocol, /AcceptRegisteredMigrationResultOnceAsync|ServeInstalledExecutionReportAsync|CreateResultInstalled|TryReserveResultListener/);
     assert.doesNotMatch(bridge, /while\s*\(|Task.Run\(|CompleteInstalledExecution|RecordOnce|ReplaceFlushed|File.Delete/);
     assert.match(fixture, /admission-valid[\s\S]*?admission-wrong-owner[\s\S]*?admission-concurrent[\s\S]*?Parallel.For\(0, 16,[\s\S]*?admitted == 1[\s\S]*?Result listener reservation reused/);
+});
+
+test('signed completion workflow holds serialization until owner retirement even if report fails', async () => {
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const reconcile = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReconciliation.cs', 'utf8');
+    const service = await readFile('apps/broker/Veil.VolumeBroker/BrokerService.cs', 'utf8');
+    const program = await readFile('apps/broker/Veil.VolumeBroker/Program.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const route = broker.slice(broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> CompleteRegisteredMigrationAndReportAsync('), broker.indexOf('// Operation-local read-only result listener.'));
+    const workflow = reconcile.slice(reconcile.indexOf('internal static class CefMigrationCompletionWorkflow'));
+    assert.match(route, /completionGeneration == Guid.Empty \|\| reviewed.Length != CefMigrationCompletionAuthorization.Size[\s\S]*?signature.Length != CefMigrationSignedRecoveryDecision.SignatureSize[\s\S]*?publicKey.Length != CefMigrationSignedRecoveryDecision.PublicKeySize[\s\S]*?reviewed.ToArray\(\), exactSignature = signature.ToArray\(\), exactKey = publicKey.ToArray\(\);[\s\S]*?await serial.WaitAsync\(stop\)/);
+    assert.match(route, /!CefMigrationReviewerLaunchScope.SessionOccupied[\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\) && CandidateAuthorityCurrent\(expectedGeneration\)[\s\S]*?ReferenceEquals\(authenticatedGeneration, authority\) && authenticatedOwner == owner[\s\S]*?administratorCurrent\(\)[\s\S]*?LaunchTokenLease.Acquire\(ownerHandle, owner\)/);
+    assert.match(route, /token.RequireCurrent\(\);[\s\S]*?CefRegisteredProfileLease.OpenInstalled[\s\S]*?TokenCurrent\(\) && retained\(\)[\s\S]*?admitted = true;[\s\S]*?CefMigrationCompletionWorkflow.RunAsync\([\s\S]*?completion.CompleteInstalledExecution\(owner, completionGeneration, exactRequest, exactSignature, exactKey,\s*token, administratorProcess, TokenCurrent, administratorCurrent, OpenProfile, stop\)/);
+    assert.match(route, /!TokenCurrent\(\) \|\| !completion.TryReserveResultListener\(owner, completionGeneration, stop\)[\s\S]*?CreateResultInstalled\(\)[\s\S]*?connect.CancelAfter\(TimeSpan.FromSeconds\(15\)\)[\s\S]*?WaitForConnectionAsync\(connect.Token\)[\s\S]*?if \(!TokenCurrent\(\)\) return;[\s\S]*?ServeInstalledExecutionReportAsync\(pipe, owner, completionGeneration, token,\s*TokenCurrent, OpenProfile, stop\)[\s\S]*?if \(ReferenceEquals\(unlockOwner, expectedGeneration\)\) ClearAuthenticatedOwner\(\);[\s\S]*?return admitted \? CefLibraryRecoveryFinalizationResult.CompletionUncertain : CefLibraryRecoveryFinalizationResult.Refused;[\s\S]*?finally \{ serial.Release\(\); \}/);
+    assert.equal([...route.matchAll(/serial.WaitAsync\(/g)].length, 1);
+    assert.equal([...route.matchAll(/serial.Release\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/\bCompleteRegisteredMigrationAndReportAsync\(/g)].length, 1);
+    assert.doesNotMatch(service + program + protocol, /CompleteRegisteredMigrationAndReportAsync|CefMigrationCompletionWorkflow/);
+    assert.doesNotMatch(route, /Task.Run\(|while\s*\(|File.Delete|ReplaceFlushed|RecordOnce/);
+    assert.match(workflow, /var receipt = CefLibraryRecoveryFinalizationResult.CompletionUncertain;[\s\S]*?receipt = execute\(\) switch[\s\S]*?_ => CefLibraryRecoveryFinalizationResult.CompletionUncertain[\s\S]*?catch \(Exception error\) when \(error is not OutOfMemoryException\)[\s\S]*?if \(receipt != CefLibraryRecoveryFinalizationResult.Refused\)[\s\S]*?await observe\(\)[\s\S]*?catch \(Exception error\) when \(error is not OutOfMemoryException\)[\s\S]*?return receipt;[\s\S]*?finally \{ retire\(\); \}/);
+    assert.match(fixture, /workflow-finalized[\s\S]*?workflow-refused[\s\S]*?workflow-execution-throws[\s\S]*?workflow-invalid-receipt[\s\S]*?workflow-query-throws[\s\S]*?workflow-query-cancelled[\s\S]*?workflow-retire-throws[\s\S]*?Workflow ordering or repeat[\s\S]*?Diagnostic query changed execution receipt/);
 });
 
