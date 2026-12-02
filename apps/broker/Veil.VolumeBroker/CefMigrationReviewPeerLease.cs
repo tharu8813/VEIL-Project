@@ -249,6 +249,54 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
         }
     }
 
+    // Separate completion handoff on a retained independently authenticated
+    // peer. Keep this lease alive through the readiness write and result
+    // exchange; the caller must not retire the reviewer after signing.
+    internal async Task<CefMigrationCompletionHandoff.PendingReady?> SendCompletionInstalledAsync(
+        ClientIdentity expectedOwner, Guid expectedGeneration, Guid store, ReadOnlyMemory<byte> package,
+        CancellationToken cancellation)
+    {
+        if (Interlocked.Exchange(ref installedAttempted, 1) != 0 ||
+            Interlocked.Exchange(ref attempted, 1) != 0) return null;
+        bool handedOff = false;
+        try
+        {
+            if (administrator is null || image is null || owner != expectedOwner || generation != expectedGeneration ||
+                package.Length != CefMigrationCompletionReview.Size) return null;
+            bool Current() { RequireCurrent(); return !cancellation.IsCancellationRequested; }
+            byte[] Pin()
+            {
+                using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease.OpenMigrationRecoveryInstalled(Current);
+                return trust.ReadTrustedDigest();
+            }
+            RequireMessage();
+            byte[] owned = package.ToArray();
+            var review = CefMigrationCompletionReview.Parse(owned);
+            if (review.Store != store || review.Generation != generation || !review.Fresh(DateTimeOffset.UtcNow)) return null;
+            byte[] initialPin = Pin();
+            byte[] Pinned()
+            {
+                if (!CryptographicOperations.FixedTimeEquals(initialPin, Pin()))
+                    throw new UnauthorizedAccessException("Completion reviewer trust changed.");
+                return initialPin.ToArray();
+            }
+            var channel = new Channel(this);
+            using (var admission = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+            {
+                admission.CancelAfter(TimeSpan.FromSeconds(15));
+                _ = Pinned();
+                await CefMigrationReviewContextWire.WriteAsync(channel, hello, owner, generation, Current,
+                    admission.Token).ConfigureAwait(false);
+            }
+            var pending = await new CefMigrationCompletionHandoff().SendAsync(channel, owned, store, generation,
+                Pinned, Current, cancellation).ConfigureAwait(false);
+            handedOff = pending is not null;
+            return pending;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+        finally { if (!handedOff) Interlocked.Exchange(ref retired, 1); }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
