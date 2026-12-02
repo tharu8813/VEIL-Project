@@ -3981,3 +3981,26 @@ test('signed completion workflow holds serialization until owner retirement even
     assert.match(fixture, /workflow-finalized[\s\S]*?workflow-refused[\s\S]*?workflow-execution-throws[\s\S]*?workflow-invalid-receipt[\s\S]*?workflow-query-throws[\s\S]*?workflow-query-cancelled[\s\S]*?workflow-retire-throws[\s\S]*?Workflow ordering or repeat[\s\S]*?Diagnostic query changed execution receipt/);
 });
 
+test('completion client retains only exact locally signed context and queries once under the same reviewer', async () => {
+    const signer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryResumeSigner.cs', 'utf8');
+    const key = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewerKey.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const program = await readFile('apps/tools/Veil.MigrationReviewer/Program.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const context = signer.slice(signer.indexOf('internal sealed class CefMigrationCompletionClientContext'));
+    const installed = key.slice(key.indexOf('internal sealed class CefInstalledMigrationCompletionClient'));
+    assert.match(context, /CefMigrationCompletionReview.Parse\(package\)[\s\S]*?signed.Request.ToArray\(\), signature = signed.Signature.ToArray\(\), key = signed.PublicKey.ToArray\(\)[\s\S]*?review.Fresh\(clock.GetUtcNow\(\)\)[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)[\s\S]*?review.Store != expectedStore \|\| review.Generation != expectedGeneration[\s\S]*?FixedTimeEquals\(review.CopyRequest\(\), request\)/);
+    assert.match(context, /CefMigrationCompletionExecutionRecord.Create\(review.CopyRecord\(\), signature, key\)[\s\S]*?ImportSubjectPublicKeyInfo\(key, out int consumed\)[\s\S]*?verifier.KeySize != 256[\s\S]*?1\.2\.840\.10045\.3\.1\.7[\s\S]*?verifier.VerifyData\(CefMigrationCompletionAuthorization.SigningMessage\(request\), signature,[\s\S]*?return new\(marker, pin\)/);
+    assert.match(context, /CopySigned\(\) =>\s*new\(expected.Review.CopyRequest\(\), expected.CopySignature\(\), expected.CopyPublicKey\(\)\)/);
+    const query = context.slice(context.indexOf('internal async Task<CefMigrationCompletionResultReport?> QueryOnceAsync'));
+    assert.match(query, /Interlocked.Exchange\(ref queried, 1\)[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)[\s\S]*?if \(!Current\(\)\) return null;[\s\S]*?await exchange\(expected, cancellation\)[\s\S]*?return report is not null && Current\(\) \? report : null/);
+    assert.doesNotMatch(query, /Fresh\(|SignData|while\s*\(|File\./);
+    assert.match(installed, /Native.ObserveProcess\(process.SafeHandle\) != reviewer[\s\S]*?InstalledReviewerPath[\s\S]*?RequireSame\(administrator,[\s\S]*?ObserveReviewAdministratorPrimary\(process.SafeHandle, reviewer\), owner\)/);
+    assert.match(installed, /package.ToArray\(\)[\s\S]*?var reviewer = Native.ObserveProcess[\s\S]*?SignCompletionInstalled\(owned, owner, expectedStore,[\s\S]*?if \(signed is null \|\| !Current\(\)\) return null;[\s\S]*?CefMigrationCompletionClientContext.Capture\(owned, expectedStore, expectedGeneration,\s*signed, \(\) => ReadPin\(owner, administrator, Current\), Current, cancellation\)/);
+    assert.match(installed, /QueryOnceInstalledAsync\([\s\S]*?RequireCurrent\(owner, reviewer, administrator, reviewerCurrent, cancellation\)[\s\S]*?context.QueryOnceAsync\(CefRecoveryMaintenanceClient.QueryResultInstalledAsync,\s*\(\) => ReadPin\(owner, administrator, Current\), Current, cancellation\)/);
+    assert.doesNotMatch(broker + protocol + program, /CefInstalledMigrationCompletionClient|SignForResultInstalled|QueryOnceInstalledAsync|CefMigrationCompletionClientContext/);
+    assert.doesNotMatch(installed + context, /File.Write|File.Delete|ReplaceFlushed|CngKey.Create|CngKey.Import|CompleteInstalledExecution/);
+    assert.match(fixture, /client-copy-isolation[\s\S]*?client-bad-signature[\s\S]*?client-pin-changed[\s\S]*?client-expired[\s\S]*?client-revoked-after-query[\s\S]*?Client context handoff changed[\s\S]*?Client queried different signed execution[\s\S]*?Client query replay admitted/);
+});
+
