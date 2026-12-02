@@ -2985,7 +2985,7 @@ test('independent migration review wire is bounded, correlated and dormant', asy
     // a separately consumed readiness signal, with no extra global sites.
     const legacy = wire.slice(wire.indexOf('internal sealed class CefMigrationReviewExchange'),
         wire.indexOf('internal static class CefMigrationCompletionHandoffWire'));
-    const handoff = wire.slice(wire.indexOf('internal sealed class CefMigrationCompletionHandoff\n'));
+    const handoff = wire.slice(wire.search(/internal sealed class CefMigrationCompletionHandoff\b/));
     assert.ok(legacy.startsWith('internal sealed class CefMigrationReviewExchange') &&
         handoff.startsWith('internal sealed class CefMigrationCompletionHandoff'));
     for (const exchange of [legacy, handoff]) {
