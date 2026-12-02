@@ -3169,7 +3169,7 @@ test('independent reviewer administrator token is bound to authorized source and
     assert.match(lease, /Native.SameLiveProcess\(authorizedSource, retained\)[\s\S]*?OpenQueryToken\(retained, 0x0008 \| 0x0002\)[\s\S]*?before.TokenId != original.TokenId[\s\S]*?HasAdministratorGroup\(primary, enabledBuiltinOnly: true\)[\s\S]*?DuplicateTokenEx\(primary, 0x000B, IntPtr.Zero, 2, 1, out var created\)/);
     assert.match(lease, /copied.Token != before.Token \|\| copied.AuthenticationId != before.AuthenticationId[\s\S]*?copied.TokenId == before.TokenId[\s\S]*?HasAdministratorGroup\(copy, enabledBuiltinOnly: true\)[\s\S]*?copied != ReadTokenSnapshot\(copy, identity, false\)/);
     assert.match(lease, /Current\(ClientIdentity expectedOwner, Guid expectedGeneration\)[\s\S]*?owner != expectedOwner \|\| generation != expectedGeneration \|\| !authorized\(\)[\s\S]*?RequireSame\(original,[\s\S]*?copied != ReadTokenSnapshot\(duplicate, original.Identity, false\)[\s\S]*?retired = true; return false;/);
-    assert.match(lease, /CreateSuspendedReviewer\([\s\S]*?if \(attempted\)[\s\S]*?attempted = true;[\s\S]*?!Current\(owner, generation\) \|\| !filesCurrent\(\)[\s\S]*?CreateRetainedReviewerRoot\(duplicate, custody\);[\s\S]*?custody.VerifyRetainedRoot\(child =>[\s\S]*?CefMigrationReviewerAuthorityPolicy.RequireCreated\(original,[\s\S]*?ObserveReviewAdministratorPrimary\(child, actual\), owner, CefMigrationReviewPeerLease.InstalledReviewerPath\)/);
+    assert.match(lease, /CreateSuspendedReviewer\([\s\S]*?if \(attempted\)[\s\S]*?attempted = true;[\s\S]*?!Current\(owner, generation\) \|\| !filesCurrent\(\)[\s\S]*?CreateRetainedReviewerRoot\(duplicate, custody, completion\);[\s\S]*?custody.VerifyRetainedRoot\(child =>[\s\S]*?CefMigrationReviewerAuthorityPolicy.RequireCreated\(original,[\s\S]*?ObserveReviewAdministratorPrimary\(child, actual\), owner, CefMigrationReviewPeerLease.InstalledReviewerPath\)/);
     assert.match(policy, /Require\(source, owner\);[\s\S]*?Require\(created, owner\);[\s\S]*?source.Identity.ProcessId == created.Identity.ProcessId[\s\S]*?created.AuthenticationId != source.AuthenticationId[\s\S]*?created.Identity.UserSid, source.Identity.UserSid[\s\S]*?created.ElevationType != source.ElevationType[\s\S]*?created.Identity.ImagePath, fixedImage/);
     assert.match(launch, /administratorAuthorized\(\) && OwnerCurrent\(\)[\s\S]*?ReviewAdministratorLaunchLease.AcquireInstalled\(\s*authorizedAdministrator, owner, generation, Authorized\)[\s\S]*?ReviewerFiles.Open\(\)[\s\S]*?authority.CreateSuspendedReviewer/);
     assert.match(launch, /bool BoundOwner\(\)[\s\S]*?!authority.Current\(owner, generation\)[\s\S]*?files.RequireCurrent\(\);[\s\S]*?authority.Current\(owner, generation\) && OwnerCurrent\(\)/);
@@ -3187,10 +3187,10 @@ test('fixed reviewer creation retains native escrow and requires verified comple
     const fixture = await readFile('tests/security/CefContainmentCheck/Program.cs', 'utf8');
     const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
     const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
-    assert.match(process, /#if VEIL_CEF_BROKER[\s\S]*?CreateRetainedReviewerRoot\(SafeAccessTokenHandle token, CreationCustody custody\)[\s\S]*?token.IsInvalid \|\| token.IsClosed[\s\S]*?"VEIL", "Tools", "Veil.MigrationReviewer.exe"[\s\S]*?\["SystemRoot"\] = windows, \["WINDIR"\] = windows[\s\S]*?CreateSuspendedCore\(image, environment, null, token, custody, reviewer: true\)/);
-    assert.match(process, /if \(reviewer\) command.Append\(" --review-migration"\);[\s\S]*?if \(reviewer && userToken is not null\)[\s\S]*?Marshal.StringToHGlobalUni\(@"winsta0\\default"\)[\s\S]*?startup.Startup.Desktop = desktop;[\s\S]*?CreateProcessAsUserW\(userToken, image, command, IntPtr.Zero, IntPtr.Zero, false, flags,/);
+    assert.match(process, /#if VEIL_CEF_BROKER[\s\S]*?CreateRetainedReviewerRoot\(SafeAccessTokenHandle token, CreationCustody custody, bool completion = false\)[\s\S]*?token.IsInvalid \|\| token.IsClosed[\s\S]*?"VEIL", "Tools", "Veil.MigrationReviewer.exe"[\s\S]*?\["SystemRoot"\] = windows, \["WINDIR"\] = windows[\s\S]*?CreateSuspendedCore\(image, environment, null, token, custody, reviewer: true, completionReviewer: completion\)/);
+    assert.match(process, /if \(reviewer\) command.Append\(completionReviewer \? " --complete-migration" : " --review-migration"\);[\s\S]*?if \(reviewer && userToken is not null\)[\s\S]*?Marshal.StringToHGlobalUni\(@"winsta0\\default"\)[\s\S]*?startup.Startup.Desktop = desktop;[\s\S]*?CreateProcessAsUserW\(userToken, image, command, IntPtr.Zero, IntPtr.Zero, false, flags,/);
     assert.match(process, /if \(retainedPeerJobs.Length == 0\) return WaitForNaturalJobExit\(remaining\);\s*return WaitForRetainedCreationExit\(remaining\);/);
-    assert.match(observer, /CreateSuspendedReviewer\([\s\S]*?CreateRetainedReviewerRoot\(duplicate, custody\);[\s\S]*?custody.VerifyRetainedRoot\(child =>[\s\S]*?RequireCreated\(original,[\s\S]*?if \(!Current\(owner, generation\) \|\| !filesCurrent\(\)\)/);
+    assert.match(observer, /CreateSuspendedReviewer\([\s\S]*?CreateRetainedReviewerRoot\(duplicate, custody, completion\);[\s\S]*?custody.VerifyRetainedRoot\(child =>[\s\S]*?RequireCreated\(original,[\s\S]*?if \(!Current\(owner, generation\) \|\| !filesCurrent\(\)\)/);
     assert.match(launch, /private readonly CefContainedProcess.CreationCustody custody = new\(\);[\s\S]*?CleanupPending[\s\S]*?custody.HasRetainedProcess/);
     assert.match(launch, /TryDrainAfterRun\(\)[\s\S]*?if \(running\) return false;[\s\S]*?child.TerminateAndDrain\(5000\);\s*child.Dispose\(\);\s*child = null;[\s\S]*?custody.TryDrainAndRelease\(5000\)[\s\S]*?return false;[\s\S]*?files\?\.Dispose\(\)/);
     assert.match(launch, /return drained && !cancellation.IsCancellationRequested \? signed : null;/);
@@ -4119,4 +4119,14 @@ test('completion requires exact live launch ticket across both serialized phases
     assert.match(coordinator, /AdministratorCurrent, stop, reviewerSession, signalReady/);
     assert.doesNotMatch(protocol, /CompletionSessionCurrent|reviewerSession/);
     assert.match(fixture, /Null ticket admitted[\s\S]*?Foreign execution ticket admitted[\s\S]*?Cleanup ticket gained execution authority[\s\S]*?Stale ticket admitted[\s\S]*?Revoked execution admitted/);
+});
+
+
+test('completion reviewer uses a fixed distinct native launch mode', async () => {
+    const process = await readFile('apps/desktop/Engine/CefContainedProcess.cs', 'utf8');
+    const observer = await readFile('apps/broker/Veil.VolumeBroker/CefProcessTokenObserver.cs', 'utf8');
+    const fixture = await readFile('tests/security/CefContainmentCheck/Program.cs', 'utf8');
+    assert.match(process, /completionReviewer \? " --complete-migration" : " --review-migration"/);
+    assert.match(observer, /CreateRetainedReviewerRoot\(duplicate, custody, completion\);/);
+    assert.match(fixture, /args is \["--complete-migration"\][\s\S]*?"completion-natural", "completion-forced"[\s\S]*?completion: mode.StartsWith\("completion-", StringComparison.Ordinal\)/);
 });
