@@ -554,6 +554,36 @@ internal static class CefMigrationTransactionMatchTests
         }
         Console.WriteLine("PASS: exact fresh completion result query (9 scenarios)");
 
+        foreach (string mode in new[] { "admission-valid", "admission-wrong-owner", "admission-wrong-generation",
+            "admission-empty-generation", "admission-cancelled", "admission-duplicate", "admission-concurrent" })
+        {
+            var admission = new CefMigrationCompletionResultAdmission(owner,
+                mode == "admission-empty-generation" ? Guid.Empty : generation);
+            using var cancellation = new CancellationTokenSource();
+            if (mode == "admission-cancelled") cancellation.Cancel();
+            if (mode == "admission-concurrent")
+            {
+                int admitted = 0;
+                Parallel.For(0, 16, _ =>
+                {
+                    if (admission.TryReserve(owner, generation, CancellationToken.None))
+                        Interlocked.Increment(ref admitted);
+                });
+                Check(admitted == 1, "Concurrent listener admitted more or less than one attempt.");
+                continue;
+            }
+            bool reserved = admission.TryReserve(
+                mode == "admission-wrong-owner" ? owner with { ProcessId = owner.ProcessId + 1 } : owner,
+                mode == "admission-wrong-generation" ? Guid.NewGuid() : generation, cancellation.Token);
+            Check(reserved == (mode is "admission-valid" or "admission-duplicate"), "Result listener admission: " + mode);
+            if (mode == "admission-empty-generation") continue;
+            Check(admission.TryReserve(owner, generation, CancellationToken.None) == !reserved,
+                "Result listener reservation replay or invalid-context consumption: " + mode);
+            Check(!admission.TryReserve(owner, generation, CancellationToken.None), "Result listener reservation reused.");
+        }
+        Console.WriteLine("PASS: one-shot completion result listener admission (7 scenarios)");
+
+
 
 
         int genericAuthorityChecks = 0;
