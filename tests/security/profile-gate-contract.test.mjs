@@ -4004,3 +4004,34 @@ test('completion client retains only exact locally signed context and queries on
     assert.match(fixture, /client-copy-isolation[\s\S]*?client-bad-signature[\s\S]*?client-pin-changed[\s\S]*?client-expired[\s\S]*?client-revoked-after-query[\s\S]*?Client context handoff changed[\s\S]*?Client queried different signed execution[\s\S]*?Client query replay admitted/);
 });
 
+test('completion handoff uses distinct authenticated review frames and exact listener readiness', async () => {
+    const wire = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewWire.cs', 'utf8');
+    const peer = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewPeerLease.cs', 'utf8');
+    const client = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationReviewClient.cs', 'utf8');
+    const connector = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceClient.cs', 'utf8');
+    const transport = await readFile('apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceTransport.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const service = await readFile('apps/broker/Veil.VolumeBroker/BrokerService.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const program = await readFile('apps/tools/Veil.MigrationReviewer/Program.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const handoff = wire.slice(wire.indexOf('internal static class CefMigrationCompletionHandoffWire'));
+    const send = peer.slice(peer.indexOf('internal async Task<CefMigrationCompletionHandoff.PendingReady?> SendCompletionInstalledAsync('));
+    const receive = client.slice(client.indexOf('internal async Task<CefMigrationCompletionResultReport?> ReceiveCompletionInstalledAsync('), client.indexOf('private static async Task<bool> ReceiveContextAsync'));
+    const route = broker.slice(broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> CompleteRegisteredMigrationAndReportAsync('), broker.indexOf('// Operation-local read-only result listener.'));
+    assert.match(handoff, /PackageSize = 8 \+ CefMigrationCompletionReview.Size[\s\S]*?ReadySize = 40[\s\S]*?VEILMCQ1[\s\S]*?VEILMCS1[\s\S]*?SHA256.HashData\(review.CopyRecord\(\), frame.AsSpan\(8, 32\)\)[\s\S]*?VEILMCR1[\s\S]*?SHA256.HashData\(expected.CopyRecord\(\), frame.AsSpan\(8, 32\)\)/);
+    assert.match(handoff, /ReadExactAsync[\s\S]*?new byte\[size\][\s\S]*?channel.IsMessageComplete != \(offset == size\)[\s\S]*?RequireCurrent\(current, cancellation\)/);
+    assert.match(handoff, /SignalReadyAsync\(CancellationToken cancellation\)[\s\S]*?Interlocked.Exchange\(ref signalled, 1\)[\s\S]*?CancelAfter\(TimeSpan.FromSeconds\(5\)\)[\s\S]*?RequireCurrent\(current, timeout.Token\)[\s\S]*?_ = pinned\(\);[\s\S]*?EncodeReady\(expected\)[\s\S]*?_ = pinned\(\);[\s\S]*?RequireCurrent\(current, timeout.Token\)/);
+    assert.match(handoff, /SendAsync\(ICefMigrationMessageChannel channel[\s\S]*?Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?review.Store != store \|\| review.Generation != generation[\s\S]*?DecodeSigned\(review, reply\)[\s\S]*?CefMigrationCompletionClientContext.Capture[\s\S]*?validated.CopySigned\(\)[\s\S]*?return new\(channel, expected, current, pinned\)/);
+    assert.match(handoff, /ReceiveAsync\(ICefMigrationMessageChannel channel[\s\S]*?Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?await sign\(review.CopyRecord\(\), Live, signing.Token\)[\s\S]*?CefMigrationCompletionClientContext.Capture[\s\S]*?EncodeSigned\(review, exact\)[\s\S]*?waiting.CancelAfter\(TimeSpan.FromMinutes\(5\)\)[\s\S]*?ReadExactAsync\(channel, CefMigrationCompletionHandoffWire.ReadySize[\s\S]*?MatchesReady\(ready, expected\)/);
+    assert.match(send, /Interlocked.Exchange\(ref installedAttempted, 1\)[\s\S]*?Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?administrator is null \|\| image is null[\s\S]*?OpenMigrationRecoveryInstalled\(Current\)[\s\S]*?RequireMessage\(\);[\s\S]*?CefMigrationReviewContextWire.WriteAsync\(channel, hello, owner, generation, Current,[\s\S]*?CefMigrationCompletionHandoff\(\).SendAsync[\s\S]*?if \(!handedOff\) Interlocked.Exchange\(ref retired, 1\)/);
+    assert.match(receive, /ConnectCompletionReviewInstalled\(\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?server.RequireCurrent\(\)[\s\S]*?CefMigrationReviewContextWire.ReadAsync[\s\S]*?ObserveReviewAdministratorPrimary[\s\S]*?OpenMigrationRecoveryReviewerInstalled\(context.Owner, administrator, Bound\)[\s\S]*?SignForResultInstalled[\s\S]*?CefMigrationCompletionHandoff\(\).ReceiveAsync[\s\S]*?client.QueryOnceInstalledAsync\(Bound, cancellation\)/);
+    assert.match(transport, /CompletionReviewPipeName = "VEIL.VolumeBroker.LibraryMigrationCompletionReview.v1"[\s\S]*?CreateCompletionReviewInstalled\(\)[\s\S]*?RequireService\(\);[\s\S]*?Create\(CompletionReviewPipeName, Descriptor\)/);
+    assert.match(connector, /ConnectCompletionReviewInstalled\(\) =>\s*Connect\(CefRecoveryMaintenanceTransport.CompletionReviewPipeName\)/);
+    assert.match(route, /TryReserveResultListener\(owner, completionGeneration, stop\)[\s\S]*?using var pipe = CefRecoveryMaintenanceTransport.CreateResultInstalled\(\);[\s\S]*?connect.CancelAfter\(TimeSpan.FromSeconds\(15\)\);[\s\S]*?if \(signalReady is not null\)[\s\S]*?!TokenCurrent\(\) \|\| !administratorCurrent\(\)[\s\S]*?await signalReady\(connect.Token\)[\s\S]*?!TokenCurrent\(\) \|\| !administratorCurrent\(\)[\s\S]*?await pipe.WaitForConnectionAsync\(connect.Token\)/);
+    assert.doesNotMatch(service + protocol + program, /CreateCompletionReviewInstalled|SendCompletionInstalledAsync|ReceiveCompletionInstalledAsync|VEILMCQ1|VEILMCS1|VEILMCR1/);
+    assert.doesNotMatch(broker, /CreateCompletionReviewInstalled|SendCompletionInstalledAsync|ReceiveCompletionInstalledAsync/);
+    assert.doesNotMatch(handoff, /File\.|Registry\.|CompleteInstalledExecution|CreateNamedPipe|WaitNamedPipe/);
+    assert.match(fixture, /handoff-send-valid[\s\S]*?handoff-send-signature[\s\S]*?handoff-ready-revoked[\s\S]*?Readiness replay accepted[\s\S]*?handoff-receive-ready-digest[\s\S]*?handoff-receive-ready-missing[\s\S]*?Handoff receiver replay accepted/);
+});
+
