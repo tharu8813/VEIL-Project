@@ -372,3 +372,43 @@ internal sealed class CefMigrationCompletionResultAdmission(ClientIdentity owner
             !cancellation.IsCancellationRequested;
     }
 }
+
+// Caller owns serialization across the complete admitted operation.
+// Observation is diagnostic only and never upgrades an execution receipt.
+// Even a refused attempt retires the current owner; no same-session retry.
+internal static class CefMigrationCompletionWorkflow
+{
+    internal static async Task<CefLibraryRecoveryFinalizationResult> RunAsync(
+        Func<CefLibraryRecoveryFinalizationResult> execute, Func<Task> observe, Action retire)
+    {
+        var receipt = CefLibraryRecoveryFinalizationResult.CompletionUncertain;
+        try
+        {
+            try
+            {
+                receipt = execute() switch
+                {
+                    CefLibraryRecoveryFinalizationResult.Refused => CefLibraryRecoveryFinalizationResult.Refused,
+                    CefLibraryRecoveryFinalizationResult.Finalized => CefLibraryRecoveryFinalizationResult.Finalized,
+                    CefLibraryRecoveryFinalizationResult.RecoveryRequired => CefLibraryRecoveryFinalizationResult.RecoveryRequired,
+                    _ => CefLibraryRecoveryFinalizationResult.CompletionUncertain
+                };
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                // An exception cannot prove the protected write did not occur.
+            }
+            if (receipt != CefLibraryRecoveryFinalizationResult.Refused)
+            {
+                try { await observe().ConfigureAwait(false); }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    // A missing or invalid diagnostic response cannot change
+                    // an execution receipt or authorize a fresh attempt.
+                }
+            }
+            return receipt;
+        }
+        finally { retire(); }
+    }
+}
