@@ -804,21 +804,22 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.match(lease, /catch \{ copy\.Dispose\(\); throw; \}/);
     assert.match(lease, /ObjectDisposedException\.ThrowIf\(disposed, this\);[\s\S]*?RequireSame\(sourceSnapshot, ObserveLaunchToken[\s\S]*?RequireSame\(duplicateSnapshot,/);
     assert.doesNotMatch(lease, /CreateProcessAsUser|AdjustTokenPrivileges|SetTokenInformation|WindowsIdentity\.GetCurrent|GetLinkedToken/);
-    // Five original serialized entries each retain one approved acquisition.
-    // The new orchestration has two separately serialized acquisitions; its
-    // interactive reviewer bridge may not acquire a launch token at all.
+    // Five original serialized entries and the read-only result listener
+    // each retain one approved acquisition. The review orchestration has
+    // two separately serialized acquisitions; its interactive bridge has none.
     const start = broker.indexOf('private async Task<CefLibraryEnrollmentResult> EnrollRegisteredLibraryAsync(');
     const pipeline = broker.indexOf('private async Task<CefMigrationApprovalPublicationResult> ReviewAndPublishRegisteredMigrationAsync(', start);
     const runner = broker.indexOf('private async Task<CefMigrationReviewSignature?> RunRegisteredMigrationReviewAsync(', pipeline);
-    const baseline = broker.indexOf('private async Task<bool> ReadRegisteredMigrationBaselineAsync(', runner);
+    const resultListener = broker.indexOf('private async Task AcceptRegisteredMigrationResultOnceAsync(', runner);
+    const baseline = broker.indexOf('private async Task<bool> ReadRegisteredMigrationBaselineAsync(', resultListener);
     const middle = broker.indexOf('private async Task<CefLibraryCommitResult> CommitRegisteredLibraryAsync(', baseline);
     const recovery = broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> FinalizeRegisteredLibraryRecoveryAsync(', middle);
     const review = broker.indexOf('private async Task<CefLibraryRecoveryReviewExport?> ExportRegisteredLibraryRecoveryReviewAsync(', recovery);
     const end = broker.indexOf('private static string? LockCode', review);
-    assert.ok(start >= 0 && pipeline > start && runner > pipeline && baseline > runner &&
+    assert.ok(start >= 0 && pipeline > start && runner > pipeline && resultListener > runner && baseline > resultListener &&
         middle > baseline && recovery > middle && review > recovery && end > review);
     const permitted = 'using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);';
-    for (const entry of [broker.slice(start, pipeline), broker.slice(baseline, middle), broker.slice(middle, recovery), broker.slice(recovery, review), broker.slice(review, end)]) {
+    for (const entry of [broker.slice(start, pipeline), broker.slice(resultListener, baseline), broker.slice(baseline, middle), broker.slice(middle, recovery), broker.slice(recovery, review), broker.slice(review, end)]) {
         assert.equal(entry.split(permitted).length, 2);
         assert.doesNotMatch(entry.replace(permitted, ''), /LaunchTokenLease|DuplicateTokenEx/);
     }
@@ -835,8 +836,10 @@ test('launch token lease duplicates only verified retained standard-user primary
     assert.match(exportPhase, /bool Export\(byte\[\] owned, Action<byte\[\]> retainPackage\)[\s\S]*?if \(!Current\(\) \|\| !request.MatchesPayload\(owned\) \|\|[\s\S]*?authenticatedOwner is not \{ \} capturedOwner[\s\S]*?authenticatedOwnerHandle is not \{ \} ownerHandle[\s\S]*?using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire\(ownerHandle, capturedOwner\);[\s\S]*?profile.ExportMigrationReview\([\s\S]*?retainPackage\(package\)/);
     assert.match(publicationPhase, /CefMigrationApprovalPublicationResult Publish\([\s\S]*?if \(!Current\(\) \|\| !AdministratorAuthorized\(\) \|\| !Current\(\) \|\|[\s\S]*?authenticatedOwnerHandle is not \{ \} ownerHandle\)[\s\S]*?using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire\(ownerHandle, owner!\);[\s\S]*?publicationStarted\(\);\s*return profile.PublishReviewedMigration\(/);
     assert.match(route, /migrationReview.RunAsync\(serial, claim!\.Candidate, Export, Current, Review, Publish, cancellation\)/);
-    assert.doesNotMatch(broker.slice(0, start) + broker.slice(runner, baseline) + broker.slice(end), /LaunchTokenLease|DuplicateTokenEx/);
-    assert.equal((broker.match(/LaunchTokenLease\.Acquire\(/g) ?? []).length, 7);
+    const resultRoute = broker.slice(resultListener, baseline);
+    assert.match(resultRoute, /WaitForConnectionAsync\(connect.Token\)[\s\S]*?await serial.WaitAsync\(stop\)[\s\S]*?ReferenceEquals\(authenticatedGeneration, authority\)[\s\S]*?if \(!Current\(\) \|\| authenticatedOwnerHandle is not \{ \} ownerHandle\) return;\s*using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire\(ownerHandle, owner\);[\s\S]*?token.RequireCurrent\(\);[\s\S]*?if \(!TokenCurrent\(\)\) return;[\s\S]*?ServeInstalledExecutionReportAsync\(pipe, owner, completionGeneration, token,[\s\S]*?finally \{ serial.Release\(\); \}/);
+    assert.doesNotMatch(broker.slice(0, start) + broker.slice(runner, resultListener) + broker.slice(end), /LaunchTokenLease|DuplicateTokenEx/);
+    assert.equal((broker.match(/LaunchTokenLease\.Acquire\(/g) ?? []).length, 8);
     assert.doesNotMatch(broker, /DuplicateTokenEx/);
     assert.equal([...broker.matchAll(/\bEnrollRegisteredLibraryAsync\(/g)].length, 1);
     assert.equal([...broker.matchAll(/\bCommitRegisteredLibraryAsync\(/g)].length, 2);
