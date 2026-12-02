@@ -2053,7 +2053,11 @@ test('independent installed store registration binds retained profile and never 
     assert.match(fixture, /emptyProfile.RequireEmptyLibraryForEnrollment\(\)[\s\S]*?unownedEmpty.RequireEmptyLibraryForEnrollment\(\)[\s\S]*?Enrollment preflight changed existing evidence/);
     assert.match(fixture, /Valid independent library registration refused[\s\S]*?\("rootPath", "untrusted"\), \("fresh", true\)[\s\S]*?OpenInstalled\("synthetic", fixtureVolume, profileFixture/);
     assert.doesNotMatch(registration, /FileMode.Create|Directory.CreateDirectory|EnrollNew\(|RandomNumberGenerator|RegistryHive.CurrentUser/);
-    assert.doesNotMatch(broker, /OpenLibraryRegistration|CefLibraryRegistrationLease|RequireEmptyLibraryForEnrollment/);
+    const coordinator = broker.slice(broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> CoordinateRegisteredMigrationCompletionAsync('), broker.indexOf('// Trusted internal bridge only. A signed completion authorization has'));
+    const read = 'using (var registration = profile.OpenLibraryRegistration())';
+    assert.equal(coordinator.split(read).length, 2);
+    assert.match(coordinator, /using \(var registration = profile.OpenLibraryRegistration\(\)\)\s*store = registration.ReadStore\(\);/);
+    assert.doesNotMatch(broker.replace(read, ''), /OpenLibraryRegistration|CefLibraryRegistrationLease|RequireEmptyLibraryForEnrollment/);
 });
 
 
