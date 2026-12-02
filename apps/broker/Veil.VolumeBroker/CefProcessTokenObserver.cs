@@ -317,7 +317,7 @@ internal static class CefProcessTokenObserver
         // No raw administrator token or arbitrary launch callback leaves
         // this lease. The caller owns the escrow BEFORE native creation.
         internal void CreateSuspendedReviewer(Veil.Desktop.CefContainedProcess.CreationCustody custody,
-            Func<bool> filesCurrent, CancellationToken cancellation)
+            Func<bool> filesCurrent, CancellationToken cancellation, bool completion = false)
         {
             lock (gate)
             {
@@ -328,7 +328,7 @@ internal static class CefProcessTokenObserver
                     if (!Current(owner, generation) || !filesCurrent())
                         throw new UnauthorizedAccessException("Administrator launch refused.");
                     cancellation.ThrowIfCancellationRequested();
-                    Veil.Desktop.CefContainedProcess.CreateRetainedReviewerRoot(duplicate, custody);
+                    Veil.Desktop.CefContainedProcess.CreateRetainedReviewerRoot(duplicate, custody, completion);
                     custody.VerifyRetainedRoot(child =>
                     {
                         cancellation.ThrowIfCancellationRequested();
