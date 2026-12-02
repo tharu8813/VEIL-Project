@@ -159,3 +159,75 @@ internal sealed class CefMigrationCompletionSigner
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }
     }
 }
+
+// Retain the exact locally signed review, not an execution record supplied
+// by a response or file. This context is diagnostic only. It cannot prove
+// execution, renew approval, or authenticate a response by itself.
+internal sealed class CefMigrationCompletionClientContext
+{
+    private readonly CefMigrationCompletionExecutionRecord expected;
+    private readonly byte[] pin;
+    private int queried;
+    private CefMigrationCompletionClientContext(CefMigrationCompletionExecutionRecord expected, byte[] pin)
+    {
+        this.expected = expected;
+        this.pin = pin;
+    }
+
+    internal static CefMigrationCompletionClientContext? Capture(ReadOnlySpan<byte> package,
+        Guid expectedStore, Guid expectedGeneration, CefMigrationRecoveryResumeSignature signed,
+        Func<byte[]> observePin, Func<bool> current, CancellationToken cancellation = default,
+        TimeProvider? clock = null)
+    {
+        try
+        {
+            if (package.Length != CefMigrationCompletionReview.Size ||
+                signed.Request.Length != CefMigrationCompletionAuthorization.Size ||
+                signed.Signature.Length != CefMigrationSignedRecoveryDecision.SignatureSize ||
+                signed.PublicKey.Length != CefMigrationSignedRecoveryDecision.PublicKeySize) return null;
+            var review = CefMigrationCompletionReview.Parse(package);
+            byte[] request = signed.Request.ToArray(), signature = signed.Signature.ToArray(), key = signed.PublicKey.ToArray();
+            byte[] pin = SHA256.HashData(key);
+            clock ??= TimeProvider.System;
+            bool Current() => !cancellation.IsCancellationRequested && current() &&
+                review.Fresh(clock.GetUtcNow()) && CryptographicOperations.FixedTimeEquals(pin, observePin()) &&
+                current() && !cancellation.IsCancellationRequested;
+            if (review.Store != expectedStore || review.Generation != expectedGeneration ||
+                !CryptographicOperations.FixedTimeEquals(review.CopyRequest(), request) || !Current()) return null;
+            var marker = CefMigrationCompletionExecutionRecord.Create(review.CopyRecord(), signature, key);
+            using var verifier = ECDsa.Create();
+            verifier.ImportSubjectPublicKeyInfo(key, out int consumed);
+            if (consumed != key.Length || verifier.KeySize != 256 ||
+                verifier.ExportParameters(false).Curve.Oid.Value != "1.2.840.10045.3.1.7" ||
+                !key.AsSpan().SequenceEqual(verifier.ExportSubjectPublicKeyInfo()) ||
+                !verifier.VerifyData(CefMigrationCompletionAuthorization.SigningMessage(request), signature,
+                    HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation) || !Current()) return null;
+            return new(marker, pin);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+
+    // Copies for a separately authenticated, not-yet-wired signed handoff.
+    internal CefMigrationRecoveryResumeSignature CopySigned() =>
+        new(expected.Review.CopyRequest(), expected.CopySignature(), expected.CopyPublicKey());
+
+    // Freshness was required at capture, not at diagnosis after execution.
+    // Never retry even after cancellation or missing response. The callback
+    // must be the authenticated broker exchange, not an arbitrary file read.
+    internal async Task<CefMigrationCompletionResultReport?> QueryOnceAsync(
+        Func<CefMigrationCompletionExecutionRecord, CancellationToken, Task<CefMigrationCompletionResultReport?>> exchange,
+        Func<byte[]> observePin, Func<bool> current, CancellationToken cancellation)
+    {
+        if (Interlocked.Exchange(ref queried, 1) != 0) return null;
+        try
+        {
+            bool Current() => !cancellation.IsCancellationRequested && current() &&
+                CryptographicOperations.FixedTimeEquals(pin, observePin()) &&
+                current() && !cancellation.IsCancellationRequested;
+            if (!Current()) return null;
+            var report = await exchange(expected, cancellation).ConfigureAwait(false);
+            return report is not null && Current() ? report : null;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+}
