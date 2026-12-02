@@ -3714,7 +3714,9 @@ test('installed completion observation derives exact plan under protected read-o
     assert.match(joint, /ReadCompletionInstalled[\s\S]*?WithConsumedEvidenceInstalled[\s\S]*?claim.Request.StoreId != expectedStore[\s\S]*?profile.ExportMigrationCompletion\(token, evidenceCurrent, claim\)[\s\S]*?CefMigrationMatchedRecoveryEvidence.Create\(migration, result.Library\)[\s\S]*?DigestPlan\(completion, expectedStore\)/);
     assert.match(auth, /CefInstalledMigrationCompletionAuthorization[\s\S]*?OpenMigrationRecoveryInstalled\(Current\)[\s\S]*?InspectIntentInstalled\(Current, \(intent, retainedIntent\)[\s\S]*?InspectInstalled\(retainedIntent, \(proof, retainedBoth\)[\s\S]*?ReadCompletionInstalled[\s\S]*?inspect\(intent, proof, Observe, trust.ReadTrustedDigest, retainedBoth\)/);
     assert.match(auth, /VerifyInstalled[\s\S]*?Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?WithEvidence[\s\S]*?session.VerifyOnce/);
-    assert.doesNotMatch(broker + protocol, /CefInstalledMigrationCompletionAuthorization|ReadCompletionInstalled|ExportMigrationCompletion|InspectMigrationCompletion/);
+    assert.doesNotMatch(protocol, /CefInstalledMigrationCompletionAuthorization|ReadCompletionInstalled|ExportMigrationCompletion|InspectMigrationCompletion/);
+    assert.doesNotMatch(broker, /ReadCompletionInstalled|ExportMigrationCompletion|InspectMigrationCompletion/);
+    assert.equal([...broker.matchAll(/CefInstalledMigrationCompletionAuthorization/g)].length, 1);
     assert.match(fixture, /Unanchored completion plan admitted[\s\S]*?completion-valid[\s\S]*?completion-revoked[\s\S]*?completion-wrong-claim[\s\S]*?Completion root lifetime remained usable[\s\S]*?Completion observation mutated generation files/);
     requireInstalledJournalRoutes(root);
 });
@@ -3906,7 +3908,31 @@ test('isolated migration result IPC uses exact one-message read-only context and
     assert.match(server, /Native.MatchesPipeClient\(pipe, process, identity\)[\s\S]*?ObserveReviewAdministratorPrimary\(process, identity\)[\s\S]*?if \(!Current\(\)\) return;[\s\S]*?ObserveInstalledExecutionReport\(owner, generation, query.CopyChallenge\(\), token,[\s\S]*?if \(report is null \|\| !Current\(\)\) return;[\s\S]*?WriteResultReportAsync[\s\S]*?AwaitClientCloseAsync/);
     assert.match(exchange, /RequireAdministrator\(\);[\s\S]*?Connect\(CefRecoveryMaintenanceTransport.ResultPipeName\)[\s\S]*?CefRecoveryMaintenanceServerLease.Open\(pipe\)[\s\S]*?server.RequireCurrent\(\)[\s\S]*?CefMigrationCompletionResultQuery.Create\(expected\)[\s\S]*?requireServer\(\);[\s\S]*?pipe.WriteAsync[\s\S]*?count != CefMigrationCompletionResultReport.Size \|\| !pipe.IsMessageComplete[\s\S]*?query.ParseResponse[\s\S]*?requireServer\(\);[\s\S]*?return report/);
     assert.doesNotMatch(server + exchange + query, /ReplaceFlushed|RecordOnce|File.Delete|Persist|CompleteMigration|WaitNamedPipe/);
-    assert.doesNotMatch(broker + protocol, /ServeInstalledExecutionReportAsync|CreateResultInstalled|QueryResultInstalledAsync|VEILMFQ1/);
+    assert.doesNotMatch(protocol, /ServeInstalledExecutionReportAsync|CreateResultInstalled|QueryResultInstalledAsync|VEILMFQ1/);
+    assert.doesNotMatch(broker, /QueryResultInstalledAsync|VEILMFQ1/);
+    assert.equal([...broker.matchAll(/ServeInstalledExecutionReportAsync\(/g)].length, 1);
+    assert.equal([...broker.matchAll(/CreateResultInstalled\(/g)].length, 1);
     assert.match(fixture, /ResultQueryFraming\(\)[\s\S]*?"valid", "short", "oversized", "split", "wrong-domain", "zero-challenge", "cancelled"[\s\S]*?ReadResultQueryAsync/);
+});
+
+test('result listener is operation-local, one shot, and serialized only after connection', async () => {
+    const auth = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs', 'utf8');
+    const reconcile = await readFile('apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReconciliation.cs', 'utf8');
+    const broker = await readFile('apps/broker/Veil.VolumeBroker/Broker.cs', 'utf8');
+    const service = await readFile('apps/broker/Veil.VolumeBroker/BrokerService.cs', 'utf8');
+    const program = await readFile('apps/broker/Veil.VolumeBroker/Program.cs', 'utf8');
+    const protocol = await readFile('apps/broker/Veil.VolumeBroker/Protocol.cs', 'utf8');
+    const fixture = await readFile('tests/security/NetworkPolicyCheck/CefMigrationTransactionMatchTests.cs', 'utf8');
+    const bridge = broker.slice(broker.indexOf('private async Task AcceptRegisteredMigrationResultOnceAsync('), broker.indexOf('// Dormant read-only bridge. Keep the exact owner generation serialized'));
+    assert.match(reconcile, /class CefMigrationCompletionResultAdmission\(ClientIdentity owner, Guid generation\)[\s\S]*?generation == Guid.Empty \|\| actualOwner != owner \|\| actualGeneration != generation[\s\S]*?cancellation.IsCancellationRequested\) return false;[\s\S]*?Interlocked.CompareExchange\(ref reserved, 1, 0\) == 0/);
+    assert.match(auth, /record ExecutionAttempt\(ClientIdentity Owner, Guid Generation, CefMigrationCompletionExecutionRecord Marker\)[\s\S]*?Admission \{ get; \} = new\(Owner, Generation\)/);
+    assert.match(auth, /TryReserveResultListener\(ClientIdentity owner, Guid generation, CancellationToken cancellation\)[\s\S]*?Volatile.Read\(ref executionAttempt\)[\s\S]*?attempt.Admission.TryReserve\(owner, generation, cancellation\)/);
+    assert.match(bridge, /!config.Development[\s\S]*?!CefMigrationReviewerLaunchScope.SessionOccupied[\s\S]*?ReferenceEquals\(unlockOwner, expectedGeneration\) && CandidateAuthorityCurrent\(expectedGeneration\)/);
+    assert.match(bridge, /await serial.WaitAsync\(stop\)[\s\S]*?authenticatedOwner is not \{ \} currentOwner[\s\S]*?authenticatedGeneration is not \{ \} currentAuthority[\s\S]*?completion.TryReserveResultListener\(currentOwner, completionGeneration, stop\)[\s\S]*?authority = currentAuthority;[\s\S]*?CreateResultInstalled\(\);[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?connect.CancelAfter\(TimeSpan.FromSeconds\(15\)\);[\s\S]*?WaitForConnectionAsync\(connect.Token\)[\s\S]*?await serial.WaitAsync\(stop\)/);
+    assert.match(bridge, /ReferenceEquals\(authenticatedGeneration, authority\) &&\s*authenticatedOwner == owner && IdleOwner\(\)[\s\S]*?ReferenceEquals\(authenticatedGeneration, authority\) && authenticatedOwner == owner[\s\S]*?LaunchTokenLease.Acquire\(ownerHandle, owner\)[\s\S]*?token.RequireCurrent\(\);[\s\S]*?ServeInstalledExecutionReportAsync\(pipe, owner, completionGeneration, token,[\s\S]*?CefRegisteredProfileLease.OpenInstalled[\s\S]*?TokenCurrent\(\) && retained\(\)\), stop\)[\s\S]*?finally \{ serial.Release\(\); \}[\s\S]*?finally \{ pipe\?\.Dispose\(\); \}/);
+    assert.equal([...broker.matchAll(/\bAcceptRegisteredMigrationResultOnceAsync\(/g)].length, 1);
+    assert.doesNotMatch(service + program + protocol, /AcceptRegisteredMigrationResultOnceAsync|ServeInstalledExecutionReportAsync|CreateResultInstalled|TryReserveResultListener/);
+    assert.doesNotMatch(bridge, /while\s*\(|Task.Run\(|CompleteInstalledExecution|RecordOnce|ReplaceFlushed|File.Delete/);
+    assert.match(fixture, /admission-valid[\s\S]*?admission-wrong-owner[\s\S]*?admission-concurrent[\s\S]*?Parallel.For\(0, 16,[\s\S]*?admitted == 1[\s\S]*?Result listener reservation reused/);
 });
 
