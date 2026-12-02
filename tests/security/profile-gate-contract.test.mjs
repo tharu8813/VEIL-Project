@@ -3488,7 +3488,16 @@ test('matched migration recovery uses distinct evidence and independently pinned
     assert.match(decision, /FixedTimeEquals\(owned.AsSpan\(24, 32\), SHA256.HashData\(evidence\)\)[\s\S]*?FixedTimeEquals\(owned.AsSpan\(56, 32\), challenge\)[\s\S]*?FixedTimeEquals\(pin, SHA256.HashData\(key\)\)[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)/);
     assert.match(decision, /!Trusted\(\) \|\| !current\(\) \|\| !Same\(\)[\s\S]*?ImportSubjectPublicKeyInfo[\s\S]*?1\.2\.840\.10045\.3\.1\.7[\s\S]*?IeeeP1363FixedFieldConcatenation[\s\S]*?return current\(\) && Trusted\(\) && Same\(\) && current\(\) && Trusted\(\) && Fresh\(\) && current\(\)/);
     assert.doesNotMatch(decision, /File.Delete|File.Move|ReplaceFlushed|AdvanceAnchor|FinalizeLibraryRecovery|SignData\(/);
-    assert.doesNotMatch(broker + protocol, /CefMigrationSignedRecoveryDecision|CefMigrationMatchedRecoveryEvidence/);
+    // The dormant completion bridge may use only the existing fixed-size
+    // signature/key constants. No signed-decision execution or evidence
+    // construction is permitted in Broker.cs or the ordinary protocol.
+    const route = broker.slice(broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> CompleteRegisteredMigrationAndReportAsync('), broker.indexOf('// Operation-local read-only result listener.'));
+    const bounds = 'signature.Length != CefMigrationSignedRecoveryDecision.SignatureSize ||';
+    const keyBounds = 'publicKey.Length != CefMigrationSignedRecoveryDecision.PublicKeySize)';
+    assert.equal(route.split(bounds).length, 2);
+    assert.equal(route.split(keyBounds).length, 2);
+    assert.match(route, /signature.Length != CefMigrationSignedRecoveryDecision.SignatureSize \|\|\s*publicKey.Length != CefMigrationSignedRecoveryDecision.PublicKeySize\) return CefLibraryRecoveryFinalizationResult.Refused;[\s\S]*?await serial.WaitAsync\(stop\)/);
+    assert.doesNotMatch(broker.replace(bounds, '').replace(keyBounds, '') + protocol, /CefMigrationSignedRecoveryDecision|CefMigrationMatchedRecoveryEvidence/);
     assert.match(fixture, /Unmatched evidence accepted in matched domain[\s\S]*?foreign-challenge[\s\S]*?changed-fresh[\s\S]*?pin-rotation[\s\S]*?late-expiry[\s\S]*?Signed migration recovery decision/);
 });
 
@@ -3681,7 +3690,13 @@ test('fresh migration completion authorization is bound to retained intent and e
     assert.match(auth, /Interlocked.Exchange\(ref attempted, 1\)[\s\S]*?owner == expectedOwner && generation == expectedGeneration[\s\S]*?clock.GetElapsedTime\(started\) < TimeSpan.FromMinutes\(2\)[\s\S]*?FixedTimeEquals\(request, exact\)[\s\S]*?FixedTimeEquals\(intentDigest, SHA256.HashData\(intent.CopyRecord\(\)\)\)/);
     assert.match(auth, /bool Same\(\)[\s\S]*?if \(!historyVerified\)[\s\S]*?historyVerified = Match\(intent, original, store, planDigest, observe, observePin, Trusted\);[\s\S]*?FixedTimeEquals\(planDigest, DigestPlan\(fresh, store\)\)[\s\S]*?FixedTimeEquals\(original.Request.Evidence.CopyRecord\(\), fresh.Evidence.CopyRecord\(\)\)[\s\S]*?verifier.VerifyData\(SigningMessage\(exact\), signed,[\s\S]*?if \(!Trusted\(\) \|\| !Same\(\) \|\| !Trusted\(\)\) return false;[\s\S]*?return Trusted\(\) && Same\(\) && Trusted\(\) && Current\(\)/);
     assert.doesNotMatch(auth, /File.Write|File.Delete|ReplaceFlushed|AdvanceAnchor|FinalizeLibraryRecovery|SignData\(/);
-    assert.doesNotMatch(broker + protocol, /CefMigrationCompletionAuthorization|VEILMFA1/);
+    // Only the length guard of the trusted completion bridge may name
+    // the fresh authorization type; signing and parsing remain separate.
+    const route = broker.slice(broker.indexOf('private async Task<CefLibraryRecoveryFinalizationResult> CompleteRegisteredMigrationAndReportAsync('), broker.indexOf('// Operation-local read-only result listener.'));
+    const bounds = 'reviewed.Length != CefMigrationCompletionAuthorization.Size ||';
+    assert.equal(route.split(bounds).length, 2);
+    assert.match(route, /completionGeneration == Guid.Empty \|\| reviewed.Length != CefMigrationCompletionAuthorization.Size \|\|[\s\S]*?return CefLibraryRecoveryFinalizationResult.Refused;[\s\S]*?await serial.WaitAsync\(stop\)/);
+    assert.doesNotMatch(broker.replace(bounds, '') + protocol, /CefMigrationCompletionAuthorization|VEILMFA1/);
     assert.match(fixture, /old-domain[\s\S]*?changed-plan[\s\S]*?late-change[\s\S]*?Completion authorization replay[\s\S]*?Unmatched completion plan admitted/);
 });
 
