@@ -320,7 +320,7 @@ internal sealed class CefMigrationCompletionHandoff
         private readonly CefMigrationCompletionExecutionRecord expected;
         private readonly Func<bool> current;
         private readonly Func<byte[]> pinned;
-        private int signalled;
+        private int signalled, executed;
 
         internal PendingReady(ICefMigrationMessageChannel channel, CefMigrationCompletionExecutionRecord expected,
             Func<bool> current, Func<byte[]> pinned)
@@ -333,6 +333,18 @@ internal sealed class CefMigrationCompletionHandoff
 
         internal CefMigrationRecoveryResumeSignature CopySigned() =>
             new(expected.Review.CopyRequest(), expected.CopySignature(), expected.CopyPublicKey());
+
+        // Bind the execution callback and readiness to this single exact
+        // handoff. The callback must reacquire broker serialization and
+        // revalidate authority; no owner checks run outside that gate.
+        internal async Task<CefLibraryRecoveryFinalizationResult> ExecuteOnceAsync(
+            Func<CefMigrationRecoveryResumeSignature, Func<CancellationToken, Task>, Task<CefLibraryRecoveryFinalizationResult>> execute)
+        {
+            if (Interlocked.Exchange(ref executed, 1) != 0) return CefLibraryRecoveryFinalizationResult.Refused;
+            try { return await execute(CopySigned(), SignalReadyAsync).ConfigureAwait(false); }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            { return CefLibraryRecoveryFinalizationResult.CompletionUncertain; }
+        }
 
         // Trusted broker invokes only after creating the exact result pipe.
         // This is neither execution success nor an authorization receipt.
