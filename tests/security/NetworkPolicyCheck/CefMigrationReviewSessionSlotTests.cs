@@ -64,8 +64,28 @@ internal static class CefMigrationReviewSessionSlotTests
         var success = slot.TryStart(new object()) ?? throw new InvalidOperationException("New review");
         Check(slot.CompleteRun(success, true) && !slot.Occupied, "Current drained review refused");
         Check(!slot.CompleteRun(success, true), "Repeated review completion accepted");
+        CheckExecutionTicket();
         CheckSerializedAdmissionAsync().GetAwaiter().GetResult();
         Console.WriteLine("PASS: exclusive review session ownership, revocation and retained cleanup");
+    }
+
+    private static void CheckExecutionTicket()
+    {
+        var slot = new CefMigrationReviewSessionSlot<object>();
+        var foreign = new CefMigrationReviewSessionSlot<object>();
+        Check(!slot.Current(null!), "Null ticket admitted in idle slot");
+        var live = slot.TryStart(new object())!;
+        var other = foreign.TryStart(live.Scope)!;
+        Check(slot.Current(live) && !slot.Current(other), "Foreign execution ticket admitted");
+        Check(slot.Complete(live, false) && !slot.Current(live), "Retired launch still current");
+        Check(slot.TryStartDrain(out var drain) && drain is not null, "Cleanup reservation missing");
+        Check(!slot.Current(drain!) && !slot.Current(live), "Cleanup ticket gained execution authority");
+        Check(!slot.CompleteRun(drain!, false) && slot.Occupied, "Cleanup ticket admitted signature or lost custody");
+        Check(slot.TryStartDrain(out var retry) && retry is not null && slot.Complete(retry!, true), "Cleanup release failed");
+        var next = slot.TryStart(new object())!;
+        Check(slot.Current(next) && !slot.Current(live) && !slot.Current(drain!), "Stale ticket admitted after new launch");
+        slot.Revoke();
+        Check(!slot.Current(next) && !slot.CompleteRun(next, true) && !slot.Occupied, "Revoked execution admitted");
     }
 
     private static async Task CheckSerializedAdmissionAsync()
