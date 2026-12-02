@@ -131,6 +131,13 @@ internal sealed class CefLibraryRegistrationLease : IDisposable
         catch { retired = true; throw; }
     }
 
+    // The store is taken only from the protected, bound registration.
+    internal Guid ReadStore()
+    {
+        RequireCurrent();
+        return store;
+    }
+
     internal byte[] CopyRecoveryRegistration()
     {
         RequireCurrent();
