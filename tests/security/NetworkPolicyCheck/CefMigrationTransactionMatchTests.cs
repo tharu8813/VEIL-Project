@@ -538,6 +538,40 @@ internal static class CefMigrationTransactionMatchTests
         }
         Console.WriteLine("PASS: signed completion handoff and correlated readiness (23 scenarios)");
 
+        foreach (string mode in new[] { "execute-handoff-success", "execute-handoff-refused", "execute-handoff-exception" })
+        {
+            var channel = new HandoffChannel(CefMigrationCompletionHandoffWire.EncodeSigned(wireReview, wireSigned));
+            var pending = new CefMigrationCompletionHandoff().SendAsync(channel, wirePackage, store, generation,
+                () => pin, () => true, CancellationToken.None).GetAwaiter().GetResult()
+                ?? throw new InvalidOperationException("Fixture execution handoff missing.");
+            int executions = 0;
+            async Task<CefLibraryRecoveryFinalizationResult> Execute(CefMigrationRecoveryResumeSignature signed,
+                Func<CancellationToken, Task> ready)
+            {
+                executions++;
+                Check(signed.Request.SequenceEqual(wireSigned.Request) &&
+                    signed.Signature.SequenceEqual(wireSigned.Signature) &&
+                    signed.PublicKey.SequenceEqual(wireSigned.PublicKey), "Execution handoff changed signed context.");
+                if (mode == "execute-handoff-exception") throw new IOException("Fixture execution uncertain.");
+                if (mode == "execute-handoff-refused") return CefLibraryRecoveryFinalizationResult.Refused;
+                await ready(CancellationToken.None);
+                return CefLibraryRecoveryFinalizationResult.Finalized;
+            }
+            var receipt = pending.ExecuteOnceAsync(Execute).GetAwaiter().GetResult();
+            var expected = mode switch
+            {
+                "execute-handoff-success" => CefLibraryRecoveryFinalizationResult.Finalized,
+                "execute-handoff-refused" => CefLibraryRecoveryFinalizationResult.Refused,
+                _ => CefLibraryRecoveryFinalizationResult.CompletionUncertain
+            };
+            Check(receipt == expected && executions == 1 &&
+                channel.Written.Count == (mode == "execute-handoff-success" ? 2 : 1), "Execution handoff outcome.");
+            Check(pending.ExecuteOnceAsync(Execute).GetAwaiter().GetResult() == CefLibraryRecoveryFinalizationResult.Refused &&
+                executions == 1, "Execution handoff replay accepted.");
+        }
+        Console.WriteLine("PASS: exact one-shot signed execution callback (3 scenarios)");
+
+
         historicalClock.Now = now.AddDays(1);
         Check(!CefMigrationCompletionReview.Parse(historicalSession.CopyReviewPackage()).Fresh(historicalClock.Now),
             "Historical fixture not expired.");
