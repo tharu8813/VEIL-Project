@@ -357,3 +357,18 @@ internal sealed class CefMigrationCompletionResultQuery
         return CefMigrationCompletionResultReport.ParseExpected(bytes, CopyChallenge(), expected);
     }
 }
+
+// One operation-local listener per exact attempt. This reservation is not
+// authority: the broker must recheck its original owner under serialization
+// after connection and throughout response delivery.
+internal sealed class CefMigrationCompletionResultAdmission(ClientIdentity owner, Guid generation)
+{
+    private int reserved;
+    internal bool TryReserve(ClientIdentity actualOwner, Guid actualGeneration, CancellationToken cancellation)
+    {
+        if (generation == Guid.Empty || actualOwner != owner || actualGeneration != generation ||
+            cancellation.IsCancellationRequested) return false;
+        return Interlocked.CompareExchange(ref reserved, 1, 0) == 0 &&
+            !cancellation.IsCancellationRequested;
+    }
+}
