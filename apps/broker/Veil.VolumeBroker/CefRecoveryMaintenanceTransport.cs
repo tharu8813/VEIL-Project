@@ -14,6 +14,7 @@ internal static class CefRecoveryMaintenanceTransport
     internal const string PipeName = "VEIL.VolumeBroker.RecoveryMaintenance.v1";
     internal const string ReviewPipeName = "VEIL.VolumeBroker.LibraryMigrationReview.v1";
     internal const string AdministratorPipeName = "VEIL.VolumeBroker.LibraryMigrationAdministrator.v1";
+    internal const string CompletionReviewPipeName = "VEIL.VolumeBroker.LibraryMigrationCompletionReview.v1";
     internal const string ResultPipeName = "VEIL.VolumeBroker.LibraryMigrationResult.v1";
     // Administrator data access excludes FILE_CREATE_PIPE_INSTANCE (0x4).
     private const string Descriptor = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;BA)";
@@ -59,6 +60,12 @@ internal static class CefRecoveryMaintenanceTransport
             !identity.IsSystem || !string.Equals(Environment.ProcessPath, installed, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Installed administrator request service identity required.");
         return Create(AdministratorPipeName, Descriptor);
+    }
+
+    internal static NamedPipeServerStream CreateCompletionReviewInstalled()
+    {
+        CefMigrationApprovalLease.RequireService();
+        return Create(CompletionReviewPipeName, Descriptor);
     }
 
     internal static NamedPipeServerStream CreateResultInstalled()
