@@ -935,6 +935,73 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { retained?.Dispose(); }
     }
 
+    // Operation-local read-only result listener. Only a trusted internal
+    // caller retaining the completed attempt may invoke this. No normal
+    // request, startup, SCM or unlock handler starts it.
+    private async Task AcceptRegisteredMigrationResultOnceAsync(object expectedGeneration,
+        Guid completionGeneration, CefInstalledMigrationCompletionAuthorization completion, CancellationToken stop)
+    {
+        NamedPipeServerStream? pipe = null;
+        try
+        {
+            ClientIdentity owner;
+            CefAuthenticatedGeneration authority;
+            bool IdleOwner() => !stop.IsCancellationRequested && !config.Development &&
+                !diagnosticRelock.Pending && !diagnosticSession.Occupied && pendingCefChild is null &&
+                completedPreflight is null && unresolvedCefStops.Count == 0 &&
+                !CefMigrationReviewerLaunchScope.SessionOccupied &&
+                ReferenceEquals(unlockOwner, expectedGeneration) && CandidateAuthorityCurrent(expectedGeneration);
+            await serial.WaitAsync(stop).ConfigureAwait(false);
+            try
+            {
+                if (completionGeneration == Guid.Empty || !IdleOwner() ||
+                    authenticatedOwner is not { } currentOwner ||
+                    authenticatedGeneration is not { } currentAuthority ||
+                    authenticatedOwnerHandle is null ||
+                    !completion.TryReserveResultListener(currentOwner, completionGeneration, stop)) return;
+                owner = currentOwner;
+                authority = currentAuthority;
+                pipe = CefRecoveryMaintenanceTransport.CreateResultInstalled();
+            }
+            finally { serial.Release(); }
+
+            // Waiting for the administrator never blocks owner retirement.
+            using (var connect = CancellationTokenSource.CreateLinkedTokenSource(stop))
+            {
+                connect.CancelAfter(TimeSpan.FromSeconds(15));
+                await pipe.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);
+            }
+            await serial.WaitAsync(stop).ConfigureAwait(false);
+            try
+            {
+                bool Current() => ReferenceEquals(authenticatedGeneration, authority) &&
+                    authenticatedOwner == owner && IdleOwner() &&
+                    ReferenceEquals(authenticatedGeneration, authority) && authenticatedOwner == owner;
+                if (!Current() || authenticatedOwnerHandle is not { } ownerHandle) return;
+                using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
+                bool TokenCurrent()
+                {
+                    if (!Current()) return false;
+                    token.RequireCurrent();
+                    return Current();
+                }
+                if (!TokenCurrent()) return;
+                // Keep serialization and the duplicated owner token through
+                // the entire bounded exchange, including peer-close drain.
+                await completion.ServeInstalledExecutionReportAsync(pipe, owner, completionGeneration, token,
+                    TokenCurrent, retained => CefRegisteredProfileLease.OpenInstalled(config.VolumeId,
+                        config.VolumeGuid, config.PipeName, backend.Status, () => TokenCurrent() && retained()), stop)
+                    .ConfigureAwait(false);
+            }
+            finally { serial.Release(); }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // No retry, no mutation, no new authority on refused delivery.
+        }
+        finally { pipe?.Dispose(); }
+    }
+
     // Dormant read-only bridge. Keep the exact owner generation serialized
     // through bounded response delivery. Neither authority nor store comes from the wire.
     private async Task<bool> ReadRegisteredMigrationBaselineAsync(
