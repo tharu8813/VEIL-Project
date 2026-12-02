@@ -583,6 +583,63 @@ internal static class CefMigrationTransactionMatchTests
         }
         Console.WriteLine("PASS: one-shot completion result listener admission (7 scenarios)");
 
+        foreach (string mode in new[] { "workflow-finalized", "workflow-recovery-required", "workflow-uncertain",
+            "workflow-refused", "workflow-execution-throws", "workflow-invalid-receipt", "workflow-query-throws",
+            "workflow-query-cancelled", "workflow-retire-throws" })
+        {
+            var events = new List<string>();
+            bool retireThrew = false;
+            CefLibraryRecoveryFinalizationResult receipt = CefLibraryRecoveryFinalizationResult.Refused;
+            try
+            {
+                receipt = CefMigrationCompletionWorkflow.RunAsync(() =>
+                {
+                    events.Add("execute");
+                    if (mode == "workflow-execution-throws") throw new IOException("Fixture execution uncertainty.");
+                    return mode switch
+                    {
+                        "workflow-refused" => CefLibraryRecoveryFinalizationResult.Refused,
+                        "workflow-recovery-required" => CefLibraryRecoveryFinalizationResult.RecoveryRequired,
+                        "workflow-uncertain" or "workflow-query-throws" => CefLibraryRecoveryFinalizationResult.CompletionUncertain,
+                        "workflow-invalid-receipt" => (CefLibraryRecoveryFinalizationResult)int.MaxValue,
+                        _ => CefLibraryRecoveryFinalizationResult.Finalized
+                    };
+                }, async () =>
+                {
+                    events.Add("observe");
+                    await Task.Yield();
+                    if (mode == "workflow-query-throws") throw new IOException("Fixture report unavailable.");
+                    if (mode == "workflow-query-cancelled") throw new OperationCanceledException();
+                    events.Add("observed");
+                }, () =>
+                {
+                    events.Add("retire");
+                    if (mode == "workflow-retire-throws") throw new IOException("Fixture retirement failed.");
+                }).GetAwaiter().GetResult();
+            }
+            catch (IOException) when (mode == "workflow-retire-throws") { retireThrew = true; }
+            Check(retireThrew == (mode == "workflow-retire-throws"), "Workflow retirement exception handling: " + mode);
+            var expectedEvents = mode switch
+            {
+                "workflow-refused" => new[] { "execute", "retire" },
+                "workflow-query-throws" or "workflow-query-cancelled" => new[] { "execute", "observe", "retire" },
+                _ => new[] { "execute", "observe", "observed", "retire" }
+            };
+            Check(events.SequenceEqual(expectedEvents), "Workflow ordering or repeat: " + mode);
+            if (retireThrew) continue;
+            var expectedReceipt = mode switch
+            {
+                "workflow-refused" => CefLibraryRecoveryFinalizationResult.Refused,
+                "workflow-recovery-required" => CefLibraryRecoveryFinalizationResult.RecoveryRequired,
+                "workflow-uncertain" or "workflow-execution-throws" or "workflow-invalid-receipt" or "workflow-query-throws" =>
+                    CefLibraryRecoveryFinalizationResult.CompletionUncertain,
+                _ => CefLibraryRecoveryFinalizationResult.Finalized
+            };
+            Check(receipt == expectedReceipt, "Diagnostic query changed execution receipt: " + mode);
+        }
+        Console.WriteLine("PASS: completion workflow receipt and retirement ordering (9 scenarios)");
+
+
 
 
 
