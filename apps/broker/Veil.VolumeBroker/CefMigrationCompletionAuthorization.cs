@@ -360,7 +360,10 @@ internal sealed class CefInstalledMigrationCompletionAuthorization
     private readonly Guid store;
     private readonly CefRecoveryAdministratorObservation administrator;
     private int attempted;
-    private sealed record ExecutionAttempt(ClientIdentity Owner, Guid Generation, CefMigrationCompletionExecutionRecord Marker);
+    private sealed record ExecutionAttempt(ClientIdentity Owner, Guid Generation, CefMigrationCompletionExecutionRecord Marker)
+    {
+        internal CefMigrationCompletionResultAdmission Admission { get; } = new(Owner, Generation);
+    }
     private ExecutionAttempt? executionAttempt;
 
     private CefInstalledMigrationCompletionAuthorization(CefMigrationCompletionAuthorization session,
@@ -531,6 +534,14 @@ internal sealed class CefInstalledMigrationCompletionAuthorization
             return receipt == CefLibraryRecoveryFinalizationResult.Finalized
                 ? CefLibraryRecoveryFinalizationResult.CompletionUncertain : receipt;
         }
+    }
+
+    // Reserve only for the exact already captured attempt, never from
+    // request bytes. A failed or cancelled listener is not retried.
+    internal bool TryReserveResultListener(ClientIdentity owner, Guid generation, CancellationToken cancellation)
+    {
+        var attempt = Volatile.Read(ref executionAttempt);
+        return attempt is not null && attempt.Admission.TryReserve(owner, generation, cancellation);
     }
 
     // Dormant report preparation only. The future transport must generate
