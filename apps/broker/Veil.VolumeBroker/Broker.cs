@@ -941,7 +941,8 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
     private async Task<CefLibraryRecoveryFinalizationResult> CompleteRegisteredMigrationAndReportAsync(
         object expectedGeneration, Guid completionGeneration, CefInstalledMigrationCompletionAuthorization completion,
         ReadOnlyMemory<byte> reviewed, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> publicKey,
-        SafeProcessHandle administratorProcess, Func<bool> administratorCurrent, CancellationToken stop)
+        SafeProcessHandle administratorProcess, Func<bool> administratorCurrent, CancellationToken stop,
+        Func<CancellationToken, Task>? signalReady = null)
     {
         if (completionGeneration == Guid.Empty || reviewed.Length != CefMigrationCompletionAuthorization.Size ||
             signature.Length != CefMigrationSignedRecoveryDecision.SignatureSize ||
@@ -985,6 +986,13 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
                     using (var connect = CancellationTokenSource.CreateLinkedTokenSource(stop))
                     {
                         connect.CancelAfter(TimeSpan.FromSeconds(15));
+                        // A trusted handoff may signal readiness only after creation of this exact pipe.
+                        if (signalReady is not null)
+                        {
+                            if (!TokenCurrent() || !administratorCurrent()) return;
+                            await signalReady(connect.Token).ConfigureAwait(false);
+                            if (!TokenCurrent() || !administratorCurrent()) return;
+                        }
                         await pipe.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);
                     }
                     if (!TokenCurrent()) return;
