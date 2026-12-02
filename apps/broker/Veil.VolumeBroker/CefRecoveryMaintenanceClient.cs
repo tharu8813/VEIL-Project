@@ -109,6 +109,9 @@ internal static class CefRecoveryMaintenanceClient
     internal static NamedPipeClientStream ConnectAdministratorInstalled() =>
         Connect(CefRecoveryMaintenanceTransport.AdministratorPipeName);
 
+    internal static NamedPipeClientStream ConnectCompletionReviewInstalled() =>
+        Connect(CefRecoveryMaintenanceTransport.CompletionReviewPipeName);
+
     internal static NamedPipeClientStream ConnectReviewInstalled() =>
         Connect(CefRecoveryMaintenanceTransport.ReviewPipeName);
 
