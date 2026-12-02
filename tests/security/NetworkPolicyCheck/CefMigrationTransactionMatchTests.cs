@@ -359,6 +359,68 @@ internal static class CefMigrationTransactionMatchTests
         byte[] historicalSignature = Sign(CefMigrationCompletionAuthorization.SigningMessage(historicalRequest));
         var executionRecord = CefMigrationCompletionExecutionRecord.Create(historicalSession.CopyReviewPackage(),
             historicalSignature, key);
+
+        foreach (string mode in new[] { "client-valid", "client-copy-isolation", "client-wrong-store", "client-wrong-generation",
+            "client-wrong-request", "client-bad-signature", "client-bad-key", "client-pin-changed", "client-expired",
+            "client-cancelled-capture", "client-revoked-before-query", "client-pin-before-query", "client-revoked-after-query",
+            "client-pin-after-query", "client-query-throws", "client-query-missing", "client-cancelled-query" })
+        {
+            byte[] package = historicalSession.CopyReviewPackage();
+            var signed = new CefMigrationRecoveryResumeSignature(historicalRequest.ToArray(), historicalSignature.ToArray(), key.ToArray());
+            if (mode == "client-wrong-request") signed.Request[0] ^= 1;
+            if (mode == "client-bad-signature") signed.Signature[0] ^= 1;
+            if (mode == "client-bad-key") signed.PublicKey[0] ^= 1;
+            byte[] currentPin = mode == "client-pin-changed" ? new byte[32] : pin.ToArray();
+            bool live = true;
+            using var cancellation = new CancellationTokenSource();
+            if (mode == "client-cancelled-capture") cancellation.Cancel();
+            var clock = new Clock(mode == "client-expired" ? now.AddDays(1) : now);
+            var context = CefMigrationCompletionClientContext.Capture(package,
+                mode == "client-wrong-store" ? Guid.NewGuid() : store,
+                mode == "client-wrong-generation" ? Guid.NewGuid() : generation,
+                signed, () => currentPin, () => live, cancellation.Token, clock);
+            bool invalid = mode is "client-wrong-store" or "client-wrong-generation" or "client-wrong-request" or
+                "client-bad-signature" or "client-bad-key" or "client-pin-changed" or "client-expired" or "client-cancelled-capture";
+            Check((context is null) == invalid, "Client context capture: " + mode);
+            if (context is null) continue;
+            if (mode == "client-copy-isolation")
+            {
+                package.AsSpan().Clear();
+                signed.Request.AsSpan().Clear(); signed.Signature.AsSpan().Clear(); signed.PublicKey.AsSpan().Clear();
+                var copy = context.CopySigned();
+                copy.Request.AsSpan().Clear(); copy.Signature.AsSpan().Clear(); copy.PublicKey.AsSpan().Clear();
+            }
+            var handoff = context.CopySigned();
+            Check(handoff.Request.SequenceEqual(historicalRequest) && handoff.Signature.SequenceEqual(historicalSignature) &&
+                handoff.PublicKey.SequenceEqual(key), "Client context handoff changed.");
+            // A diagnosis can follow expired approval; it never renews it.
+            clock.Now = now.AddDays(1);
+            if (mode == "client-revoked-before-query") live = false;
+            if (mode == "client-pin-before-query") currentPin = new byte[32];
+            if (mode == "client-cancelled-query") cancellation.Cancel();
+            int calls = 0;
+            Task<CefMigrationCompletionResultReport?> Exchange(CefMigrationCompletionExecutionRecord expected, CancellationToken token)
+            {
+                calls++;
+                Check(expected.CopyRecord().SequenceEqual(executionRecord.CopyRecord()), "Client queried different signed execution.");
+                if (mode == "client-query-throws") throw new IOException("Fixture transport lost.");
+                if (mode == "client-query-missing") return Task.FromResult<CefMigrationCompletionResultReport?>(null);
+                var report = CefMigrationCompletionResultReport.Observe(expected, RandomNumberGenerator.GetBytes(32),
+                    () => CefMigrationCompletionRestartState.CleanObserved, () => true);
+                if (mode == "client-revoked-after-query") live = false;
+                if (mode == "client-pin-after-query") currentPin = new byte[32];
+                return Task.FromResult(report);
+            }
+            var result = context.QueryOnceAsync(Exchange, () => currentPin, () => live, cancellation.Token).GetAwaiter().GetResult();
+            Check((result is not null) == (mode is "client-valid" or "client-copy-isolation"), "Client query outcome: " + mode);
+            Check(calls == (mode is "client-revoked-before-query" or "client-pin-before-query" or "client-cancelled-query" ? 0 : 1),
+                "Client query attempted without authority.");
+            live = true; currentPin = pin;
+            Check(context.QueryOnceAsync(Exchange, () => currentPin, () => true, CancellationToken.None).GetAwaiter().GetResult() is null,
+                "Client query replay admitted.");
+        }
+        Console.WriteLine("PASS: exact signed client context and single query (17 scenarios)");
+
         historicalClock.Now = now.AddDays(1);
         Check(!CefMigrationCompletionReview.Parse(historicalSession.CopyReviewPackage()).Fresh(historicalClock.Now),
             "Historical fixture not expired.");
