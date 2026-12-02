@@ -935,6 +935,124 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
         finally { retained?.Dispose(); }
     }
 
+    // Dormant trusted coordinator. The caller owns suspended reviewer
+    // creation custody, protected files and process handle until this
+    // method returns; it must never nominate a process from IPC. Callbacks
+    // are bounded synchronous custody checks/resume, not broker reentry.
+    private async Task<CefLibraryRecoveryFinalizationResult> CoordinateRegisteredMigrationCompletionAsync(
+        object expectedGeneration, SafeProcessHandle reviewerProcess, ClientIdentity reviewer,
+        Func<bool> reviewerCurrent, Action resumeRetainedReviewer, CancellationToken stop)
+    {
+        NamedPipeServerStream? reviewPipe = null;
+        CefMigrationReviewPeerLease? peer = null;
+        CefAuthenticatedGeneration? captured = null;
+        ClientIdentity? capturedOwner = null;
+        CefInstalledMigrationCompletionAuthorization? completion = null;
+        CefMigrationCompletionHandoff.PendingReady? pending = null;
+        Guid generation = Guid.Empty;
+        bool prepared = false, executionEntered = false;
+        var receipt = CefLibraryRecoveryFinalizationResult.Refused;
+        bool Current() => !stop.IsCancellationRequested && !config.Development &&
+            captured is not null && ReferenceEquals(authenticatedGeneration, captured) &&
+            authenticatedOwner == capturedOwner && ReferenceEquals(unlockOwner, expectedGeneration) &&
+            !diagnosticRelock.Pending && !diagnosticSession.Occupied && pendingCefChild is null &&
+            completedPreflight is null && unresolvedCefStops.Count == 0 &&
+            !CefMigrationReviewerLaunchScope.SessionOccupied && CandidateAuthorityCurrent(expectedGeneration) &&
+            ReferenceEquals(authenticatedGeneration, captured) && authenticatedOwner == capturedOwner;
+        bool AdministratorCurrent()
+        {
+            if (!Current() || !reviewerCurrent() || peer is null || capturedOwner is not { } owner) return false;
+            _ = peer.RequireCompletionAdministrator(owner, generation);
+            return reviewerCurrent() && Current();
+        }
+        try
+        {
+            await serial.WaitAsync(stop).ConfigureAwait(false);
+            try
+            {
+                if (authenticatedGeneration is not { } authority || authenticatedOwner is not { } owner ||
+                    authenticatedOwnerHandle is not { } ownerHandle) return receipt;
+                captured = authority;
+                capturedOwner = owner;
+                generation = authority.MigrationApprovalGeneration;
+                if (generation == Guid.Empty || !Current() || !reviewerCurrent() || !Current()) return receipt;
+                using var token = CefProcessTokenObserver.LaunchTokenLease.Acquire(ownerHandle, owner);
+                bool TokenCurrent()
+                {
+                    if (!Current()) return false;
+                    token.RequireCurrent();
+                    return Current();
+                }
+                CefRegisteredProfileLease OpenProfile(Func<bool> retained) =>
+                    CefRegisteredProfileLease.OpenInstalled(config.VolumeId, config.VolumeGuid,
+                        config.PipeName, backend.Status, () => TokenCurrent() && retained());
+                Guid store;
+                using (var profile = OpenProfile(TokenCurrent))
+                using (var registration = profile.OpenLibraryRegistration())
+                    store = registration.ReadStore();
+                if (store == Guid.Empty || !TokenCurrent() || !reviewerCurrent()) return receipt;
+                reviewPipe = CefRecoveryMaintenanceTransport.CreateCompletionReviewInstalled();
+                prepared = true;
+                using (var connect = CancellationTokenSource.CreateLinkedTokenSource(stop))
+                {
+                    connect.CancelAfter(TimeSpan.FromSeconds(15));
+                    if (!TokenCurrent() || !reviewerCurrent()) return receipt;
+                    resumeRetainedReviewer();
+                    await reviewPipe.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);
+                    peer = await CefMigrationReviewPeerLease.OpenInstalledAsync(reviewPipe, reviewerProcess, reviewer,
+                        owner, generation, () => Current() && reviewerCurrent(), connect.Token).ConfigureAwait(false);
+                }
+                var administrator = peer.RequireCompletionAdministrator(owner, generation);
+                if (!TokenCurrent() || !AdministratorCurrent()) return receipt;
+                completion = CefInstalledMigrationCompletionAuthorization.BeginInstalled(store, owner, generation,
+                    token, reviewerProcess, administrator, TokenCurrent, AdministratorCurrent, OpenProfile, stop);
+                if (completion is null || !TokenCurrent() || !AdministratorCurrent()) return receipt;
+                pending = await peer.SendCompletionInstalledAsync(owner, generation, store,
+                    completion.CopyReviewPackage(), stop).ConfigureAwait(false);
+                if (pending is null || !TokenCurrent() || !AdministratorCurrent()) return receipt;
+            }
+            finally { serial.Release(); }
+
+            // No nested gate. The existing execution bridge revalidates
+            // the exact owner, retained peer and fresh protected evidence
+            // after reacquisition; no caller-supplied signature or store.
+            var signed = pending!.CopySigned();
+            executionEntered = true;
+            receipt = await CompleteRegisteredMigrationAndReportAsync(expectedGeneration, generation, completion!,
+                signed.Request, signed.Signature, signed.PublicKey, reviewerProcess,
+                AdministratorCurrent, stop, pending.SignalReadyAsync).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            receipt = executionEntered ? CefLibraryRecoveryFinalizationResult.CompletionUncertain : CefLibraryRecoveryFinalizationResult.Refused;
+        }
+        finally
+        {
+            try
+            {
+                if (prepared)
+                {
+                    // Retire even on pre-execution refusal; do not revoke
+                    // a replacement owner. Never reacquire under the gate.
+                    await serial.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        if (ReferenceEquals(authenticatedGeneration, captured) &&
+                            authenticatedOwner == capturedOwner && ReferenceEquals(unlockOwner, expectedGeneration))
+                            ClearAuthenticatedOwner();
+                    }
+                    finally { serial.Release(); }
+                }
+            }
+            finally
+            {
+                try { peer?.Dispose(); }
+                finally { reviewPipe?.Dispose(); }
+            }
+        }
+        return receipt;
+    }
+
     // Trusted internal bridge only. A signed completion authorization has
     // already been obtained independently. Never dispatch this from a
     // normal request, unlock, startup or SCM handler.
