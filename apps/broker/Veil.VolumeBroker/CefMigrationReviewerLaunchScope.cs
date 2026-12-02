@@ -175,6 +175,11 @@ internal sealed class CefMigrationReviewerLaunchScope
 
     internal static bool SessionOccupied => sessions.Occupied;
 
+    // Only a live ticket from this process-wide slot can enter completion.
+    // A foreign, stale, revoked or cleanup-only ticket is not authority.
+    internal static bool CompletionSessionCurrent(CefMigrationReviewSessionSlot<CefMigrationReviewerLaunchScope>.Ticket ticket) =>
+        sessions.Current(ticket);
+
     internal static void RevokeSessionInstalled() => sessions.Revoke();
 
     internal static async Task<CefMigrationReviewSignature?> RunSessionInstalledAsync(CefBrokerOperationGate serial,
