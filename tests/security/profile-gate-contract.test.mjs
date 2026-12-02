@@ -2980,7 +2980,27 @@ test('independent migration review wire is bounded, correlated and dormant', asy
     assert.match(wire, /VEILMRP1[\s\S]*?SHA256.HashData\(header, reply.AsSpan\(8, 32\)\)/);
     assert.match(wire, /FixedTimeEquals\(reply.Slice\(8, 32\), SHA256.HashData\(header\)\)[\s\S]*?FixedTimeEquals\(reply.Slice\(40, 96\), material.Approval.CopyRecord\(\)\)[\s\S]*?signed.Require\(material.Request, owner, generation\)/);
     assert.match(wire, /RetainPin\(Func<byte\[\]> observePin\)[\s\S]*?pin.Length != 32[\s\S]*?FixedTimeEquals\(pin, observePin\(\)\)/);
-    assert.equal([...wire.matchAll(/Interlocked.Exchange\(ref attempted, 1\)/g)].length, 2);
+    // The original review and the completion handoff are independent
+    // exchanges. Require exactly one consumed attempt in each role, and
+    // a separately consumed readiness signal, with no extra global sites.
+    const legacy = wire.slice(wire.indexOf('internal sealed class CefMigrationReviewExchange'),
+        wire.indexOf('internal static class CefMigrationCompletionHandoffWire'));
+    const handoff = wire.slice(wire.indexOf('internal sealed class CefMigrationCompletionHandoff\n'));
+    assert.ok(legacy.startsWith('internal sealed class CefMigrationReviewExchange') &&
+        handoff.startsWith('internal sealed class CefMigrationCompletionHandoff'));
+    for (const exchange of [legacy, handoff]) {
+        const send = exchange.slice(exchange.indexOf(' SendAsync('), exchange.indexOf(' ReceiveAsync('));
+        const receive = exchange.slice(exchange.indexOf(' ReceiveAsync('));
+        assert.match(send, /Interlocked.Exchange\(ref attempted, 1\) != 0\) return null;/);
+        assert.match(receive, /Interlocked.Exchange\(ref attempted, 1\) != 0\) return false;/);
+        assert.equal([...send.matchAll(/Interlocked.Exchange\(ref attempted, 1\)/g)].length, 1);
+        assert.equal([...receive.matchAll(/Interlocked.Exchange\(ref attempted, 1\)/g)].length, 1);
+        assert.equal([...exchange.matchAll(/Interlocked.Exchange\(ref attempted, 1\)/g)].length, 2);
+    }
+    assert.equal([...wire.matchAll(/Interlocked.Exchange\(ref attempted, 1\)/g)].length, 4);
+    assert.equal([...legacy.matchAll(/Interlocked.Exchange\(ref signalled, 1\)/g)].length, 0);
+    assert.equal([...handoff.matchAll(/Interlocked.Exchange\(ref signalled, 1\)/g)].length, 1);
+    assert.equal([...wire.matchAll(/Interlocked.Exchange\(ref signalled, 1\)/g)].length, 1);
     assert.match(wire, /channel.IsMessageComplete != \(final && offset == target.Length\)/);
     assert.match(wire, /SendAsync\([\s\S]*?RetainPin\(observePin\)[\s\S]*?CefMigrationReviewExport.Read\(frame.AsSpan[\s\S]*?_ = pinned\(\);[\s\S]*?channel.WriteAsync\(frame, token\)[\s\S]*?ZeroMemory\(frame\)[\s\S]*?DecodeReply\(header, reply, material, owner, generation, pinned\)/);
     assert.match(wire, /ReceiveAsync\([\s\S]*?ReadAsync\(channel, header, false[\s\S]*?new byte\[CefMigrationReviewWire.ReadLength\(header\)\][\s\S]*?ReadAsync\(channel, body, true[\s\S]*?RequireBody\(header, body\)[\s\S]*?CefMigrationReviewExport.Read\(body[\s\S]*?await review\(body, ReviewCurrent, token\)[\s\S]*?RequireBody\(header, body\)[\s\S]*?DecodeReply\(header, reply, material, owner, generation, pinned\)[\s\S]*?channel.WriteAsync\(reply, token\)/);
