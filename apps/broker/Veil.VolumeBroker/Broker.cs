@@ -1016,11 +1016,11 @@ internal sealed class Broker(BrokerConfig config, IBitLockerBackend backend, Bro
             // No nested gate. The existing execution bridge revalidates
             // the exact owner, retained peer and fresh protected evidence
             // after reacquisition; no caller-supplied signature or store.
-            var signed = pending!.CopySigned();
             executionEntered = true;
-            receipt = await CompleteRegisteredMigrationAndReportAsync(expectedGeneration, generation, completion!,
-                signed.Request, signed.Signature, signed.PublicKey, reviewerProcess,
-                AdministratorCurrent, stop, pending.SignalReadyAsync).ConfigureAwait(false);
+            receipt = await pending!.ExecuteOnceAsync((signed, signalReady) =>
+                CompleteRegisteredMigrationAndReportAsync(expectedGeneration, generation, completion!,
+                    signed.Request, signed.Signature, signed.PublicKey, reviewerProcess,
+                    AdministratorCurrent, stop, signalReady)).ConfigureAwait(false);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
