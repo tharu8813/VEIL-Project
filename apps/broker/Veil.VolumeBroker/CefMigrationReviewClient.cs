@@ -63,6 +63,76 @@ internal sealed class CefMigrationReviewClient
         { return false; }
     }
 
+    // Dormant completion client. Context is read from the independently
+    // authenticated installed broker; expectedStore comes from retained
+    // trusted context, never from an ordinary command or a nominated file.
+    internal async Task<CefMigrationCompletionResultReport?> ReceiveCompletionInstalledAsync(Guid expectedStore,
+        Func<bool> reviewerCurrent, Func<CefMigrationCompletionReview, CancellationToken, bool> review,
+        CancellationToken cancellation)
+    {
+        if (Interlocked.Exchange(ref attempted, 1) != 0 || expectedStore == Guid.Empty) return null;
+        try
+        {
+            using var impersonated = WindowsIdentity.GetCurrent(true);
+            using var identity = WindowsIdentity.GetCurrent();
+            if (impersonated is not null || identity.IsSystem ||
+                !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) ||
+                !OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != Architecture.X64 ||
+                RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+                !string.Equals(Environment.ProcessPath, CefMigrationReviewPeerLease.InstalledReviewerPath,
+                    StringComparison.OrdinalIgnoreCase) || !reviewerCurrent()) return null;
+            cancellation.ThrowIfCancellationRequested();
+            using var pipe = CefRecoveryMaintenanceClient.ConnectCompletionReviewInstalled();
+            using var server = CefRecoveryMaintenanceServerLease.Open(pipe);
+            bool Current()
+            {
+                if (cancellation.IsCancellationRequested || !reviewerCurrent()) return false;
+                server.RequireCurrent();
+                return reviewerCurrent() && !cancellation.IsCancellationRequested;
+            }
+            var channel = CefMigrationPipeChannel.Open(pipe);
+            byte[] hello = CefMigrationReviewPeerLease.Hello();
+            CefMigrationReviewContext context;
+            using (var admission = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+            {
+                admission.CancelAfter(TimeSpan.FromSeconds(15));
+                if (!Current()) return null;
+                await channel.WriteAsync(hello, admission.Token).ConfigureAwait(false);
+                context = await CefMigrationReviewContextWire.ReadAsync(channel, hello, Current,
+                    admission.Token).ConfigureAwait(false);
+            }
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var reviewer = Native.ObserveProcess(process.SafeHandle);
+            var administrator = CefProcessTokenObserver.ObserveReviewAdministratorPrimary(process.SafeHandle, reviewer);
+            bool Bound()
+            {
+                if (!Current() || Native.ObserveProcess(process.SafeHandle) != reviewer) return false;
+                CefRecoveryAdministratorPolicy.RequireSame(administrator,
+                    CefProcessTokenObserver.ObserveReviewAdministratorPrimary(process.SafeHandle, reviewer), context.Owner);
+                return Current();
+            }
+            byte[] Pin()
+            {
+                using var trust = CefLibraryAnchorRegistryReader.RecoveryReviewerTrustLease
+                    .OpenMigrationRecoveryReviewerInstalled(context.Owner, administrator, Bound);
+                return trust.ReadTrustedDigest();
+            }
+            CefInstalledMigrationCompletionClient? client = null;
+            Task<CefMigrationRecoveryResumeSignature?> Sign(ReadOnlyMemory<byte> package, Func<bool> live, CancellationToken stop)
+            {
+                client = CefInstalledMigrationCompletionClient.SignForResultInstalled(package, context.Owner, expectedStore,
+                    context.Generation, live, material => review(material, stop), stop);
+                return Task.FromResult(client?.CopySigned());
+            }
+            if (!await new CefMigrationCompletionHandoff().ReceiveAsync(channel, expectedStore, context.Generation,
+                Pin, Bound, Sign, cancellation).ConfigureAwait(false) || client is null || !Bound()) return null;
+            // Only a correlated ready frame from the retained broker admits
+            // the distinct result connection. Do not reconnect or retry.
+            return await client.QueryOnceInstalledAsync(Bound, cancellation).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+
     private static async Task<bool> ReceiveContextAsync(NamedPipeClientStream pipe, Func<bool> current,
         Func<CefMigrationReviewContext, ICefMigrationMessageChannel, CancellationToken, Task<bool>> receive,
         CancellationToken cancellation)
