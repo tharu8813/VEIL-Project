@@ -249,6 +249,19 @@ internal sealed class CefMigrationReviewPeerLease : IDisposable
         }
     }
 
+    // After the authenticated hello, sample the retained administrator's
+    // primary token without pipe impersonation inside an owner scope.
+    internal CefRecoveryAdministratorObservation RequireCompletionAdministrator(ClientIdentity expectedOwner, Guid expectedGeneration)
+    {
+        if (administrator is null || image is null || owner != expectedOwner || generation != expectedGeneration)
+            throw new UnauthorizedAccessException("Completion reviewer context mismatch.");
+        RequireCurrent();
+        CefRecoveryAdministratorPolicy.RequireSame(administrator,
+            CefProcessTokenObserver.ObserveReviewAdministratorPrimary(peer, reviewer), owner);
+        RequireCurrent();
+        return administrator;
+    }
+
     // Separate completion handoff on a retained independently authenticated
     // peer. Keep this lease alive through the readiness write and result
     // exchange; the caller must not retire the reviewer after signing.
