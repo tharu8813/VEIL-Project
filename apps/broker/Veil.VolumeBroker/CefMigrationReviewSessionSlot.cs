@@ -7,7 +7,7 @@ internal sealed class CefMigrationReviewSessionSlot<T> where T : class
 {
     private readonly object gate = new();
     private T? retained;
-    private Ticket? active;
+    private Ticket? active, launch;
     private bool revoked;
 
     internal sealed class Ticket(T scope)
@@ -29,6 +29,7 @@ internal sealed class CefMigrationReviewSessionSlot<T> where T : class
             var ticket = new Ticket(candidate);
             retained = candidate;
             active = ticket;
+            launch = ticket;
             revoked = false;
             return ticket;
         }
@@ -62,7 +63,9 @@ internal sealed class CefMigrationReviewSessionSlot<T> where T : class
 
     internal bool Current(Ticket ticket)
     {
-        lock (gate) return ReferenceEquals(active, ticket) && !revoked;
+        // A drain ticket owns cleanup only, never an execution or signature.
+        lock (gate) return launch is not null && ReferenceEquals(launch, ticket) &&
+            ReferenceEquals(active, ticket) && !revoked;
     }
 
     // Signature eligibility and release share one linearization point.
@@ -71,7 +74,7 @@ internal sealed class CefMigrationReviewSessionSlot<T> where T : class
     {
         lock (gate)
         {
-            bool current = !revoked;
+            bool current = launch is not null && ReferenceEquals(launch, ticket) && !revoked;
             return Complete(ticket, drained) && drained && current;
         }
     }
@@ -97,6 +100,7 @@ internal sealed class CefMigrationReviewSessionSlot<T> where T : class
             if (!ReferenceEquals(active, ticket) || active is null) return false;
             if (drained) retained = null;
             active = null;
+            launch = null;
             return true;
         }
     }
