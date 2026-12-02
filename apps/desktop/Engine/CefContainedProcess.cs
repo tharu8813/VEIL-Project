@@ -98,7 +98,7 @@ internal sealed class CefContainedProcess : IDisposable
 #if VEIL_CEF_BROKER
     // Fixed installed interactive reviewer, separate from the browser root.
     // The caller holds administrator authorization and protected image pins.
-    internal static void CreateRetainedReviewerRoot(SafeAccessTokenHandle token, CreationCustody custody)
+    internal static void CreateRetainedReviewerRoot(SafeAccessTokenHandle token, CreationCustody custody, bool completion = false)
     {
         ArgumentNullException.ThrowIfNull(token);
         ArgumentNullException.ThrowIfNull(custody);
@@ -116,20 +116,20 @@ internal sealed class CefContainedProcess : IDisposable
         {
             ["SystemRoot"] = windows, ["WINDIR"] = windows,
         };
-        _ = CreateSuspendedCore(image, environment, null, token, custody, reviewer: true);
+        _ = CreateSuspendedCore(image, environment, null, token, custody, reviewer: true, completionReviewer: completion);
     }
 #endif
 
 #if VEIL_CEF_CONTAINMENT_TEST
     // Same-user synthetic apphost; no privileged token creation in hosted CI.
     internal static void CreateRetainedReviewerFixture(string image,
-        IReadOnlyDictionary<string, string?> environment, CreationCustody custody, bool injectFailure = false)
+        IReadOnlyDictionary<string, string?> environment, CreationCustody custody, bool injectFailure = false, bool completion = false)
     {
         ArgumentNullException.ThrowIfNull(custody);
         if (!string.Equals(image, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Invalid reviewer fixture.");
         _ = CreateSuspendedCore(image, environment, null, custody: custody,
-            injectFailure: injectFailure, reviewer: true);
+            injectFailure: injectFailure, reviewer: true, completionReviewer: completion);
     }
 #endif
 
@@ -220,7 +220,7 @@ internal sealed class CefContainedProcess : IDisposable
     private static CefContainedProcess CreateSuspendedCore(string image,
         IReadOnlyDictionary<string, string?> environment, SafeFileHandle[]? additionalJobs,
         SafeAccessTokenHandle? userToken = null, CreationCustody? custody = null,
-        bool injectFailure = false, bool injectAllocationFailure = false, bool reviewer = false)
+        bool injectFailure = false, bool injectAllocationFailure = false, bool reviewer = false, bool completionReviewer = false)
     {
         custody?.Begin();
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
@@ -258,7 +258,7 @@ internal sealed class CefContainedProcess : IDisposable
                 Attributes = attributes.Pointer,
             };
             var command = new StringBuilder("\"" + image + "\"");
-            if (reviewer) command.Append(" --review-migration");
+            if (reviewer) command.Append(completionReviewer ? " --complete-migration" : " --review-migration");
             const uint flags = 0x00000004 | 0x00000400 | 0x00080000;
             // CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT
             IntPtr env = Marshal.StringToHGlobalUni(block);
