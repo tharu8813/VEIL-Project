@@ -651,8 +651,10 @@ public partial class BrowserWindow
                             browserPid = Active.View.CoreWebView2.BrowserProcessId,
                             interruptedStateReady = true
                         }));
-                        // The harness terminates this process with the synthetic partial state still open.
-                        await Task.Delay(Timeout.InfiniteTimeSpan);
+                        // Hold the dispatcher at the checkpoint until the harness terminates the process.
+                        // Queued browser events must not replace the partial state with a normal save.
+                        Thread.Sleep(TimeSpan.FromMinutes(1));
+                        throw new TimeoutException("The harness did not terminate the crash probe.");
                     }
                 }
                 else if (stage == "browse")
