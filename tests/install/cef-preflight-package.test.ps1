@@ -31,15 +31,24 @@ $serviceSource = [IO.File]::ReadAllText((Join-Path $dir 'cef-preflight-service.p
 $import = ". (Join-Path " + '$PSScriptRoot' + " 'cef-preflight-publication.ps1')"
 if (-not $serviceSource.Contains($import)) { throw 'Service import changed.' }
 . ([scriptblock]::Create($serviceSource.Replace($import,'')))
+$script:proofSwapTarget = $null
+$script:proofSwapAction = $null
 function New-VeilRestrictedDirectory([string]$Path) {
     if (Test-Path -LiteralPath $Path) { throw 'Already exists.' }
     [void][IO.Directory]::CreateDirectory($Path)
+    if ($null -ne $script:proofSwapAction -and $Path -ceq $script:proofSwapTarget) {
+        & $script:proofSwapAction
+    }
 }
 function Assert-VeilAdminPath([string]$Path) { }
 function Assert-VeilSignedImage([string]$Path,[string]$Thumbprint) { }
 $script:markerAccepted = $true
 function Assert-VeilPreflightDesktopMarker([string]$Root) {
     if (-not $script:markerAccepted) { throw 'Synthetic wrong build marker.' }
+}
+$script:diagnosticMarker = $false
+function Assert-VeilPreflightBrokerMarker([string]$Root,[switch]$Diagnostic) {
+    if ([bool]$Diagnostic -ne $script:diagnosticMarker) { throw 'Synthetic broker marker mismatch.' }
 }
 $rsa = [Security.Cryptography.RSA]::Create(2048)
 $req = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=VEIL preflight test',$rsa,
@@ -60,6 +69,148 @@ function Reject([scriptblock]$Action) {
     if (-not $rejected) { throw ('Invalid preflight package accepted at line {0}: {1}' -f $Action.Ast.Extent.StartLineNumber,$Action.ToString()) }
 }
 try {
+    # Pure registration/ACL checks only: never invoke the installed preparation
+    # or any native directory/registry mutation on the CI runner.
+    . (Join-Path $dir 'cef-library-preparation.ps1')
+    Add-Type -Path (Join-Path $dir 'CefLibraryPreparation.cs')
+    Add-Type -Path (Join-Path $dir 'CefLibraryRecoveryReviewerEnrollment.cs')
+    Add-Type -Path (Join-Path $dir 'CefLibraryRecoveryPackageIssuer.cs')
+    # Synthetic offline reviewer only; no installed key, registry or package publication.
+    $reviewKey = [Security.Cryptography.ECDsaCng]::new(256)
+    $reviewKey.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
+    $reviewSha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $reviewStore = [guid]::NewGuid()
+        $reviewRegistration = [Text.Encoding]::UTF8.GetBytes('synthetic recovery registration')
+        $reviewApproval = [byte[]]::new(120)
+        [Array]::Copy([Text.Encoding]::ASCII.GetBytes('VEILREC1'),0,$reviewApproval,0,8)
+        [Array]::Copy($reviewStore.ToByteArray(),0,$reviewApproval,8,16)
+        [Array]::Copy($reviewSha.ComputeHash($reviewRegistration),0,$reviewApproval,24,32)
+        [Array]::Copy($reviewSha.ComputeHash([Text.Encoding]::ASCII.GetBytes('evidence')),0,$reviewApproval,56,32)
+        [Array]::Copy($reviewSha.ComputeHash([Text.Encoding]::ASCII.GetBytes('review')),0,$reviewApproval,88,32)
+        $reviewBlob = $reviewKey.Key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+        $reviewSpki = [byte[]]::new(91)
+        $prefix = [byte[]]@(0x30,0x59,0x30,0x13,0x06,0x07,0x2a,0x86,0x48,0xce,0x3d,0x02,0x01,0x06,0x08,0x2a,0x86,0x48,0xce,0x3d,0x03,0x01,0x07,0x03,0x42,0x00,0x04)
+        [Array]::Copy($prefix,0,$reviewSpki,0,27)
+        [Array]::Copy($reviewBlob,8,$reviewSpki,27,64)
+        $reviewPin = $reviewSha.ComputeHash($reviewSpki)
+        $message = [byte[]]([Text.Encoding]::ASCII.GetBytes('VEIL-CEF-RECOVERY-REVIEW-SIGNATURE-v1') + $reviewApproval)
+        $export = [byte[]]::new(89)
+        [Array]::Copy([Text.Encoding]::ASCII.GetBytes('VEILREX1'),0,$export,0,8)
+        [Array]::Copy($reviewApproval,8,$export,8,16)
+        $export[24] = 4
+        [Array]::Copy($reviewApproval,24,$export,25,32)
+        [Array]::Copy($reviewApproval,56,$export,57,32)
+        $exportPath = Join-Path $work 'review-export.bin'
+        $reviewOutput = Join-Path $work 'review-output'
+        [void][IO.Directory]::CreateDirectory($reviewOutput)
+        [IO.File]::WriteAllBytes($exportPath,$export)
+        $reviewDigestHex = [BitConverter]::ToString($reviewApproval,88,32).Replace('-','')
+        $reviewScript = Join-Path $dir 'prepare-cef-recovery-review.ps1'
+        & $reviewScript -EvidencePath $exportPath -IndependentReviewSha256 $reviewDigestHex -ConfirmIndependentReview -OutputDirectory $reviewOutput -Confirm:$false
+        $unsigned = @(Get-ChildItem -LiteralPath $reviewOutput -Filter '*.unsigned')
+        $signing = @(Get-ChildItem -LiteralPath $reviewOutput -Filter '*.signing-message')
+        if ($unsigned.Count -ne 1 -or $signing.Count -ne 1 -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($unsigned[0].FullName)) -cne [Convert]::ToBase64String($reviewApproval) -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($signing[0].FullName)) -cne [Convert]::ToBase64String($message)) {
+            throw 'Offline reviewer outputs differ from signed approval.'
+        }
+        Reject { & $reviewScript -EvidencePath $exportPath -IndependentReviewSha256 $reviewDigestHex -ConfirmIndependentReview -OutputDirectory $reviewOutput -Confirm:$false }
+        $export[24] = 3
+        [IO.File]::WriteAllBytes($exportPath,$export)
+        Reject { & $reviewScript -EvidencePath $exportPath -IndependentReviewSha256 $reviewDigestHex -ConfirmIndependentReview -OutputDirectory $reviewOutput -Confirm:$false }
+        $reviewSignature = $reviewKey.SignData($message)
+        $package = [Veil.Install.RecoveryPackageIssuer]::AssembleVerified($reviewApproval,$reviewSignature,$reviewSpki,$reviewRegistration,$reviewStore,$reviewPin)
+        if ($package.Length -ne 283 -or [Text.Encoding]::ASCII.GetString($package,0,8) -cne 'VEILRPK1') { throw 'Invalid recovery package format.' }
+        $reviewSignature[0] = $reviewSignature[0] -bxor 1
+        Reject { [Veil.Install.RecoveryPackageIssuer]::AssembleVerified($reviewApproval,$reviewSignature,$reviewSpki,$reviewRegistration,$reviewStore,$reviewPin) }
+    }
+    finally { $reviewSha.Dispose(); $reviewKey.Dispose() }
+
+    # Invalid inputs must be refused before opening any installed registry key.
+    Reject { [Veil.Install.RecoveryReviewerEnrollment]::EnrollRecoveryReviewer([byte[]]::new(31)) }
+    Reject { [Veil.Install.RecoveryReviewerEnrollment]::EnrollRecoveryReviewer([byte[]]::new(32)) }
+    $libraryId = [guid]::NewGuid()
+    $libraryVolume = '\\?\Volume{' + [guid]::NewGuid().ToString() + '}\'
+    $libraryProfile = Join-Path $work 'profile'
+    $libraryPlan = New-VeilLibraryPreparationPlan 'synthetic' $libraryVolume $libraryProfile $libraryId
+    if ($libraryPlan.Count -ne 5 -or $libraryPlan.version -ne 1 -or
+        $libraryPlan.storeId -cne $libraryId.ToString('N') -or $libraryPlan.volumeId -cne 'synthetic' -or
+        $libraryPlan.volumeGuid -cne $libraryVolume -or $libraryPlan.profilePath -cne $libraryProfile) {
+        throw 'Library preparation plan mismatch.'
+    }
+    Reject { New-VeilLibraryPreparationPlan 'synthetic' $libraryVolume $libraryProfile ([guid]::Empty) }
+    Reject { New-VeilLibraryPreparationPlan 'bad id' $libraryVolume $libraryProfile $libraryId }
+    Reject { New-VeilLibraryPreparationPlan 'synthetic' 'bad-volume' $libraryProfile $libraryId }
+    Reject { New-VeilLibraryPreparationPlan 'synthetic' $libraryVolume 'relative' $libraryId }
+    Reject { New-VeilLibraryPreparationPlan 'synthetic' $libraryVolume ($libraryProfile + '\') $libraryId }
+    foreach ($registryAcl in @($false,$true)) {
+        $rights = if ($registryAcl) { 'KA' } else { 'FA' }
+        $descriptor = 'O:BAG:BAD:P(A;;' + $rights + ';;;SY)(A;;' + $rights + ';;;BA)'
+        foreach ($bad in @($false,$true)) {
+            $sddl = if ($bad) { $descriptor + '(A;;GR;;;BU)' } else { $descriptor }
+            $raw = [Security.AccessControl.RawSecurityDescriptor]::new($sddl)
+            $descriptorBytes = New-Object byte[] $raw.BinaryLength
+            $raw.GetBinaryForm($descriptorBytes,0)
+            if ($bad) { Reject { [Veil.Install.LibraryPreparation]::ValidateDescriptor($descriptorBytes,$registryAcl) } }
+            else { [Veil.Install.LibraryPreparation]::ValidateDescriptor($descriptorBytes,$registryAcl) }
+        }
+    }
+    Write-Host 'PASS: library preparation identity and strict descriptor policy (pure)'
+    # Ephemeral certificate only; production still verifies the trust chain.
+    $reviewSource = [IO.File]::ReadAllText((Join-Path $dir 'cef-library-review.ps1'))
+    if (-not $reviewSource.Contains('$cms.CheckSignature($false)')) { throw 'Review chain check missing.' }
+    . ([scriptblock]::Create($reviewSource.Replace('$cms.CheckSignature($false)','$cms.CheckSignature($true)')))
+    $registrationBytes = [Text.UTF8Encoding]::new($false).GetBytes(($libraryPlan | ConvertTo-Json -Compress))
+    $reviewHash = [Security.Cryptography.SHA256]::Create()
+    try {
+        $imageDigest = $reviewHash.ComputeHash([Text.Encoding]::ASCII.GetBytes('synthetic detached image'))
+        $reviewRecord = New-Object byte[] 120
+        [Array]::Copy([Text.Encoding]::ASCII.GetBytes('VEILREV1'),0,$reviewRecord,0,8)
+        [Array]::Copy($libraryId.ToByteArray(),0,$reviewRecord,8,16)
+        [Array]::Copy($reviewHash.ComputeHash($registrationBytes),0,$reviewRecord,24,32)
+        [Array]::Copy($imageDigest,0,$reviewRecord,56,32)
+        [Array]::Copy($reviewHash.ComputeHash([Text.Encoding]::ASCII.GetBytes('synthetic review record')),0,$reviewRecord,88,32)
+        $registrationPin = [BitConverter]::ToString($reviewHash.ComputeHash($registrationBytes)).Replace('-','').ToLowerInvariant()
+        $imagePin = [BitConverter]::ToString($imageDigest).Replace('-','').ToLowerInvariant()
+        $evidencePin = [BitConverter]::ToString($reviewHash.ComputeHash([Text.Encoding]::ASCII.GetBytes('synthetic review record'))).Replace('-','').ToLowerInvariant()
+        $unsigned = New-VeilUnsignedLibraryReview $libraryId $registrationPin $imagePin $evidencePin
+        if ($unsigned.Length -ne 120 -or [Convert]::ToBase64String($unsigned) -cne [Convert]::ToBase64String($reviewRecord)) {
+            throw 'Unsigned review layout differs from existing verifier.'
+        }
+        Reject { New-VeilUnsignedLibraryReview ([guid]::Empty) $registrationPin $imagePin $evidencePin }
+        Reject { New-VeilUnsignedLibraryReview $libraryId ('0'*64) $imagePin $evidencePin }
+        Reject { New-VeilUnsignedLibraryReview $libraryId $registrationPin ('0'*64) $evidencePin }
+        Reject { New-VeilUnsignedLibraryReview $libraryId $registrationPin $imagePin ('0'*64) }
+        Reject { New-VeilUnsignedLibraryReview $libraryId ('A'*64) $imagePin $evidencePin }
+        Reject { New-VeilUnsignedLibraryReview $libraryId $registrationPin ('a'*63) $evidencePin }
+        Reject { New-VeilUnsignedLibraryReview $libraryId $registrationPin $imagePin ('g'*64) }
+        $reviewRecord = $unsigned
+        $reviewCms = [Security.Cryptography.Pkcs.SignedCms]::new([Security.Cryptography.Pkcs.ContentInfo]::new($reviewRecord),$true)
+        $reviewSigner = [Security.Cryptography.Pkcs.CmsSigner]::new($cert)
+        $reviewSigner.DigestAlgorithm = [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.2.1')
+        $reviewCms.ComputeSignature($reviewSigner)
+        $reviewSignature = $reviewCms.Encode()
+        $approvalBytes = New-VeilLibraryApprovalBytes $registrationBytes $libraryId $imageDigest $reviewRecord $reviewSignature $cert.Thumbprint
+        if ($approvalBytes.Length -ne 88 -or [Text.Encoding]::ASCII.GetString($approvalBytes,0,8) -cne 'VEILNEW1' -or
+            [Convert]::ToBase64String($approvalBytes,8,48) -cne [Convert]::ToBase64String($reviewRecord,8,48) -or
+            [Convert]::ToBase64String($approvalBytes,56,32) -cne [Convert]::ToBase64String($reviewHash.ComputeHash($reviewRecord))) {
+            throw 'Review approval binary layout mismatch.'
+        }
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes ([guid]::NewGuid()) $imageDigest $reviewRecord $reviewSignature $cert.Thumbprint }
+        Reject { New-VeilLibraryApprovalBytes ([byte[]]@(1)) $libraryId $imageDigest $reviewRecord $reviewSignature $cert.Thumbprint }
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes $libraryId (New-Object byte[] 32) $reviewRecord $reviewSignature $cert.Thumbprint }
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes $libraryId $imageDigest $reviewRecord $reviewSignature ('0'*40) }
+        $altered = [byte[]]$reviewRecord.Clone()
+        $altered[119] = $altered[119] -bxor 1
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes $libraryId $imageDigest $altered $reviewSignature $cert.Thumbprint }
+        [Array]::Clear($altered,88,32)
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes $libraryId $imageDigest $altered $reviewSignature $cert.Thumbprint }
+        Reject { New-VeilLibraryApprovalBytes $registrationBytes $libraryId $imageDigest $reviewRecord ([byte[]]@(1,2,3)) $cert.Thumbprint }
+    }
+    finally { $reviewHash.Dispose() }
+    Write-Host 'PASS: independent review signature and exact store/image binding (synthetic)'
+
     foreach ($file in @('Desktop/Veil.Desktop.exe','Desktop/Veil.Desktop.dll','Desktop/Veil.Desktop.deps.json','Desktop/Veil.Desktop.runtimeconfig.json',
         'Broker/Veil.VolumeBroker.exe','Broker/Veil.VolumeBroker.dll','Broker/Veil.VolumeBroker.deps.json','Broker/Veil.VolumeBroker.runtimeconfig.json',
         'Cef/veil-cef-product.exe','Cef/veil-cef-product.dll','Cef/libcef.dll','Cef/icudtl.dat')) {
@@ -70,6 +221,55 @@ try {
     $manifest = Verify
     if ($manifest.kind -cne 'cef-preflight-vm-package' -or $manifest.installable -or $manifest.startupEnabled -or
         $manifest.files.Count -ne 12) { throw 'Unexpected package manifest.' }
+    # Distinct signed diagnostic inventory: ordinary paths must refuse it.
+    $diagEvidence = Join-Path $work 'diagnostic-evidence'
+    [void][IO.Directory]::CreateDirectory($diagEvidence)
+    $baseline = Join-Path $root 'Broker/cef-system-baseline.json'
+    $detached = Join-Path $root 'Broker/cef-system-baseline.sig'
+    Reject { Read-VeilPreflightPackageEvidence $root $cefEvidence $packageEvidence $cert.Thumbprint $commit -Diagnostic }
+    $script:diagnosticMarker = $true
+    Reject { Verify }
+    Reject { Write-VeilPreflightPackageEvidence $root $cefEvidence $diagEvidence $commit $cert -Diagnostic }
+    [IO.File]::WriteAllText($baseline,'synthetic baseline bytes; not trusted')
+    [IO.File]::WriteAllBytes($detached,(New-Object byte[] 383))
+    Reject { Write-VeilPreflightPackageEvidence $root $cefEvidence $diagEvidence $commit $cert -Diagnostic }
+    [IO.File]::WriteAllBytes($detached,(New-Object byte[] 384))
+    Reject { Verify }
+    $script:diagnosticMarker = $false
+    Reject { Write-VeilPreflightPackageEvidence $root $cefEvidence $diagEvidence $commit $cert -Diagnostic }
+    $script:diagnosticMarker = $true
+    Write-VeilPreflightPackageEvidence $root $cefEvidence $diagEvidence $commit $cert -Diagnostic
+    $diag = Read-VeilPreflightPackageEvidence $root $cefEvidence $diagEvidence $cert.Thumbprint $commit -Diagnostic
+    if ($diag.kind -cne 'cef-diagnostic-vm-package' -or $diag.configuration -cne 'CefDiagnostic' -or
+        $diag.installable -or $diag.startupEnabled -or $diag.files.Count -ne 14) { throw 'Unexpected diagnostic package.' }
+    Reject { Read-VeilPreflightPackageEvidence $root $cefEvidence $diagEvidence $cert.Thumbprint $commit }
+    $diagStage = Join-Path $work 'diagnostic-stage-refused'
+    Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $diagEvidence $diagStage $cert.Thumbprint $commit }
+    if (Test-Path -LiteralPath $diagStage) { throw 'Ordinary staging created diagnostic output.' }
+    $diagnosticStage = Join-Path $work 'diagnostic-stage'
+    $diagnosticPlan = Copy-VeilVerifiedPreflightPackage $root $cefEvidence $diagEvidence $diagnosticStage $cert.Thumbprint $commit -Diagnostic
+    if ($diagnosticPlan.kind -cne 'cef-diagnostic-stage-plan' -or $diagnosticPlan.installable -or
+        $diagnosticPlan.startupEnabled -or $diagnosticPlan.runtimePins.startupEnabled -or
+        $diagnosticPlan.baselinePayloadSha256 -cne (Get-FileHash -LiteralPath $baseline).Hash.ToLowerInvariant() -or
+        $diagnosticPlan.baselineSignatureSha256 -cne (Get-FileHash -LiteralPath $detached).Hash.ToLowerInvariant()) {
+        throw 'Unexpected diagnostic stage plan.'
+    }
+    [void](Get-VeilPreflightStagePlan $diagnosticStage $cert.Thumbprint $commit -Diagnostic)
+    Reject { Get-VeilPreflightStagePlan $diagnosticStage $cert.Thumbprint $commit }
+    Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $diagEvidence $diagnosticStage $cert.Thumbprint $commit -Diagnostic }
+    $wrongStage = Join-Path $work 'wrong-diagnostic-mode'
+    Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $wrongStage $cert.Thumbprint $commit -Diagnostic }
+    if (Test-Path -LiteralPath $wrongStage) { throw 'Wrong diagnostic proof created staging.' }
+    $stagedBaseline = Join-Path $diagnosticStage 'payload/Broker/cef-system-baseline.json'
+    [IO.File]::AppendAllText($stagedBaseline,'changed')
+    Reject { Get-VeilPreflightStagePlan $diagnosticStage $cert.Thumbprint $commit -Diagnostic }
+    [IO.File]::Copy($baseline,$stagedBaseline,$true)
+    [void](Get-VeilPreflightStagePlan $diagnosticStage $cert.Thumbprint $commit -Diagnostic)
+    [IO.File]::WriteAllBytes($detached,(New-Object byte[] 512))
+    Reject { Read-VeilPreflightPackageEvidence $root $cefEvidence $diagEvidence $cert.Thumbprint $commit -Diagnostic }
+    Remove-Item -LiteralPath $baseline,$detached
+    $script:diagnosticMarker = $false
+    [void](Verify)
     Reject { Read-VeilPreflightPackageEvidence $root $cefEvidence $packageEvidence ('0'*40) $commit }
     Reject { Read-VeilPreflightPackageEvidence $root $cefEvidence $packageEvidence $cert.Thumbprint ('b'*40) }
     Reject { Write-VeilPreflightPackageEvidence $root $cefEvidence $packageEvidence $commit $cert }
@@ -95,11 +295,123 @@ try {
     Reject { Verify }
     [IO.File]::WriteAllBytes($json,$original)
     [void](Verify)
+
+    # Re-sign deliberately malformed documents with the same ephemeral key.
+    # Refusal must come from the signed contract, not merely an invalid signature.
+    $signaturePath = Join-Path $packageEvidence 'preflight-package.p7s'
+    $originalSignature = [IO.File]::ReadAllBytes($signaturePath)
+    function Write-SyntheticSignedManifest($Document) {
+        Write-SyntheticSignedBytes ([Text.UTF8Encoding]::new($false).GetBytes(($Document | ConvertTo-Json -Depth 8)))
+    }
+    function Write-SyntheticSignedBytes([byte[]]$bytes) {
+        $cms = [Security.Cryptography.Pkcs.SignedCms]::new([Security.Cryptography.Pkcs.ContentInfo]::new($bytes),$true)
+        $signer = [Security.Cryptography.Pkcs.CmsSigner]::new($cert)
+        $signer.DigestAlgorithm = [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.2.1')
+        $cms.ComputeSignature($signer)
+        [IO.File]::WriteAllBytes($json,$bytes)
+        [IO.File]::WriteAllBytes($signaturePath,$cms.Encode())
+    }
+    try {
+        Write-SyntheticSignedManifest ([Text.Encoding]::UTF8.GetString($original) | ConvertFrom-Json)
+        [void](Verify)
+        foreach ($mutate in @(
+            { param($m) $m | Add-Member -NotePropertyName evidenceId -NotePropertyValue ('b'*64) },
+            { param($m) $value=$m.kind; $m.PSObject.Properties.Remove('kind'); $m | Add-Member -NotePropertyName Kind -NotePropertyValue $value },
+            { param($m) $m.sourceCommit = @($commit) },
+            { param($m) $m.installable = $true },
+            { param($m) $m.startupEnabled = $true },
+            { param($m) $m.kind = 'cef-unsigned-candidate-identity' },
+            { param($m) $m.files[0] | Add-Member -NotePropertyName origin -NotePropertyValue 'cef-distribution' },
+            { param($m) $value=$m.files[0].path; $m.files[0].PSObject.Properties.Remove('path'); $m.files[0] | Add-Member -NotePropertyName Path -NotePropertyValue $value }
+        )) {
+            $mutated = [Text.Encoding]::UTF8.GetString($original) | ConvertFrom-Json
+            & $mutate $mutated
+            Write-SyntheticSignedManifest $mutated
+            Reject { Verify }
+            $invalidStage = Join-Path $work 'invalid-contract-stage'
+            Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $invalidStage $cert.Thumbprint $commit }
+            if (Test-Path -LiteralPath $invalidStage) { throw 'Invalid signed contract created staging.' }
+        }
+        # Use raw signed bytes: JSON object serialization would erase duplicates.
+        $raw = [Text.Encoding]::UTF8.GetString($original)
+        $rawCases = @(
+            @{ name='duplicate-startup'; text=($raw.Insert($raw.IndexOf('{') + 1,'"startupEnabled":true,')) },
+            @{ name='case-variant-startup'; text=($raw.Insert($raw.IndexOf('{') + 1,'"StartupEnabled":true,')) },
+            @{ name='escaped-duplicate-startup'; text=($raw.Insert($raw.IndexOf('{') + 1,'"\u0073tartupEnabled":true,')) },
+            @{ name='duplicate-installable'; text=($raw.Insert($raw.IndexOf('{') + 1,'"installable":false,')) },
+            @{ name='nested-duplicate-bytes'; text=($raw.Insert($raw.IndexOf('{',$raw.IndexOf('"files"')) + 1,'"bytes":1,')) },
+            @{ name='escaped-key'; text=($raw.Replace('"startupEnabled"','"startup\u0045nabled"')) },
+            @{ name='fractional-number'; text=(([regex]::Replace($raw,'("format"\s*:\s*)1','${1}1.0'))) },
+            @{ name='leading-zero'; text=(([regex]::Replace($raw,'("format"\s*:\s*)1','${1}01'))) },
+            @{ name='exponent-number'; text=(([regex]::Replace($raw,'("format"\s*:\s*)1','${1}1e0'))) },
+            @{ name='comment'; text=(('/* comment */'+$raw)) },
+            @{ name='trailing-comma'; text=($raw.Insert($raw.LastIndexOf('}'),',')) },
+            @{ name='concatenated-object'; text=(($raw+'{}')) },
+            @{ name='utf8-bom'; text=(([string][char]0xfeff+$raw)) },
+            @{ name='array-root'; text=(('['+$raw+']')) }
+        )
+        $originalBytesId = [Convert]::ToBase64String($original)
+        foreach ($case in $rawCases) {
+            $badBytes = [Text.UTF8Encoding]::new($false,$true).GetBytes([string]$case.text)
+            # PowerShell string comparison is culture-sensitive even with -ceq.
+            # Compare exact bytes, including the otherwise ignorable BOM.
+            if ([string]::Equals([Convert]::ToBase64String($badBytes),$originalBytesId,[StringComparison]::Ordinal)) {
+                throw ('Raw JSON mutation did not change bytes: ' + $case.name)
+            }
+            Write-Host ('Testing raw signed JSON rejection: ' + $case.name)
+            Write-SyntheticSignedBytes $badBytes
+            Reject { Verify }
+            $invalidStage = Join-Path $work 'invalid-raw-json-stage'
+            Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $invalidStage $cert.Thumbprint $commit }
+            if (Test-Path -LiteralPath $invalidStage) { throw 'Invalid raw signed JSON created staging.' }
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($json,$original)
+        [IO.File]::WriteAllBytes($signaturePath,$originalSignature)
+    }
+    [void](Verify)
+    Write-Host 'PASS: validly re-signed malformed preflight evidence refused before staging'
     $stage = Join-Path $work 'stage'
     $bad = Join-Path $work 'bad-stage'
     Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $bad ('0'*40) $commit }
     if (Test-Path -LiteralPath $bad) { throw 'Bad trust input created staging.' }
     Reject { Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence (Join-Path $root 'bad') $cert.Thumbprint $commit }
+
+    # A different, valid signature over semantically identical JSON is not the
+    # original proof. Inject the swap at the first staging directory creation.
+    $swapJson = Join-Path $packageEvidence 'preflight-package.json'
+    $swapSig = Join-Path $packageEvidence 'preflight-package.p7s'
+    $savedJson = [IO.File]::ReadAllBytes($swapJson)
+    $savedSig = [IO.File]::ReadAllBytes($swapSig)
+    $alternateJson = [Text.UTF8Encoding]::new($false).GetBytes(([Text.Encoding]::UTF8.GetString($savedJson) + ' '))
+    $alternateCms = [Security.Cryptography.Pkcs.SignedCms]::new([Security.Cryptography.Pkcs.ContentInfo]::new($alternateJson),$true)
+    $alternateSigner = [Security.Cryptography.Pkcs.CmsSigner]::new($cert)
+    $alternateSigner.DigestAlgorithm = [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.2.1')
+    $alternateCms.ComputeSignature($alternateSigner)
+    $alternateSig = $alternateCms.Encode()
+    $swapStage = Join-Path $work 'proof-swap-stage'
+    $script:proofSwapTarget = $swapStage
+    $script:proofSwapAction = {
+        [IO.File]::WriteAllBytes($swapJson,$alternateJson)
+        [IO.File]::WriteAllBytes($swapSig,$alternateSig)
+    }
+    try {
+        $rejectedSwap = $false
+        try { [void](Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $swapStage $cert.Thumbprint $commit) }
+        catch {
+            if ($_.Exception.Message -notmatch 'proof bytes changed|Signed proof changed') { throw }
+            $rejectedSwap = $true
+        }
+        if (-not $rejectedSwap -or -not (Test-Path -LiteralPath $swapStage)) { throw 'Proof substitution not quarantined.' }
+        # The replacement itself remains valid; the mismatch is its identity.
+        [void](Verify)
+    } finally {
+        $script:proofSwapAction = $null
+        $script:proofSwapTarget = $null
+        [IO.File]::WriteAllBytes($swapJson,$savedJson)
+        [IO.File]::WriteAllBytes($swapSig,$savedSig)
+    }
+    Write-Host 'PASS: same-signer proof substitution refused and partial stage preserved'
     $plan = Copy-VeilVerifiedPreflightPackage $root $cefEvidence $packageEvidence $stage $cert.Thumbprint $commit
     if ($plan.kind -cne 'cef-preflight-stage-plan' -or $plan.installable -or $plan.startupEnabled -or
         $plan.runtimePins.startupEnabled -or $plan.runtimePins.files.Count -ne 4 -or $plan.sourceCommit -cne $commit) {
@@ -117,6 +429,32 @@ try {
     $bin = 'C:\Program Files\VEIL'
     $image = 'C:\Program Files\VEIL-test-volume\profile.vhdx'
     $profile = 'V:\VEIL\profile'
+    Reject { New-VeilPreflightRegistrationDraft $diagnosticPlan $bin $image $profile $volumeGuid $primary $recovery $sid 'synthetic' }
+    Reject { New-VeilPreflightRegistrationDraft $plan $bin $image $profile $volumeGuid $primary $recovery $sid 'synthetic' -Diagnostic }
+    $diagDraft = New-VeilPreflightRegistrationDraft $diagnosticPlan $bin $image $profile $volumeGuid $primary $recovery $sid 'synthetic' -Diagnostic
+    $diagDestination = Join-Path $work 'diagnostic-registration'
+    Reject { Write-VeilPreflightRegistrationDraft $diagDestination $diagDraft $diagnosticPlan }
+    if (Test-Path -LiteralPath $diagDestination) { throw 'Wrong mode created registration output.' }
+    $diagJournal = Write-VeilPreflightRegistrationDraft $diagDestination $diagDraft $diagnosticPlan -Diagnostic
+    if ($diagJournal.kind -cne 'cef-diagnostic-registration-journal' -or $diagJournal.state -cne 'prepared-only' -or
+        $diagJournal.installable -or $diagJournal.startupEnabled -or
+        $diagJournal.baselinePayloadSha256 -cne $diagnosticPlan.baselinePayloadSha256 -or
+        $diagJournal.baselineSignatureSha256 -cne $diagnosticPlan.baselineSignatureSha256) {
+        throw 'Unexpected diagnostic registration journal.'
+    }
+    [void](Read-VeilPreflightRegistrationDraft $diagDestination $diagnosticPlan $bin $image $profile $volumeGuid $primary $recovery $sid -Diagnostic)
+    Reject { Read-VeilPreflightRegistrationDraft $diagDestination $diagnosticPlan $bin $image $profile $volumeGuid $primary $recovery $sid }
+    Reject { Read-VeilPreflightRegistrationDraft $diagDestination $plan $bin $image $profile $volumeGuid $primary $recovery $sid }
+    Reject { Write-VeilPreflightRegistrationDraft $diagDestination $diagDraft $diagnosticPlan -Diagnostic }
+    $savedBaselineDigest = $diagnosticPlan.baselinePayloadSha256
+    $diagnosticPlan.baselinePayloadSha256 = '0'*64
+    Reject { Read-VeilPreflightRegistrationDraft $diagDestination $diagnosticPlan $bin $image $profile $volumeGuid $primary $recovery $sid -Diagnostic }
+    $diagnosticPlan.baselinePayloadSha256 = 'bad'
+    Reject { New-VeilPreflightRegistrationDraft $diagnosticPlan $bin $image $profile $volumeGuid $primary $recovery $sid 'synthetic' -Diagnostic }
+    $diagnosticPlan.baselinePayloadSha256 = $savedBaselineDigest
+    Reject { Read-VeilPreflightRegistrationDraft $diagDestination $diagnosticPlan $bin $image 'V:\Other\profile' $volumeGuid $primary $recovery $sid -Diagnostic }
+    [void](Read-VeilPreflightRegistrationDraft $diagDestination $diagnosticPlan $bin $image $profile $volumeGuid $primary $recovery $sid -Diagnostic)
+    Write-Host 'PASS: diagnostic registration mode, baseline binding and exact independent reconstruction'
     $draft = New-VeilPreflightRegistrationDraft $plan $bin $image $profile $volumeGuid $primary $recovery $sid 'synthetic'
     if ($draft['broker.json'].clientSha256 -cne $plan.desktopSha256 -or
         $draft['broker.json'].cefChildSha256 -cne $plan.cefChildSha256 -or
@@ -213,6 +551,111 @@ try {
     [void](Inspect-Draft $destination)
     if ((Get-FileHash -LiteralPath $journalPath).Hash -ne $journalHash) { throw 'Inspection changed preparation.' }
     Write-Host 'PASS: exact registration reconstruction, independent inputs, forged journal and partial file refusal'
+    # Separate diagnostic publication and interrupted-boundary recovery.
+    $script:diagnosticMarker = $true
+    $diagBin = Join-Path $work 'diagnostic-published-bin'
+    $diagData = Join-Path $work 'diagnostic-published-data'
+    $diagTransaction = Join-Path $work 'diagnostic-publication'
+    $diagPrepared = Join-Path $work 'diagnostic-publish-prepared'
+    $diagPublishDraft = New-VeilPreflightRegistrationDraft $diagnosticPlan $diagBin $image $profile $volumeGuid $primary $recovery $sid 'synthetic' -Diagnostic
+    [void](Write-VeilPreflightRegistrationDraft $diagPrepared $diagPublishDraft $diagnosticPlan -Diagnostic)
+    Reject { Publish-VeilPreflightFiles $diagnosticStage $diagPrepared $diagBin $diagData $diagTransaction $cert.Thumbprint $commit $image $profile $volumeGuid $primary $recovery $sid {} }
+    if (Test-Path -LiteralPath $diagTransaction) { throw 'Wrong publication mode wrote journal.' }
+    $diagFinal = Publish-VeilPreflightFiles $diagnosticStage $diagPrepared $diagBin $diagData $diagTransaction $cert.Thumbprint $commit $image $profile $volumeGuid $primary $recovery $sid {} -Diagnostic
+    if ($diagFinal.kind -cne 'cef-diagnostic-publication' -or $diagFinal.state -cne 'files-published-only' -or
+        $diagFinal.startupEnabled -or $diagFinal.serviceCreated) { throw 'Diagnostic publication boundary mismatch.' }
+    function Inspect-DiagnosticPublication {
+        Get-VeilPreflightPublicationState $diagnosticStage $diagPrepared $diagBin $diagData $diagTransaction $cert.Thumbprint $commit $image $profile $volumeGuid $primary $recovery $sid {} -Diagnostic
+    }
+    Reject { Get-VeilPreflightPublicationState $diagnosticStage $diagPrepared $diagBin $diagData $diagTransaction $cert.Thumbprint $commit $image $profile $volumeGuid $primary $recovery $sid {} }
+    $diagObserved = Inspect-DiagnosticPublication
+    if ($diagObserved.kind -cne 'cef-diagnostic-publication' -or $diagObserved.state -cne 'files-published-only') { throw 'Diagnostic inspection failed.' }
+    # Simulate interruption before registration rename; preserve verified copies.
+    Remove-Item -LiteralPath (Join-Path $diagTransaction '04-files-published.json')
+    [IO.Directory]::Move($diagData,($diagData + '.cef-diagnostic-pending'))
+    if ((Inspect-DiagnosticPublication).state -cne 'publish-registration') { throw 'Diagnostic interruption not recognized.' }
+    $pendingBaseline = Join-Path $diagBin 'Broker/cef-system-baseline.sig'
+    $baselineBytes = [IO.File]::ReadAllBytes($pendingBaseline)
+    [IO.File]::AppendAllText($pendingBaseline,'changed')
+    Reject { Resume-VeilPreflightPublication $diagnosticStage $diagPrepared $diagBin $diagData $diagTransaction $cert.Thumbprint $commit $image $profile $volumeGuid $primary $recovery $sid {} -Diagnostic }
+    if (Test-Path -LiteralPath $diagData) { throw 'Tampered diagnostic publication resumed.' }
+    [IO.File]::WriteAllBytes($pendingBaseline,$baselineBytes)
+    $diagResumed = Resume-VeilPreflightPublication $diagnosticStage $diagPrepared $diagBin $diagData $diagTransaction $cert.Thumbprint $commit $image $profile $volumeGuid $primary $recovery $sid {} -Diagnostic
+    if ($diagResumed.state -cne 'files-published-only' -or $diagResumed.kind -cne 'cef-diagnostic-publication') { throw 'Diagnostic recovery failed.' }
+    # Fake SCM with real signed diagnostic publication and journal evidence.
+    $diagCommand = '"{0}" --service' -f (Join-Path $diagBin 'Broker\Veil.VolumeBroker.exe')
+    $script:diagService = $null
+    $script:diagDacl = $null
+    $script:diagCreates = 0
+    $diagVerify = { Inspect-DiagnosticPublication }
+    $diagRead = { $script:diagService }
+    $diagCreate = {
+        param($binary)
+        $script:diagCreates++
+        $script:diagService = [pscustomobject]@{Name='Veil.VolumeBroker';PathName=$binary;StartName='LocalSystem';
+            StartMode='Disabled';State='Stopped';ProcessId=0;ServiceType='Own Process'}
+    }
+    $diagSetDacl = { param($sddl) $script:diagDacl = $sddl }
+    $diagReadDacl = { $script:diagDacl }
+    $diagServiceJournal = Join-Path $work 'diagnostic-service'
+    Reject { Register-VeilDisabledPreflightService $diagServiceJournal $diagCommand $diagVerify $diagRead $diagCreate $diagSetDacl $diagReadDacl }
+    if ((Test-Path -LiteralPath $diagServiceJournal) -or $script:diagCreates -ne 0) { throw 'Ordinary registration adopted diagnostic publication.' }
+    $diagRegistered = Register-VeilDisabledPreflightService $diagServiceJournal $diagCommand $diagVerify $diagRead $diagCreate $diagSetDacl $diagReadDacl -Diagnostic
+    if ($diagRegistered.kind -cne 'cef-diagnostic-service' -or $diagRegistered.state -cne 'registered-disabled' -or
+        $diagRegistered.startupEnabled -or $script:diagCreates -ne 1) { throw 'Diagnostic service registration mismatch.' }
+    $diagVerifyRegistration = {
+        Read-VeilPreflightServiceRegistration $diagServiceJournal $diagCommand $diagVerify $diagRead $diagReadDacl -Diagnostic
+    }
+    if ((& $diagVerifyRegistration).kind -cne 'cef-diagnostic-service') { throw 'Diagnostic registration inspection mismatch.' }
+    Reject { Read-VeilPreflightServiceRegistration $diagServiceJournal $diagCommand $diagVerify $diagRead $diagReadDacl }
+    $diagProbeRoot = Join-Path $work 'diagnostic-service-probe-refused'
+    Reject { Invoke-VeilPreflightServiceProbe $diagProbeRoot $diagCommand $diagVerifyRegistration $diagRead $diagReadDacl {} {} {} {} {} }
+    if (Test-Path -LiteralPath $diagProbeRoot) { throw 'Ordinary probe adopted diagnostic registration.' }
+    $script:diagService.StartMode = 'Auto'
+    Reject { & $diagVerifyRegistration }
+    $script:diagService.StartMode = 'Disabled'
+    $script:diagDacl = 'D:(A;;RPWP;;;AU)'
+    Reject { & $diagVerifyRegistration }
+    $script:diagDacl = $script:VeilPreflightServiceDacl
+    [void](& $diagVerifyRegistration)
+    $diagManual = { $script:diagService.StartMode = 'Manual' }
+    $diagStart = { $script:diagService.State = 'Running'; $script:diagService.ProcessId = 100 }
+    $diagDisable = { $script:diagService.StartMode = 'Disabled' }
+    $diagStop = { $script:diagService.State = 'Stopped'; $script:diagService.ProcessId = 0 }
+    $diagExercise = { [pscustomobject]@{kind='standard-user-exit-observation';exitCode=[int]31;processId=[int]200;sessionId=[int]1;tokenVerified=$true} }
+    $diagWrongExit = { [pscustomobject]@{kind='standard-user-exit-observation';exitCode=[int]29;processId=[int]200;sessionId=[int]1;tokenVerified=$true} }
+    $diagPreparation = Join-Path $work 'diagnostic-profile-preparation'
+    $diagPrepareExercise = { [pscustomobject]@{kind='standard-user-exit-observation';exitCode=[int]30;processId=[int]201;sessionId=[int]1;tokenVerified=$true} }
+    $diagMissing = Join-Path $work 'diagnostic-missing-preparation'
+    Reject { Invoke-VeilPreflightServiceProbe $diagMissing $diagCommand $diagVerifyRegistration $diagRead $diagReadDacl $diagManual $diagStart $diagDisable $diagStop {} $diagExercise -Diagnostic -PreparationRoot $diagPreparation }
+    if (Test-Path -LiteralPath $diagMissing) { throw 'Missing preparation created diagnostic intent.' }
+    $preparedProfile = Invoke-VeilPreflightServiceProbe $diagPreparation $diagCommand $diagVerifyRegistration $diagRead $diagReadDacl $diagManual $diagStart $diagDisable $diagStop {} $diagPrepareExercise -Diagnostic -PrepareProfile
+    if ($preparedProfile.kind -cne 'cef-diagnostic-profile-preparation' -or $preparedProfile.startupEnabled) { throw 'Profile preparation kind mismatch.' }
+    $profileReadback = Read-VeilCompletedProtectedSession $diagPreparation (& $diagVerifyRegistration) -Diagnostic -PrepareProfile
+    if ($profileReadback.state -cne 'verified-diagnostic-profile-preparation-records') { throw 'Profile preparation readback mismatch.' }
+    Reject { Read-VeilCompletedProtectedSession $diagPreparation (& $diagVerifyRegistration) -Diagnostic -PreparationRoot $diagPreparation }
+    $diagFailed = Join-Path $work 'diagnostic-wrong-exit'
+    Reject { Invoke-VeilPreflightServiceProbe $diagFailed $diagCommand $diagVerifyRegistration $diagRead $diagReadDacl $diagManual $diagStart $diagDisable $diagStop {} $diagWrongExit -Diagnostic -PreparationRoot $diagPreparation }
+    Assert-VeilDisabledPreflightService (& $diagRead) $diagCommand
+    if (Test-Path -LiteralPath (Join-Path $diagFailed '03-stopped-verified.json')) { throw 'Wrong diagnostic exit recorded success.' }
+    $diagSession = Join-Path $work 'diagnostic-protected-session'
+    $diagResult = Invoke-VeilPreflightServiceProbe $diagSession $diagCommand $diagVerifyRegistration $diagRead $diagReadDacl $diagManual $diagStart $diagDisable $diagStop {} $diagExercise -Diagnostic -PreparationRoot $diagPreparation
+    if ($diagResult.kind -cne 'cef-diagnostic-session-probe' -or $diagResult.startupEnabled) { throw 'Diagnostic session kind mismatch.' }
+    $diagReadback = Read-VeilCompletedProtectedSession $diagSession (& $diagVerifyRegistration) -Diagnostic -PreparationRoot $diagPreparation
+    if ($diagReadback.state -cne 'verified-diagnostic-suspended-records') { throw 'Diagnostic session readback mismatch.' }
+    Reject { Read-VeilCompletedProtectedSession $diagSession (& $diagVerifyRegistration) }
+    $prepRecord = Join-Path $diagPreparation '03-stopped-verified.json'
+    $prepBytes = [IO.File]::ReadAllBytes($prepRecord)
+    [IO.File]::AppendAllText($prepRecord,' ')
+    Reject { Read-VeilCompletedProtectedSession $diagSession (& $diagVerifyRegistration) -Diagnostic -PreparationRoot $diagPreparation }
+    [IO.File]::WriteAllBytes($prepRecord,$prepBytes)
+    [void](Read-VeilCompletedProtectedSession $diagSession (& $diagVerifyRegistration) -Diagnostic -PreparationRoot $diagPreparation)
+    $diagObservation = Join-Path $diagSession '02a-protected-preflight.json'
+    [IO.File]::AppendAllText($diagObservation,' ')
+    Reject { Read-VeilCompletedProtectedSession $diagSession (& $diagVerifyRegistration) -Diagnostic -PreparationRoot $diagPreparation }
+    $script:diagnosticMarker = $false
+    Write-Host 'PASS: diagnostic service disabled registration, mode separation and SCM identity/DACL refusal'
+    Write-Host 'PASS: diagnostic publication, mode separation, tamper refusal and verified recovery'
     # Real temporary-directory copies and same-parent renames; no OS service
     # or BitLocker. The registration binds to the temporary destination.
     $publishedBin = Join-Path $work 'published-bin'
@@ -221,6 +664,46 @@ try {
     $publishPrepared = Join-Path $work 'publication-prepared'
     $publishDraft = New-VeilPreflightRegistrationDraft $plan $publishedBin $image $profile $volumeGuid $primary $recovery $sid 'synthetic'
     [void](Write-VeilPreflightRegistrationDraft $publishPrepared $publishDraft $plan)
+
+    # A proof swap at the safe-state callback after copy verification must not
+    # advance the journal or publish either destination.
+    $swapBin = Join-Path $work 'proof-swap-published-bin'
+    $swapData = Join-Path $work 'proof-swap-published-data'
+    $swapTransaction = Join-Path $work 'proof-swap-publication'
+    $swapPrepared = Join-Path $work 'proof-swap-prepared'
+    $swapDraft = New-VeilPreflightRegistrationDraft $plan $swapBin $image $profile $volumeGuid $primary $recovery $sid 'synthetic'
+    [void](Write-VeilPreflightRegistrationDraft $swapPrepared $swapDraft $plan)
+    $script:publicationProofJson = Join-Path $stage 'package-evidence/preflight-package.json'
+    $script:publicationProofSig = Join-Path $stage 'package-evidence/preflight-package.p7s'
+    $publicationSavedJson = [IO.File]::ReadAllBytes($script:publicationProofJson)
+    $publicationSavedSig = [IO.File]::ReadAllBytes($script:publicationProofSig)
+    $script:publicationSafeCalls = 0
+    $swapSafeState = {
+        $script:publicationSafeCalls++
+        if ($script:publicationSafeCalls -eq 2) {
+            [IO.File]::WriteAllBytes($script:publicationProofJson,$alternateJson)
+            [IO.File]::WriteAllBytes($script:publicationProofSig,$alternateSig)
+        }
+    }
+    try {
+        $rejectedPublicationSwap = $false
+        try {
+            [void](Publish-VeilPreflightFiles $stage $swapPrepared $swapBin $swapData $swapTransaction $cert.Thumbprint $commit $image $profile $volumeGuid $primary $recovery $sid $swapSafeState)
+        } catch {
+            if ($_.Exception.Message -notmatch 'publication evidence changed|proof bytes changed') { throw }
+            $rejectedPublicationSwap = $true
+        }
+        if (-not $rejectedPublicationSwap -or $script:publicationSafeCalls -ne 2 -or
+            (Test-Path -LiteralPath $swapBin) -or (Test-Path -LiteralPath $swapData) -or
+            @(Get-ChildItem -LiteralPath $swapTransaction -Force).Count -ne 1 -or
+            -not (Test-Path -LiteralPath (Join-Path $swapTransaction '01-intent.json'))) {
+            throw 'Proof swap advanced publication.'
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($script:publicationProofJson,$publicationSavedJson)
+        [IO.File]::WriteAllBytes($script:publicationProofSig,$publicationSavedSig)
+    }
+    Write-Host 'PASS: proof substitution at publication boundary refused before live paths'
     $final = Publish-VeilPreflightFiles $stage $publishPrepared $publishedBin $publishedData $transaction $cert.Thumbprint $commit $image $profile $volumeGuid $primary $recovery $sid {}
     if ($final.state -cne 'files-published-only' -or $final.serviceCreated -or $final.startupEnabled -or
         @(Get-ChildItem -LiteralPath $transaction -Force).Count -ne 4 -or

@@ -25,12 +25,21 @@ function Assert-VeilPreflightServiceDacl([string]$Sddl) {
     }
 }
 
+function Assert-VeilServicePublicationMode($Publication,[switch]$Diagnostic) {
+    $kind = $Publication.PSObject.Properties['kind']
+    if ($Diagnostic) {
+        if ($null -eq $kind -or $kind.Value -cne 'cef-diagnostic-publication') { throw 'Verified diagnostic publication required.' }
+    } elseif ($null -ne $kind) { throw 'Diagnostic publication refused in ordinary service registration.' }
+}
+
 function Register-VeilDisabledPreflightService([string]$JournalRoot,[string]$Command,
     [scriptblock]$VerifyPublication,[scriptblock]$ReadService,[scriptblock]$CreateDisabled,
-    [scriptblock]$SetDacl,[scriptblock]$ReadDacl) {
+    [scriptblock]$SetDacl,[scriptblock]$ReadDacl,[switch]$Diagnostic) {
+    $kind = if ($Diagnostic) { 'cef-diagnostic-service' } else { 'cef-preflight-service' }
     if (Test-Path -LiteralPath $JournalRoot) { throw 'Existing or interrupted service registration must be preserved.' }
     if ($null -ne (& $ReadService)) { throw 'Existing broker service refused.' }
     $publication = & $VerifyPublication
+    Assert-VeilServicePublicationMode $publication -Diagnostic:$Diagnostic
     if ($publication.state -cne 'files-published-only' -or $publication.startupEnabled -isnot [bool] -or
         $publication.startupEnabled -or $publication.serviceCreated -isnot [bool] -or $publication.serviceCreated -or
         $publication.sourceCommit -cnotmatch '\A[0-9a-f]{40}\z' -or $publication.intentSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
@@ -39,7 +48,7 @@ function Register-VeilDisabledPreflightService([string]$JournalRoot,[string]$Com
     Assert-VeilAdminPath (Split-Path -Parent $JournalRoot)
     New-VeilRestrictedDirectory $JournalRoot
     $intent = [ordered]@{
-        kind='cef-preflight-service';format=1;state='registration-intent'
+        kind=$kind;format=1;state='registration-intent'
         sourceCommit=$publication.sourceCommit;publicationIntentSha256=$publication.intentSha256
         serviceName=$script:VeilPreflightServiceName;command=$Command;startupEnabled=$false
     }
@@ -58,7 +67,7 @@ function Register-VeilDisabledPreflightService([string]$JournalRoot,[string]$Com
     Assert-VeilDisabledPreflightService (& $ReadService) $Command
     Assert-VeilPreflightServiceDacl (& $ReadDacl)
     $final = [ordered]@{
-        kind='cef-preflight-service';format=1;state='registered-disabled'
+        kind=$kind;format=1;state='registered-disabled'
         sourceCommit=$publication.sourceCommit;intentSha256=$intentHash
         serviceCreated=$true;startupEnabled=$false
     }
@@ -68,7 +77,8 @@ function Register-VeilDisabledPreflightService([string]$JournalRoot,[string]$Com
 
 
 function Read-VeilPreflightServiceRegistration([string]$JournalRoot,[string]$Command,
-    [scriptblock]$VerifyPublication,[scriptblock]$ReadService,[scriptblock]$ReadDacl) {
+    [scriptblock]$VerifyPublication,[scriptblock]$ReadService,[scriptblock]$ReadDacl,[switch]$Diagnostic) {
+    $kind = if ($Diagnostic) { 'cef-diagnostic-service' } else { 'cef-preflight-service' }
     Assert-VeilAdminPath $JournalRoot
     $items = @(Get-ChildItem -LiteralPath $JournalRoot -Force)
     if ($items.Count -ne 2 -or @($items | Where-Object {
@@ -77,26 +87,29 @@ function Read-VeilPreflightServiceRegistration([string]$JournalRoot,[string]$Com
     Assert-VeilDisabledPreflightService (& $ReadService) $Command
     Assert-VeilPreflightServiceDacl (& $ReadDacl)
     $publication = & $VerifyPublication
+    Assert-VeilServicePublicationMode $publication -Diagnostic:$Diagnostic
     if ($publication.state -cne 'files-published-only' -or $publication.startupEnabled -isnot [bool] -or
         $publication.startupEnabled -or $publication.serviceCreated -isnot [bool] -or $publication.serviceCreated -or
         $publication.sourceCommit -cnotmatch '\A[0-9a-f]{40}\z' -or $publication.intentSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
         throw 'Fully verified file publication required.'
     }
     $intent = [ordered]@{
-        kind='cef-preflight-service';format=1;state='registration-intent'
+        kind=$kind;format=1;state='registration-intent'
         sourceCommit=$publication.sourceCommit;publicationIntentSha256=$publication.intentSha256
         serviceName=$script:VeilPreflightServiceName;command=$Command;startupEnabled=$false
     }
     $intentHash = Assert-VeilPreflightDraftBytes (Read-VeilPreflightDraftBytes (Join-Path $JournalRoot '01-service-intent.json')) $intent
     $final = [ordered]@{
-        kind='cef-preflight-service';format=1;state='registered-disabled'
+        kind=$kind;format=1;state='registered-disabled'
         sourceCommit=$publication.sourceCommit;intentSha256=$intentHash
         serviceCreated=$true;startupEnabled=$false
     }
     $finalHash = Assert-VeilPreflightDraftBytes (Read-VeilPreflightDraftBytes (Join-Path $JournalRoot '02-service-registered.json')) $final
     Assert-VeilDisabledPreflightService (& $ReadService) $Command
     Assert-VeilPreflightServiceDacl (& $ReadDacl)
-    return [pscustomobject]@{state='registered-disabled';sourceCommit=$publication.sourceCommit;registrationSha256=$finalHash;startupEnabled=$false}
+    $result = [ordered]@{state='registered-disabled';sourceCommit=$publication.sourceCommit;registrationSha256=$finalHash;startupEnabled=$false}
+    if ($Diagnostic) { $result.Add('kind',$kind) }
+    return [pscustomobject]$result
 }
 
 function Assert-VeilPreflightServiceIdentity($Service,[string]$Command) {
@@ -107,25 +120,53 @@ function Assert-VeilPreflightServiceIdentity($Service,[string]$Command) {
     }
 }
 
+function Assert-VeilProbeRegistrationMode($Evidence,[switch]$Diagnostic) {
+    $kind = $Evidence.PSObject.Properties['kind']
+    if ($Diagnostic) {
+        if ($null -eq $kind -or $kind.Value -cne 'cef-diagnostic-service') { throw 'Verified diagnostic registration required.' }
+    } elseif ($null -ne $kind) { throw 'Diagnostic registration refused in ordinary probe.' }
+}
+
+function Get-VeilDiagnosticPreparationHash([string]$PreparationRoot,$RegistrationEvidence,[switch]$Diagnostic,[switch]$PrepareProfile) {
+    if ($PrepareProfile -and -not $Diagnostic) { throw 'Profile preparation requires diagnostic mode.' }
+    if (-not $Diagnostic -or $PrepareProfile) {
+        if ($PreparationRoot) { throw 'Unexpected profile preparation evidence.' }
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace($PreparationRoot)) { throw 'Verified profile preparation required before suspended probe.' }
+    $prepared = Read-VeilCompletedProtectedSession $PreparationRoot $RegistrationEvidence -Diagnostic -PrepareProfile
+    return $prepared.sessionSha256
+}
+
 function Invoke-VeilPreflightServiceProbe([string]$ProbeRoot,[string]$Command,
     [scriptblock]$VerifyRegistration,[scriptblock]$ReadService,[scriptblock]$ReadDacl,
     [scriptblock]$SetManual,[scriptblock]$Start,[scriptblock]$Disable,[scriptblock]$Stop,[scriptblock]$RequireDetached,
-    [scriptblock]$Exercise) {
+    [scriptblock]$Exercise,[switch]$Diagnostic,[switch]$PrepareProfile,[string]$PreparationRoot) {
+    $kind = if ($PrepareProfile) { 'cef-diagnostic-profile-preparation' } elseif ($Diagnostic) { 'cef-diagnostic-session-probe' } else { 'cef-preflight-service-probe' }
+    $exitCode = if ($PrepareProfile) { 30 } elseif ($Diagnostic) { 31 } else { 29 }
+    $observationState = if ($PrepareProfile) { 'diagnostic-profile-prepared-observed' } elseif ($Diagnostic) { 'diagnostic-suspended-exit-observed' } else { 'protected-preflight-exit-observed' }
+    if ($Diagnostic -and $null -eq $Exercise) { throw 'Diagnostic exercise required.' }
     if (Test-Path -LiteralPath $ProbeRoot) { throw 'Existing or interrupted probe must be preserved.' }
     $registrationEvidence = & $VerifyRegistration
+    Assert-VeilProbeRegistrationMode $registrationEvidence -Diagnostic:$Diagnostic
     if ($registrationEvidence.state -cne 'registered-disabled' -or $registrationEvidence.startupEnabled -isnot [bool] -or
         $registrationEvidence.startupEnabled -or $registrationEvidence.sourceCommit -cnotmatch '\A[0-9a-f]{40}\z' -or
         $registrationEvidence.registrationSha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Verified disabled registration required.' }
+    $preparationHash = Get-VeilDiagnosticPreparationHash $PreparationRoot $registrationEvidence -Diagnostic:$Diagnostic -PrepareProfile:$PrepareProfile
     & $RequireDetached
     Assert-VeilAdminPath (Split-Path -Parent $ProbeRoot)
     New-VeilRestrictedDirectory $ProbeRoot
     $intent = [ordered]@{
-        kind='cef-preflight-service-probe';format=1;state='probe-intent'
+        kind=$kind;format=1;state='probe-intent'
         sourceCommit=$registrationEvidence.sourceCommit;registrationSha256=$registrationEvidence.registrationSha256
         startupEnabled=$false
     }
+    if ($preparationHash) { $intent.Add('profilePreparationSha256',$preparationHash) }
     $intentHash = Write-VeilPreflightDraftFile (Join-Path $ProbeRoot '01-probe-intent.json') $intent
     Assert-VeilPreflightPublicationEqual (& $VerifyRegistration) $registrationEvidence
+    if ((Get-VeilDiagnosticPreparationHash $PreparationRoot $registrationEvidence -Diagnostic:$Diagnostic -PrepareProfile:$PrepareProfile) -cne $preparationHash) {
+        throw 'Profile preparation evidence changed before start.'
+    }
     & $RequireDetached
     # Once mutation is attempted, always try to disable and stop the exact
     # service, including when the start call itself reports an error.
@@ -153,8 +194,8 @@ function Invoke-VeilPreflightServiceProbe([string]$ProbeRoot,[string]$Command,
         if ($null -ne $Exercise) {
             $observation = & $Exercise
             if ($observation.kind -cne 'standard-user-exit-observation' -or
-                $observation.exitCode -isnot [int] -or $observation.exitCode -ne 29 -or
-                $observation.processId -isnot [int] -or $observation.processId -le 0 -or
+                $observation.exitCode -isnot [int] -or $observation.exitCode -ne $exitCode -or
+                $observation.processId -isnot [int] -or $observation.processId -le 0 -or $observation.processId -eq $runningPid -or
                 $observation.sessionId -isnot [int] -or $observation.sessionId -le 0 -or
                 $observation.tokenVerified -isnot [bool] -or -not $observation.tokenVerified) {
                 throw 'Protected preflight lacks verified standard-user exit observation.'
@@ -167,7 +208,7 @@ function Invoke-VeilPreflightServiceProbe([string]$ProbeRoot,[string]$Command,
             }
             & $RequireDetached
             $exerciseHash = Write-VeilPreflightDraftFile (Join-Path $ProbeRoot '02a-protected-preflight.json') ([ordered]@{
-                state='protected-preflight-exit-observed';intentSha256=$intentHash;exitCode=29;startupEnabled=$false
+                state=$observationState;intentSha256=$intentHash;exitCode=$exitCode;startupEnabled=$false
                 processId=$observation.processId;sessionId=$observation.sessionId;tokenVerified=$true;brokerProcessId=$runningPid
             })
         }
@@ -188,8 +229,11 @@ function Invoke-VeilPreflightServiceProbe([string]$ProbeRoot,[string]$Command,
         & $RequireDetached
     }
     Assert-VeilPreflightPublicationEqual (& $VerifyRegistration) $registrationEvidence
+    if ((Get-VeilDiagnosticPreparationHash $PreparationRoot $registrationEvidence -Diagnostic:$Diagnostic -PrepareProfile:$PrepareProfile) -cne $preparationHash) {
+        throw 'Profile preparation evidence changed during exercise.'
+    }
     $final = [ordered]@{
-        kind='cef-preflight-service-probe';format=1;state='running-then-stopped'
+        kind=$kind;format=1;state='running-then-stopped'
         intentSha256=$intentHash;sourceCommit=$registrationEvidence.sourceCommit;startupEnabled=$false
     }
     if ($null -ne $Exercise) {
@@ -201,6 +245,7 @@ function Invoke-VeilPreflightServiceProbe([string]$ProbeRoot,[string]$Command,
 
 
 function Assert-VeilCompletedServiceProbe([string]$ProbeRoot,$RegistrationEvidence) {
+    if ($null -ne $RegistrationEvidence.PSObject.Properties['kind']) { throw 'Diagnostic registration cannot authorize ordinary probe evidence.' }
     Assert-VeilAdminPath $ProbeRoot
     $items = @(Get-ChildItem -LiteralPath $ProbeRoot -Force)
     if ($items.Count -ne 3 -or @($items | Where-Object {
@@ -225,7 +270,12 @@ function Assert-VeilCompletedServiceProbe([string]$ProbeRoot,$RegistrationEviden
 # Reconstruct every byte and bind the observation to the final cleanup marker.
 # This inspects trusted administrator records; it cannot prove historical
 # runtime behavior independently of the administrator who collected them.
-function Read-VeilCompletedProtectedSession([string]$ProbeRoot,$RegistrationEvidence) {
+function Read-VeilCompletedProtectedSession([string]$ProbeRoot,$RegistrationEvidence,[switch]$Diagnostic,[switch]$PrepareProfile,[string]$PreparationRoot) {
+    Assert-VeilProbeRegistrationMode $RegistrationEvidence -Diagnostic:$Diagnostic
+    $kind = if ($PrepareProfile) { 'cef-diagnostic-profile-preparation' } elseif ($Diagnostic) { 'cef-diagnostic-session-probe' } else { 'cef-preflight-service-probe' }
+    $exitCode = if ($PrepareProfile) { 30 } elseif ($Diagnostic) { 31 } else { 29 }
+    $observationState = if ($PrepareProfile) { 'diagnostic-profile-prepared-observed' } elseif ($Diagnostic) { 'diagnostic-suspended-exit-observed' } else { 'protected-preflight-exit-observed' }
+    $verifiedState = if ($PrepareProfile) { 'verified-diagnostic-profile-preparation-records' } elseif ($Diagnostic) { 'verified-diagnostic-suspended-records' } else { 'verified-protected-preflight-records' }
     if ($RegistrationEvidence.state -cne 'registered-disabled' -or
         $RegistrationEvidence.startupEnabled -isnot [bool] -or $RegistrationEvidence.startupEnabled -or
         $RegistrationEvidence.sourceCommit -cnotmatch '\A[0-9a-f]{40}\z' -or
@@ -241,9 +291,11 @@ function Read-VeilCompletedProtectedSession([string]$ProbeRoot,$RegistrationEvid
     $bytes = @{}
     foreach ($name in $names) { $bytes[$name] = Read-VeilPreflightDraftBytes (Join-Path $ProbeRoot $name) }
     $intent = [ordered]@{
-        kind='cef-preflight-service-probe';format=1;state='probe-intent'
+        kind=$kind;format=1;state='probe-intent'
         sourceCommit=$RegistrationEvidence.sourceCommit;registrationSha256=$RegistrationEvidence.registrationSha256;startupEnabled=$false
     }
+    $preparationHash = Get-VeilDiagnosticPreparationHash $PreparationRoot $RegistrationEvidence -Diagnostic:$Diagnostic -PrepareProfile:$PrepareProfile
+    if ($preparationHash) { $intent.Add('profilePreparationSha256',$preparationHash) }
     $digest = Assert-VeilPreflightDraftBytes $bytes['01-probe-intent.json'] $intent
     [void](Assert-VeilPreflightDraftBytes $bytes['02-running-observed.json'] ([ordered]@{
         state='running-observed';intentSha256=$digest;startupEnabled=$false
@@ -253,15 +305,15 @@ function Read-VeilCompletedProtectedSession([string]$ProbeRoot,$RegistrationEvid
         if ($value -isnot [int] -or $value -le 0) { throw 'Invalid process/session observation.' }
     }
     if ($observation.processId -eq $observation.brokerProcessId -or $observation.exitCode -isnot [int] -or
-        $observation.exitCode -ne 29 -or $observation.tokenVerified -isnot [bool] -or -not $observation.tokenVerified) {
+        $observation.exitCode -ne $exitCode -or $observation.tokenVerified -isnot [bool] -or -not $observation.tokenVerified) {
         throw 'Invalid standard-user observation.'
     }
     $observationHash = Assert-VeilPreflightDraftBytes $bytes['02a-protected-preflight.json'] ([ordered]@{
-        state='protected-preflight-exit-observed';intentSha256=$digest;exitCode=29;startupEnabled=$false
+        state=$observationState;intentSha256=$digest;exitCode=$exitCode;startupEnabled=$false
         processId=$observation.processId;sessionId=$observation.sessionId;tokenVerified=$true;brokerProcessId=$observation.brokerProcessId
     })
     $finalHash = Assert-VeilPreflightDraftBytes $bytes['03-stopped-verified.json'] ([ordered]@{
-        kind='cef-preflight-service-probe';format=1;state='running-then-stopped'
+        kind=$kind;format=1;state='running-then-stopped'
         intentSha256=$digest;sourceCommit=$RegistrationEvidence.sourceCommit;startupEnabled=$false
         protectedObservationSha256=$observationHash
     })
@@ -270,7 +322,7 @@ function Read-VeilCompletedProtectedSession([string]$ProbeRoot,$RegistrationEvid
             [Convert]::ToBase64String($bytes[$name])) { throw 'Protected session evidence changed.' }
     }
     return [pscustomobject]@{
-        state='verified-protected-preflight-records';sourceCommit=$RegistrationEvidence.sourceCommit
+        state=$verifiedState;sourceCommit=$RegistrationEvidence.sourceCommit
         registrationSha256=$RegistrationEvidence.registrationSha256;sessionSha256=$finalHash
         startupEnabled=$false
     }

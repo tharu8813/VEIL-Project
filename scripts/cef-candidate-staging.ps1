@@ -3,6 +3,25 @@
 # registry, broker configuration or user profile mutations.
 . (Join-Path $PSScriptRoot 'cef-candidate-evidence.ps1')
 
+function Get-VeilCandidateStageProofHashes([string]$Evidence) {
+    Assert-VeilAdminPath $Evidence
+    $hashes = [ordered]@{}
+    foreach ($name in @('cef-candidate.json','cef-candidate.p7s')) {
+        $path = Join-Path $Evidence $name
+        Assert-VeilAdminPath $path
+        $item = Get-Item -LiteralPath $path -Force
+        if ($item.PSIsContainer -or $item.Length -le 0 -or $item.Length -gt 4MB) { throw 'Invalid staging proof file.' }
+        $hashes.Add($name,(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant())
+    }
+    return [pscustomobject]$hashes
+}
+
+function Assert-VeilCandidateStageProofHashes($Actual,$Expected) {
+    foreach ($name in @('cef-candidate.json','cef-candidate.p7s')) {
+        if ($Actual.$name -cne $Expected.$name) { throw 'Signed candidate proof bytes changed during staging.' }
+    }
+}
+
 function Copy-VeilCefVerifiedCandidate {
     param(
         [Parameter(Mandatory)][string]$Source,
@@ -25,7 +44,9 @@ function Copy-VeilCefVerifiedCandidate {
         }
     }
     if (Test-Path -LiteralPath $stagePath) { throw 'Staging already exists; preserve it for administrator inspection.' }
+    $proofHashes = Get-VeilCandidateStageProofHashes $Evidence
     $manifest = Read-VeilCefCandidateEvidence $Source $Evidence $Thumbprint $ExpectedCommit
+    Assert-VeilCandidateStageProofHashes (Get-VeilCandidateStageProofHashes $Evidence) $proofHashes
     # Only create the directory after the complete signed source passes.
     # Failure after creation preserves partial staging, never auto-deletes
     # potentially ambiguous evidence or touches the existing installation.
@@ -50,10 +71,17 @@ function Copy-VeilCefVerifiedCandidate {
     }
     # Revalidate the copied signature and bytes. Bind this copy to the exact
     # original signed manifest, not merely another signature by the same key.
+    Assert-VeilCandidateStageProofHashes (Get-VeilCandidateStageProofHashes $proof) $proofHashes
+    Assert-VeilCandidateStageProofHashes (Get-VeilCandidateStageProofHashes $Evidence) $proofHashes
     $copied = Read-VeilCefCandidateEvidence $payload $proof $Thumbprint $ExpectedCommit
     if (($manifest | ConvertTo-Json -Depth 8 -Compress) -cne ($copied | ConvertTo-Json -Depth 8 -Compress)) {
         throw 'Signed candidate manifest changed during staging.'
     }
-    [void](Read-VeilCefCandidateEvidence $Source $Evidence $Thumbprint $ExpectedCommit)
+    $sourceAgain = Read-VeilCefCandidateEvidence $Source $Evidence $Thumbprint $ExpectedCommit
+    if (($manifest | ConvertTo-Json -Depth 8 -Compress) -cne ($sourceAgain | ConvertTo-Json -Depth 8 -Compress)) {
+        throw 'Signed candidate source changed during staging.'
+    }
+    Assert-VeilCandidateStageProofHashes (Get-VeilCandidateStageProofHashes $Evidence) $proofHashes
+    Assert-VeilCandidateStageProofHashes (Get-VeilCandidateStageProofHashes $proof) $proofHashes
     return $copied
 }

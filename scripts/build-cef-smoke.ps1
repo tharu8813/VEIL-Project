@@ -17,6 +17,11 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$Program exited with code $LASTEXITCODE" }
 }
 $repo = Split-Path -Parent $PSScriptRoot
+$sourceCommit = $null
+if ($BuildProductCandidate) {
+    $sourceCommit = & git -C $repo rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $sourceCommit -cnotmatch '\A[a-f0-9]{40}\z') { throw 'Candidate build requires a Git checkout identity.' }
+}
 $name = 'cef_binary_158.0.6+g23f1736+chromium-158.0.8127.89_windows64_minimal'
 $expectedSha256 = '1da0b9fe0e915bd41448939f944003d848f8d9e4d15c7d85d7a17cce656b1a9a'
 $work = [IO.Path]::GetFullPath($WorkRoot)
@@ -93,5 +98,21 @@ if ($BuildProductCandidate) {
     }
     # Inventory only; not a signed package or installable manifest.
     & (Join-Path $repo 'scripts/check-cef-candidate.ps1') -CandidateRoot $candidate -InventoryPath (Join-Path $work 'cef-candidate-inventory.json')
+    . (Join-Path $PSScriptRoot 'cef-candidate-common.ps1')
+    $observation = Get-VeilCefCandidateBuildObservation $candidate $cef
+    $endCommit = & git -C $repo rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $endCommit -cne $sourceCommit) { throw 'Candidate build checkout identity changed.' }
+    # This records checkout HEAD, not proof of clean or immutable source files.
+    $observation['sourceCommit'] = $sourceCommit
+    $observation['cefArchiveName'] = "$name.tar.bz2"
+    $observation['cefArchiveSha256'] = $actual.ToLowerInvariant()
+    $licenseCopy = Join-Path $work 'CEF-LICENSE.txt'
+    [IO.File]::Copy((Join-Path $cef 'LICENSE.txt'), $licenseCopy, $false)
+    if ((Get-FileHash -LiteralPath $licenseCopy -Algorithm SHA256).Hash -ne $observation.license.sha256) {
+        throw 'Detached CEF license copy differs from observation.'
+    }
+    [IO.File]::WriteAllText((Join-Path $work 'cef-candidate-build-observation.json'),
+        ($observation | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+    Write-Host "PASS: unsigned candidate build observation ($($observation.fileCount) files, $($observation.payloadBytes) bytes). License review and complete SBOM NOT RUN."
     Write-Host 'PASS: isolated product-named CEF candidate compiled; startup intentionally denied.'
 }

@@ -3,6 +3,8 @@
 #include "protected_paths.h"
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
+#include "include/cef_find_handler.h"
+#include "include/cef_keyboard_handler.h"
 #include "include/cef_cookie.h"
 #include "include/cef_devtools_message_observer.h"
 #include "include/cef_values.h"
@@ -36,6 +38,48 @@ using PageStateChanged = void (*)(int);
 using RenderProcessFailed = void (*)(int);
 using BeforeBrowse = int (*)(const wchar_t*, uint64_t, int);
 using NavigationComplete = void (*)(uint64_t, int, int, int);
+using BrowserShortcut = int (*)(uint64_t, int);
+
+// Only explicit browser commands cross into managed code, never typed text.
+// IDs are shared with CefDevelopmentShortcut in the managed host.
+constexpr int ShortcutCommand(int key, unsigned modifiers) {
+  const auto mask = EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN | EVENTFLAG_ALT_DOWN |
+      EVENTFLAG_COMMAND_DOWN | EVENTFLAG_ALTGR_DOWN;
+  const auto flags = modifiers & mask;
+  if (flags == EVENTFLAG_CONTROL_DOWN) {
+    switch (key) {
+      case 'L': return 1;
+      case 'T': return 2;
+      case 'N': return 12;
+      case 'W': return 3;
+      case VK_TAB: return 4;
+      case 'R': return 6;
+      case 'F': return 10;
+    }
+  }
+  if (flags == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) && key == VK_TAB) return 5;
+  if (flags == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) && key == 'W') return 13;
+  if (flags == EVENTFLAG_ALT_DOWN && key == VK_LEFT) return 7;
+  if (flags == EVENTFLAG_ALT_DOWN && key == VK_RIGHT) return 8;
+  if (flags == 0 && key == VK_F5) return 6;
+  if (flags == 0 && key == VK_ESCAPE) return 9;
+  if (flags == 0 && key == VK_F11) return 11;
+  return 0;
+}
+static_assert(ShortcutCommand('L', EVENTFLAG_CONTROL_DOWN) == 1);
+static_assert(ShortcutCommand('N', EVENTFLAG_CONTROL_DOWN) == 12);
+static_assert(ShortcutCommand('W', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) == 13);
+static_assert(ShortcutCommand('W', EVENTFLAG_CONTROL_DOWN) == 3);
+static_assert(ShortcutCommand('N', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) == 0);
+static_assert(ShortcutCommand('N', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALTGR_DOWN) == 0);
+static_assert(ShortcutCommand('W', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN | EVENTFLAG_ALT_DOWN) == 0);
+static_assert(ShortcutCommand(VK_TAB, EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) == 5);
+static_assert(ShortcutCommand('L', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN) == 0);
+static_assert(ShortcutCommand('L', EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALTGR_DOWN) == 0);
+static_assert(ShortcutCommand('L', 0) == 0);
+static_assert(ShortcutCommand(VK_F5, EVENTFLAG_SHIFT_DOWN) == 0);
+static_assert(ShortcutCommand(VK_LEFT, EVENTFLAG_ALT_DOWN) == 7);
+static_assert(ShortcutCommand(VK_ESCAPE, 0) == 9);
 using OwnedChunk = int (*)(const void*, int);
 using CookieDeleteAuthorization = int (*)(uint64_t);
 
@@ -199,10 +243,12 @@ struct ViewState {
         page_state_changed(changed), render_process_failed(failed) {}
 
   void DetachCallbacks() {
+    InvalidateFind();
     before_browse = nullptr;
     navigation_complete = nullptr;
     page_state_changed = nullptr;
     render_process_failed = nullptr;
+    browser_shortcut = nullptr;
     cookie_delete.reset();
     storage_usage_registration = nullptr;
     storage_usage.reset();
@@ -211,9 +257,25 @@ struct ViewState {
     login_probe_registration = nullptr;
     login_probe.reset();
   }
+  // Both operations are tied to the current document. If a find is
+  // interrupted before its final update, never attribute a late result
+  // to a new request on this view. CEF assigns its own identifiers.
+  void InvalidateFind() {
+    if (!find_active) return;
+    if (find_status == 0) find_poisoned = true;
+    find_status = -1;
+  }
   void InvalidateLoginProbe() {
+    InvalidateFind();
     if (login_probe) login_probe->status = -1;
   }
+  uint64_t find_ticket = 0;
+  bool find_active = false;
+  bool find_poisoned = false;
+  int find_status = -1;
+  int find_cef_id = 0;
+  int last_find_cef_id = 0;
+  int find_count = -1;
 
   const uint64_t id;
   const HWND parent;
@@ -222,10 +284,12 @@ struct ViewState {
   bool page_fullscreen = false;
   bool login_renderer_failed = false;
   bool closing = false;
+  bool tab_close_ready = false;
   BeforeBrowse before_browse;
   NavigationComplete navigation_complete;
   PageStateChanged page_state_changed;
   RenderProcessFailed render_process_failed;
+  BrowserShortcut browser_shortcut = nullptr;
 
   // UI-thread-only counters and attachment handoff. IO-thread probes retain
   // this state by shared ownership and publish only atomic observations.
@@ -454,11 +518,41 @@ class Client final : public CefClient,
                      public CefLifeSpanHandler,
                      public CefRequestHandler,
                      public CefLoadHandler,
+                     public CefFindHandler,
+                     public CefKeyboardHandler,
                      public CefDownloadHandler,
                      public CefPermissionHandler {
  public:
   explicit Client(std::shared_ptr<ViewState> state) : state_(std::move(state)) {}
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
+  CefRefPtr<CefFindHandler> GetFindHandler() override { return this; }
+  CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
+  bool OnPreKeyEvent(CefRefPtr<CefBrowser>, const CefKeyEvent& event,
+                     CefEventHandle, bool*) override {
+    if (state_->closing || !state_->browser_shortcut ||
+        event.type != KEYEVENT_RAWKEYDOWN) return false;
+    const int command = ShortcutCommand(event.windows_key_code, event.modifiers);
+    if (!command) return false;
+    // Repeated keydown must not create/close many tabs. Do not log keys.
+    if ((event.modifiers & EVENTFLAG_IS_REPEAT) != 0 ||
+        (static_cast<unsigned>(event.native_key_code) & (1u << 30)) != 0) return false;
+    return state_->browser_shortcut(state_->id, command) != 0;
+  }
+  void OnFindResult(CefRefPtr<CefBrowser>, int identifier, int count,
+                    const CefRect&, int, bool final_update) override {
+    if (state_->closing || !state_->find_active || state_->find_status != 0 ||
+        identifier <= state_->last_find_cef_id) return;
+    if (state_->find_cef_id != 0 && state_->find_cef_id != identifier) {
+      state_->InvalidateFind();
+      return;
+    }
+    state_->find_cef_id = identifier;
+    if (count >= 0) state_->find_count = count;
+    if (!final_update) return;
+    state_->last_find_cef_id = identifier;
+    state_->find_status = state_->find_count < 0 ? -1 : state_->find_count > 0 ? 1 : 2;
+    if (state_->find_status == -1) state_->find_poisoned = true;
+  }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int,
                      const CefString&, const CefString&,
@@ -526,6 +620,7 @@ class Client final : public CefClient,
     const bool parsed = CefParseURL(url, parts);
     const CefString host(&parts.host);
     if (!parsed || CefString(&parts.scheme) != "http" ||
+        !CefString(&parts.username).empty() || !CefString(&parts.password).empty() ||
         (host != "127.0.0.1" && host != "[::1]" && host != "localhost")) {
       if (frame->IsMain() && redirect && active_id_) Complete(false, true, ERR_ABORTED);
       return true;
@@ -540,16 +635,26 @@ class Client final : public CefClient,
     // a WebView2-style navigation ID, so refuse overlapping fixture requests.
     if (active_id_ != 0 && !redirect) return true;
     const bool continuation = active_id_ != 0;
-    if (!continuation) active_id_ = ++sequence_;
+    if (!continuation) {
+      if (sequence_ == (std::numeric_limits<uint64_t>::max)()) return true;
+      active_id_ = ++sequence_;
+    }
     active_url_ = url;
-    if (!state_->before_browse || state_->before_browse(url.ToWString().c_str(), active_id_, continuation)) {
-      Complete(0, true, ERR_ABORTED);
+    const auto expected_id = active_id_;
+    const auto starting = state_->before_browse;
+    const bool canceled = !starting || starting(url.ToWString().c_str(), expected_id, continuation);
+    // Host callbacks can close the view or reenter navigation. Never
+    // authorize the stale request or complete a replacement navigation.
+    if (state_->closing || state_->before_browse != starting ||
+        active_id_ != expected_id || active_url_ != url) return true;
+    if (canceled) {
+      Complete(false, true, ERR_ABORTED);
       return true;
     }
     return false;
   }
   void OnLoadEnd(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, int http_status) override {
-    if (frame->IsMain() && frame->GetURL() == active_url_) {
+    if (!state_->closing && active_id_ != 0 && frame->IsMain() && frame->GetURL() == active_url_) {
       const bool loaded = http_status >= 200 && http_status < 400;
       if (loaded) state_->login_renderer_failed = false;
       Complete(loaded, false, http_status);
@@ -557,7 +662,7 @@ class Client final : public CefClient,
   }
   void OnLoadError(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
                    ErrorCode error, const CefString&, const CefString& failed_url) override {
-    if (frame->IsMain() && failed_url == active_url_)
+    if (!state_->closing && active_id_ != 0 && frame->IsMain() && failed_url == active_url_)
       Complete(false, error == ERR_ABORTED, error);
   }
   void OnAddressChange(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
@@ -586,6 +691,14 @@ class Client final : public CefClient,
     state_->InvalidateLoginProbe();
     Complete(false, false, ERR_FAILED);
     if (state_->render_process_failed) state_->render_process_failed(error_code);
+  }
+  bool DoClose(CefRefPtr<CefBrowser>) override {
+    if (!tabbed_development_enabled) return false;
+    // The WPF pump disposes the individual HWND host after this notification.
+    // CEF's default notification targets the shared top-level window.
+    state_->closing = true;
+    state_->tab_close_ready = true;
+    return true;
   }
   // Normal shutdown is not a crash notification. The host process cannot
   // report its own abrupt termination through this in-process callback.
@@ -653,7 +766,7 @@ extern "C" __declspec(dllexport) void VeilCefDetachCallbacks(uint64_t id, HWND p
     const auto browser = LookupBrowser(id);
     // HwndHost is disposing: finish this browser even if normal close was
     // never requested. Keep the registry entry until OnBeforeClose.
-    if (browser && !browser->GetHost()->IsReadyToBeClosed())
+    if (browser && !state->tab_close_ready && !browser->GetHost()->IsReadyToBeClosed())
       browser->GetHost()->CloseBrowser(true);
   }
 }
@@ -797,6 +910,13 @@ extern "C" __declspec(dllexport) uint64_t VeilCefOpen(
   return state->id;
 }
 
+extern "C" __declspec(dllexport) int VeilCefSetBrowserShortcut(uint64_t id, HWND parent, BrowserShortcut callback) {
+  const auto state = LookupView(id);
+  if (!state || state->parent != parent || state->closing) return 0;
+  state->browser_shortcut = callback;
+  return 1;
+}
+
 extern "C" __declspec(dllexport) void VeilCefResize(uint64_t id, HWND parent) {
   const auto state = LookupView(id);
   const auto browser = LookupBrowser(id);
@@ -856,13 +976,51 @@ extern "C" __declspec(dllexport) void VeilCefStop(uint64_t id) {
   const auto browser = LookupBrowser(id);
   if (browser) browser->StopLoad();
 }
+// Fresh, serialized searches only in the synthetic fixture. No script,
+ // network request, or product capability is exposed.
+extern "C" __declspec(dllexport) uint64_t VeilCefStartFind(uint64_t id, const wchar_t* query, int backwards) {
+  if (!CefCurrentlyOn(TID_UI) || !fixture_enabled || !query || !*query) return 0;
+  const auto state = LookupView(id);
+  const auto browser = LookupBrowser(id);
+  if (!state || !browser || state->closing || browser->IsLoading() ||
+      state->find_active || state->find_poisoned ||
+      state->find_ticket == (std::numeric_limits<uint64_t>::max)()) return 0;
+  const std::wstring text(query);
+  if (text.size() > 256) return 0;
+  const auto ticket = ++state->find_ticket;
+  state->find_active = true;
+  state->find_status = 0;
+  state->find_cef_id = 0;
+  state->find_count = -1;
+  browser->GetHost()->Find(CefString(text), backwards == 0, false, false);
+  return ticket;
+}
+extern "C" __declspec(dllexport) int VeilCefFindStatus(uint64_t id, uint64_t ticket) {
+  if (!CefCurrentlyOn(TID_UI)) return -1;
+  const auto state = LookupView(id);
+  return state && !state->closing && state->find_active && ticket != 0 &&
+      state->find_ticket == ticket ? state->find_status : -1;
+}
+extern "C" __declspec(dllexport) void VeilCefEndFind(uint64_t id, uint64_t ticket) {
+  if (!CefCurrentlyOn(TID_UI)) return;
+  const auto state = LookupView(id);
+  if (!state || !state->find_active || ticket == 0 || state->find_ticket != ticket) return;
+  state->InvalidateFind();
+  state->find_active = false;
+  const auto browser = LookupBrowser(id);
+  if (browser && !state->closing) browser->GetHost()->StopFinding(true);
+}
 extern "C" __declspec(dllexport) double VeilCefZoomLevel(uint64_t id) {
   const auto browser = LookupBrowser(id);
   return browser ? browser->GetHost()->GetZoomLevel() : 0.0;
 }
 extern "C" __declspec(dllexport) void VeilCefSetZoomLevel(uint64_t id, double level) {
   const auto browser = LookupBrowser(id);
-  if (browser) browser->GetHost()->SetZoomLevel(level);
+  const auto state = LookupView(id);
+  if (!CefCurrentlyOn(TID_UI) || !browser || !state || state->closing ||
+      !std::isfinite(level) || level < std::log(0.5) / std::log(1.2) - 1e-9 ||
+      level > std::log(3.0) / std::log(1.2) + 1e-9) return;
+  browser->GetHost()->SetZoomLevel(level);
 }
 
 extern "C" __declspec(dllexport) unsigned VeilCefPopupsBlocked(uint64_t id) {
@@ -872,6 +1030,16 @@ extern "C" __declspec(dllexport) unsigned VeilCefPopupsBlocked(uint64_t id) {
 extern "C" __declspec(dllexport) int VeilCefIsPageFullScreen(uint64_t id) {
   const auto state = LookupView(id);
   return state && state->page_fullscreen ? 1 : 0;
+}
+extern "C" __declspec(dllexport) int VeilCefExitPageFullscreen(uint64_t id) {
+  if (!CefCurrentlyOn(TID_UI)) return 0;
+  const auto state = LookupView(id);
+  const auto browser = LookupBrowser(id);
+  if (!state || !browser || state->closing || !state->page_fullscreen ||
+      !browser->GetHost()->IsFullscreen()) return 0;
+  // Explicit user action; the host keeps its own window geometry unchanged.
+  browser->GetHost()->ExitFullscreen(false);
+  return 1;
 }
 extern "C" __declspec(dllexport) const wchar_t* VeilCefSource(uint64_t id) {
   const auto state = LookupView(id);
@@ -1302,7 +1470,7 @@ extern "C" __declspec(dllexport) int VeilCefStartHttpCacheClear(
   const auto host = browser->GetHost();
   const auto context = host->GetRequestContext();
   if (!context || profile_root.empty() ||
-      context->GetCachePath().ToWString() != (std::filesystem::path(profile_root) / L"tab-fixture-cache").wstring())
+      context->GetCachePath().ToWString() != (std::filesystem::path(profile_root) / L"Default").wstring())
     return 0;
   const auto request = std::make_shared<StorageClearRequest>();
   state->storage_clear = request;
@@ -1341,8 +1509,9 @@ extern "C" __declspec(dllexport) unsigned VeilCefLiveViewCount() {
   return static_cast<unsigned>(views.size());
 }
 extern "C" __declspec(dllexport) int VeilCefReadyToClose(uint64_t id) {
+  const auto state = LookupView(id);
   const auto browser = LookupBrowser(id);
-  return !LookupView(id) || (browser && browser->GetHost()->IsReadyToBeClosed());
+  return !state || state->tab_close_ready || (browser && browser->GetHost()->IsReadyToBeClosed());
 }
 extern "C" __declspec(dllexport) void VeilCefPump() { CefDoMessageLoopWork(); }
 extern "C" __declspec(dllexport) int VeilCefTryClose(uint64_t id) {
@@ -1386,9 +1555,10 @@ int RunWinMain(HINSTANCE instance, LPWSTR, int, void* sandbox_info, cef_version_
   tabbed_development_enabled =
       GetEnvironmentVariableW(L"VEIL_CEF_WPF_TABS", tabs_mode, 2) == 1 && tabs_mode[0] == L'1';
   // Never enable persistent storage for the ordinary development host or the
-  // download fixture. The tab runner uses a freshly created synthetic root.
+  // download fixture. The tab runner uses a fresh synthetic root and CEF's
+  // global request context stores its profile in the Default child directory.
   if (fixture_enabled && tabbed_development_enabled)
-    CefString(&settings.cache_path) = (profile / L"tab-fixture-cache").wstring();
+    CefString(&settings.cache_path) = profile.wstring();
   if (fixture_enabled)
     app = new FixtureApp();
   if (!CefInitialize(args, settings, app, sandbox_info)) {

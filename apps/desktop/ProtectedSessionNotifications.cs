@@ -21,7 +21,7 @@ internal sealed class ProtectedSessionNotifications : IDisposable
     private int lockRequested;
     internal bool LockRequested => System.Threading.Volatile.Read(ref lockRequested) != 0;
 
-#if VEIL_CEF_PREFLIGHT_ONLY
+#if VEIL_CEF_PREFLIGHT_ONLY || VEIL_CEF_RECOVERY_OWNER_VM
     // A stopped independent notification pump must fail closed.
     internal void MarkUnavailable() => System.Threading.Interlocked.Exchange(ref lockRequested, 1);
 #endif

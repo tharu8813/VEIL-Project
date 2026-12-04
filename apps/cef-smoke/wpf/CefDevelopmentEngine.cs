@@ -30,12 +30,27 @@ internal sealed class CefDevelopmentEngine : IBrowserEngine
         return Task.CompletedTask;
     }
 
+    internal int TrackedViewCount
+    {
+        get
+        {
+            dispatcher.VerifyAccess();
+            return views.Count;
+        }
+    }
+
+    internal void ReapReleasedViews()
+    {
+        dispatcher.VerifyAccess();
+        // Keep native callback delegates rooted until OnBeforeClose. An
+        // unattached view occupies a reservation until explicitly disposed.
+        views.RemoveAll(static view => view.IsSlotReleased);
+    }
+
     public IBrowserEngineView CreateView(string? privateProfileName = null)
     {
         dispatcher.VerifyAccess();
-        // Disposed reservations are reusable only after native OnBeforeClose.
-        // Unattached views also occupy a slot until explicitly disposed.
-        views.RemoveAll(view => view.IsSlotReleased);
+        ReapReleasedViews();
         if (!IsReady || privateProfileName is not null || views.Count >= CefNative.VeilCefViewLimit() ||
             CefNative.VeilCefLiveViewCount() >= CefNative.VeilCefViewLimit())
             throw new InvalidOperationException("The CEF development view limit or profile restriction was reached.");
@@ -43,6 +58,13 @@ internal sealed class CefDevelopmentEngine : IBrowserEngine
         views.Add(view);
         return view;
     }
+}
+
+internal enum CefDevelopmentShortcut
+{
+    Address = 1, NewTab = 2, CloseTab = 3, NextTab = 4, PreviousTab = 5,
+    Reload = 6, Back = 7, Forward = 8, Escape = 9, Find = 10, Fullscreen = 11,
+    NewWindow = 12, CloseWindow = 13
 }
 
 internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngineSiteDataReader, IEngineSiteDataWriter, IEngineSiteDataCapabilities
@@ -77,10 +99,25 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
     internal bool IsSlotReleased => disposed && NativeHandle == 0 &&
         (retiredHandle == 0 || CefNative.VeilCefClosed(retiredHandle) != 0);
     internal ulong NativeHandle { get; private set; }
+
+    // Read-only observation of the existing WPF wrapper HWND and its parent.
+    internal bool HasObservedWindowParent(ulong id, nint child, Window expectedWindow)
+    {
+        Dispatcher.VerifyAccess();
+        nint parent = new WindowInteropHelper(expectedWindow).Handle;
+        return !disposed && id != 0 && child != 0 && parent != 0 &&
+            NativeHandle == id && hwnd == child && Handle == child &&
+            CefNative.VeilCefClosed(id) == 0 &&
+            CefNative.IsWindow(child) && CefNative.IsWindow(parent) &&
+            CefNative.GetParent(child) == parent &&
+            PresentationSource.FromVisual(this) is HwndSource source && source.Handle == parent;
+    }
     private readonly CefNative.BeforeBrowse onStarting;
     private readonly CefNative.NavigationComplete onCompleted;
     private readonly CefNative.PageStateChanged onPageStateChanged;
     private readonly CefNative.RenderProcessFailed onRenderProcessFailed;
+    private readonly CefNative.BrowserShortcut onBrowserShortcut;
+    internal Func<CefDevelopmentShortcut, bool>? BrowserShortcutRequested { get; set; }
     public event EventHandler<EngineProcessFailedEventArgs>? ProcessFailed;
     // Native CEF denies popups until multi-view adoption and web-requested close are supported.
     public event Func<EngineNewWindowRequest, Task>? NewWindowRequested { add { } remove { } }
@@ -88,8 +125,29 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
     public event EventHandler? FullScreenChanged;
     public bool? IsPageFullScreen => hwnd == 0 || CefNative.VeilCefClosed(NativeHandle) != 0
         ? null : CefNative.VeilCefIsPageFullScreen(NativeHandle) != 0;
-    // Native fullscreen-exit behavior is not yet verified; never inject arbitrary script.
-    public Task<bool> TryExitPageFullScreenAsync() => Task.FromResult(false);
+    private bool fullscreenExitPending;
+    public async Task<bool> TryExitPageFullScreenAsync()
+    {
+        Dispatcher.VerifyAccess();
+        if (disposed || fullscreenExitPending || IsPageFullScreen != true) return false;
+        RequireView();
+        ulong id = NativeHandle, epoch = loginContextEpoch;
+        fullscreenExitPending = true;
+        try
+        {
+            if (CefNative.VeilCefExitPageFullscreen(id) == 0) return false;
+            var deadline = System.Diagnostics.Stopwatch.StartNew();
+            while (!disposed && NativeHandle == id && loginContextEpoch == epoch &&
+                   CefNative.VeilCefClosed(id) == 0)
+            {
+                if (IsPageFullScreen == false) return true;
+                if (deadline.Elapsed > TimeSpan.FromSeconds(3)) return false;
+                await Task.Delay(10);
+            }
+            return false;
+        }
+        finally { fullscreenExitPending = false; }
+    }
     public event EventHandler? SourceChanged;
     public event EventHandler? TitleChanged;
     public event EventHandler? HistoryChanged;
@@ -113,9 +171,16 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
 
     internal CefDevelopmentView()
     {
+        onBrowserShortcut = (id, command) =>
+        {
+            if (!Dispatcher.CheckAccess() || disposed || hwnd == 0 || id == 0 || NativeHandle != id ||
+                !Enum.IsDefined(typeof(CefDevelopmentShortcut), command)) return 0;
+            try { return BrowserShortcutRequested?.Invoke((CefDevelopmentShortcut)command) == true ? 1 : 0; }
+            catch (Exception) { return 0; }
+        };
         onRenderProcessFailed = code =>
         {
-            if (hwnd == 0) return;
+            if (disposed || hwnd == 0) return;
             InvalidateFixtureLoginContext();
             try
             {
@@ -128,7 +193,7 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
         };
         onPageStateChanged = kind =>
         {
-            if (hwnd == 0) return;
+            if (disposed || hwnd == 0) return;
             try
             {
                 switch (kind)
@@ -146,6 +211,7 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
         };
         onStarting = (url, id, redirect) =>
         {
+            if (disposed) return 1;
             InvalidateFixtureLoginContext();
             var callback = NavigationStarting;
             if (callback is null) return 1;
@@ -162,6 +228,7 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
         };
         onCompleted = (id, success, canceled, code) =>
         {
+            if (disposed) return;
             try
             {
                 NavigationCompleted?.Invoke(this,
@@ -500,10 +567,15 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
     public bool CanGoForward => hwnd != 0 && CefNative.VeilCefCanGoForward(NativeHandle) != 0;
     public double ZoomFactor
     {
-        get => Math.Pow(1.2, CefNative.VeilCefZoomLevel(NativeHandle));
+        get
+        {
+            RequireView();
+            return Math.Pow(1.2, CefNative.VeilCefZoomLevel(NativeHandle));
+        }
         set
         {
-            if (!double.IsFinite(value) || value <= 0) throw new ArgumentOutOfRangeException(nameof(value));
+            if (!double.IsFinite(value) || value < 0.5 || value > 3.0)
+                throw new ArgumentOutOfRangeException(nameof(value));
             RequireView();
             CefNative.VeilCefSetZoomLevel(NativeHandle, Math.Log(value, 1.2));
         }
@@ -527,9 +599,9 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
     }
 
     public void ShowInternalHtml(string trustedHostHtml) => throw new NotSupportedException();
-    public void GoBack() { InvalidateFixtureLoginContext(); CefNative.VeilCefGoBack(NativeHandle); }
-    public void GoForward() { InvalidateFixtureLoginContext(); CefNative.VeilCefGoForward(NativeHandle); }
-    public void Reload() { InvalidateFixtureLoginContext(); CefNative.VeilCefReload(NativeHandle); }
+    public void GoBack() { RequireView(); InvalidateFixtureLoginContext(); CefNative.VeilCefGoBack(NativeHandle); }
+    public void GoForward() { RequireView(); InvalidateFixtureLoginContext(); CefNative.VeilCefGoForward(NativeHandle); }
+    public void Reload() { RequireView(); InvalidateFixtureLoginContext(); CefNative.VeilCefReload(NativeHandle); }
     public Task ReloadIgnoringCacheAsync()
     {
         RequireView();
@@ -538,13 +610,44 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
         return Task.CompletedTask;
     }
 
-    // Native find callbacks and request lifetime have not yet been verified.
-    public Task<bool?> FindTextAsync(string query, bool backwards) => Task.FromResult<bool?>(null);
-    public void Stop() { InvalidateFixtureLoginContext(); CefNative.VeilCefStop(NativeHandle); }
+    private bool findInProgress;
+    // Fixture-only fresh search. A missing/expired result is unknown, not "no match".
+    public async Task<bool?> FindTextAsync(string query, bool backwards)
+    {
+        Dispatcher.VerifyAccess();
+        if (findInProgress || string.IsNullOrWhiteSpace(query) || query.Length > 256 ||
+            query.Contains('\0')) return null;
+        RequireView();
+        ulong id = NativeHandle, epoch = loginContextEpoch;
+        findInProgress = true;
+        ulong ticket = 0;
+        try
+        {
+            ticket = CefNative.VeilCefStartFind(id, query, backwards ? 1 : 0);
+            if (ticket == 0) return null;
+            var deadline = System.Diagnostics.Stopwatch.StartNew();
+            while (!disposed && NativeHandle == id && loginContextEpoch == epoch &&
+                   CefNative.VeilCefClosed(id) == 0)
+            {
+                int status = CefNative.VeilCefFindStatus(id, ticket);
+                if (status != 0) return status switch { 1 => true, 2 => false, _ => null };
+                if (deadline.Elapsed > TimeSpan.FromSeconds(3)) return null;
+                await Task.Delay(10);
+            }
+            return null;
+        }
+        finally
+        {
+            if (ticket != 0) CefNative.VeilCefEndFind(id, ticket);
+            findInProgress = false;
+        }
+    }
+    public void Stop() { RequireView(); InvalidateFixtureLoginContext(); CefNative.VeilCefStop(NativeHandle); }
 
     private void RequireView()
     {
-        if (hwnd == 0 || CefNative.VeilCefClosed(NativeHandle) != 0)
+        Dispatcher.VerifyAccess();
+        if (disposed || hwnd == 0 || NativeHandle == 0 || CefNative.VeilCefClosed(NativeHandle) != 0)
             throw new InvalidOperationException("The CEF view is unavailable.");
     }
 
@@ -562,6 +665,12 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
             CefNative.DestroyWindow(hwnd);
             hwnd = 0;
             throw new InvalidOperationException("Cannot create the CEF browser.");
+        }
+        if (BrowserShortcutRequested is not null &&
+            CefNative.VeilCefSetBrowserShortcut(NativeHandle, hwnd, onBrowserShortcut) == 0)
+        {
+            DestroyWindowCore(new HandleRef(this, hwnd));
+            throw new InvalidOperationException("Cannot register CEF browser shortcuts.");
         }
         return new HandleRef(this, hwnd);
     }
@@ -584,8 +693,13 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing)
+        {
+            Dispatcher.VerifyAccess();
+            disposed = true;
+            InvalidateFixtureLoginContext();
+        }
         base.Dispose(disposing);
-        if (disposing) disposed = true;
     }
 }
 
@@ -600,6 +714,10 @@ internal static class CefNative
     [DllImport(Module)]
     internal static extern ulong VeilCefOpen(nint parent, BeforeBrowse starting, NavigationComplete completed,
         PageStateChanged changed, RenderProcessFailed failed);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int BrowserShortcut(ulong id, int command);
+    [DllImport(Module)]
+    internal static extern int VeilCefSetBrowserShortcut(ulong id, nint parent, BrowserShortcut callback);
     [DllImport(Module)] internal static extern void VeilCefDetachCallbacks(ulong id, nint parent);
     [DllImport(Module)] internal static extern void VeilCefResize(ulong id, nint parent);
     [DllImport(Module, CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -609,6 +727,7 @@ internal static class CefNative
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void RenderProcessFailed(int code);
     [DllImport(Module)] internal static extern int VeilCefIsPageFullScreen(ulong id);
+    [DllImport(Module)] internal static extern int VeilCefExitPageFullscreen(ulong id);
     [DllImport(Module)] internal static extern nint VeilCefSource(ulong id);
     [DllImport(Module)] internal static extern nint VeilCefTitle(ulong id);
     [DllImport(Module)] internal static extern nint VeilCefProfile();
@@ -681,6 +800,10 @@ internal static class CefNative
     [DllImport(Module)] internal static extern void VeilCefReload(ulong id);
     [DllImport(Module)] internal static extern void VeilCefReloadIgnoringCache(ulong id);
     [DllImport(Module)] internal static extern void VeilCefStop(ulong id);
+    [DllImport(Module, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern ulong VeilCefStartFind(ulong id, string query, int backwards);
+    [DllImport(Module)] internal static extern int VeilCefFindStatus(ulong id, ulong ticket);
+    [DllImport(Module)] internal static extern void VeilCefEndFind(ulong id, ulong ticket);
     [DllImport(Module)] internal static extern double VeilCefZoomLevel(ulong id);
     [DllImport(Module)] internal static extern void VeilCefSetZoomLevel(ulong id, double level);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -688,4 +811,9 @@ internal static class CefNative
         uint style, int x, int y, int width, int height, nint parent,
         nint menu, nint instance, nint parameter);
     [DllImport("user32.dll")] internal static extern int DestroyWindow(nint hwnd);
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsWindow(nint hwnd);
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern nint GetParent(nint hwnd);
 }

@@ -3,11 +3,6 @@ using System.Text.Json;
 
 namespace Veil.Desktop;
 
-internal sealed record PageEntry(string Title, string Url, DateTimeOffset Visited, Guid? FolderId = null)
-{
-    public override string ToString() => $"{Title}   ·   {Url}";
-}
-
 /// <summary>Tabs of an additional browser window.</summary>
 internal sealed record WindowTabs(List<string> Tabs, int Selected, int PinnedCount = 0);
 internal sealed record ClosedTab(string Url, bool Pinned);
@@ -63,6 +58,103 @@ internal sealed class BrowserData
             data.SitePermissions = null;
         if (!SearchPolicy.IsKnown(data.SearchEngine)) data.SearchEngine = null;
         return data;
+    }
+
+    // CaptureOpenTabs replaces the layout collections; preserve the previous
+    // references and scalar values until the combined library write succeeds.
+    internal bool TryCommitTabLayout(Func<bool> commit)
+    {
+        var previous = (Tabs, Selected, PinnedCount, Windows);
+        bool committed = false;
+        try
+        {
+            committed = commit();
+            return committed;
+        }
+        finally
+        {
+            if (!committed)
+                (Tabs, Selected, PinnedCount, Windows) = previous;
+        }
+    }
+
+    // Search provider and local suggestions are a single preference transaction.
+    // The session supplies authorization and the existing profile writer.
+    internal bool TryCommitSearchSettings(string? engine, bool localSuggestions,
+        Func<bool> authorized, Func<bool> save)
+    {
+        if (!SearchPolicy.IsKnown(engine) || !authorized()) return false;
+        var previous = (SearchEngine, LocalAddressSuggestions);
+        bool committed = false;
+        try
+        {
+            SearchEngine = engine == SearchPolicy.Default ? null : engine;
+            LocalAddressSuggestions = localSuggestions ? null : false;
+            committed = authorized() && save();
+            return committed;
+        }
+        finally
+        {
+            if (!committed)
+                (SearchEngine, LocalAddressSuggestions) = previous;
+        }
+    }
+
+    // Accept a detached copy of the UI draft; never retain a mutable dialog list.
+    internal bool TryCommitSitePermissions(IReadOnlyList<SitePermissionRule> rules,
+        Func<bool> authorized, Func<bool> save)
+    {
+        if (!authorized()) return false;
+        var candidate = rules.ToList();
+        if (!SitePermissionPolicy.ValidRules(candidate)) return false;
+        var previous = SitePermissions;
+        bool committed = false;
+        try
+        {
+            SitePermissions = candidate.Count == 0 ? null : candidate;
+            committed = authorized() && save();
+            return committed;
+        }
+        finally
+        {
+            if (!committed) SitePermissions = previous;
+        }
+    }
+
+    // Persist only the next-start choice; the running session owns its applied network policy.
+    internal bool TryCommitNetworkSettings(NetworkSettings chosen, Func<bool> authorized, Func<bool> save)
+    {
+        if (chosen.Problem is not null || !authorized()) return false;
+        var previous = Network;
+        bool committed = false;
+        try
+        {
+            Network = chosen == NetworkSettings.Standard ? null : chosen;
+            committed = authorized() && save();
+            return committed;
+        }
+        finally
+        {
+            if (!committed) Network = previous;
+        }
+    }
+
+    internal bool TryCommitSecuritySettings(SecuritySettings chosen, Func<bool> authorized, Func<bool> save)
+    {
+        if (!authorized()) return false;
+        var previous = Security;
+        bool committed = false;
+        try
+        {
+            var normalized = chosen with { Recovered = false };
+            Security = normalized == SecuritySettings.Default ? null : normalized;
+            committed = authorized() && save();
+            return committed;
+        }
+        finally
+        {
+            if (!committed) Security = previous;
+        }
     }
 
     internal void Save(string path)

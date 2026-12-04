@@ -8,6 +8,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../../apps/desktop/NetworkPolicy.cs" Link="NetworkPolicy.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefLibraryLifetime.cs" Link="CefLibraryLifetime.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefProtectedLibraryAuthority.cs" Link="CefProtectedLibraryAuthority.cs" />
+    <Compile Include="../../../apps/desktop/CollectionMutation.cs" Link="CollectionMutation.cs" />
+    <Compile Include="../../../apps/desktop/RecoverableFailure.cs" Link="RecoverableFailure.cs" />
     <Compile Include="../../../apps/desktop/VolumeStatus.cs" Link="VolumeStatus.cs" />
     <Compile Include="../../../apps/desktop/Engine/CefPreflightCleanup.cs" Link="CefPreflightCleanup.cs" />
     <Compile Include="../../../apps/desktop/AddressInputPolicy.cs" Link="AddressInputPolicy.cs" />
@@ -20,7 +24,71 @@
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/BrokerLog.cs" Link="BrokerLog.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/ClientIdentity.cs" Link="ClientIdentity.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefChildAdmission.cs" Link="CefChildAdmission.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefBrokerOperationGate.cs" Link="CefBrokerOperationGate.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryGenerationCatalog.cs" Link="CefLibraryGenerationCatalog.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryGenerationChain.cs" Link="CefLibraryGenerationChain.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryGenerationEnvelope.cs" Link="CefLibraryGenerationEnvelope.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryKeyLease.cs" Link="CefLibraryKeyLease.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryAnchorState.cs" Link="CefLibraryAnchorState.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryCommitTransaction.cs" Link="CefLibraryCommitTransaction.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryJournal.cs" Link="CefLibraryRecoveryJournal.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryEvidence.cs" Link="CefLibraryRecoveryEvidence.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationTransactionMatch.cs" Link="CefMigrationTransactionMatch.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibrarySignedRecoveryReview.cs" Link="CefLibrarySignedRecoveryReview.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryApprovalPackage.cs" Link="CefLibraryRecoveryApprovalPackage.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryFinalization.cs" Link="CefLibraryRecoveryFinalization.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryRecoveryReviewExport.cs" Link="CefLibraryRecoveryReviewExport.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryObservation.cs" Link="CefMigrationRecoveryObservation.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationJointRecoveryObservation.cs" Link="CefMigrationJointRecoveryObservation.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationSignedRecoveryDecision.cs" Link="CefMigrationSignedRecoveryDecision.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewSession.cs" Link="CefMigrationRecoveryReviewSession.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryConsumption.cs" Link="CefMigrationRecoveryConsumption.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReconciliation.cs" Link="CefMigrationRecoveryReconciliation.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationCompletionAuthorization.cs" Link="CefMigrationCompletionAuthorization.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationJournalCompletion.cs" Link="CefMigrationJournalCompletion.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryResumeSession.cs" Link="CefMigrationRecoveryResumeSession.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryResumeSigner.cs" Link="CefMigrationRecoveryResumeSigner.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewRequest.cs" Link="CefMigrationRecoveryReviewRequest.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationRecoveryReviewSigner.cs" Link="CefMigrationRecoveryReviewSigner.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceAdmission.cs" Link="CefRecoveryMaintenanceAdmission.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationAdministratorAdmission.cs" Link="CefMigrationAdministratorAdmission.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationPendingProposal.cs" Link="CefMigrationPendingProposal.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationAdministratorReceipt.cs" Link="CefMigrationAdministratorReceipt.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceReply.cs" Link="CefRecoveryMaintenanceReply.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefRecoveryMaintenanceLifetime.cs" Link="CefRecoveryMaintenanceLifetime.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLibraryEnrollmentTransaction.cs" Link="CefLibraryEnrollmentTransaction.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefSessionObservationPolicy.cs" Link="CefSessionObservationPolicy.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefImageDigest.cs" Link="CefImageDigest.cs" />
     <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefPendingChild.cs" Link="CefPendingChild.cs" />
+    <Compile Include="../../../apps/desktop/PageEntry.cs" Link="Contracts/PageEntry.cs" />
+    <Compile Include="../../../apps/desktop/BookmarkPolicy.cs" Link="Contracts/BookmarkPolicy.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationProjection.cs" Link="Contracts/CefLibraryMigrationProjection.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationStore.cs" Link="Contracts/CefLibraryMigrationStore.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationPayload.cs" Link="Contracts/CefLibraryMigrationPayload.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefMigrationBaseline.cs" Link="Contracts/CefMigrationBaseline.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefMigrationBaselineWire.cs" Link="Contracts/CefMigrationBaselineWire.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationBaselineReader.cs" Link="Contracts/CefMigrationBaselineReader.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationJointObservation.cs" Link="Contracts/CefMigrationJointObservation.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewExport.cs" Link="Contracts/CefMigrationReviewExport.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewPublication.cs" Link="Contracts/CefMigrationReviewPublication.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewOrchestration.cs" Link="Contracts/CefMigrationReviewOrchestration.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewSigner.cs" Link="Contracts/CefMigrationReviewSigner.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewWire.cs" Link="Contracts/CefMigrationReviewWire.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewContextWire.cs" Link="Contracts/CefMigrationReviewContextWire.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewCompletion.cs" Link="Contracts/CefMigrationReviewCompletion.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationReviewSessionSlot.cs" Link="Contracts/CefMigrationReviewSessionSlot.cs" />
+    <Compile Include="../../../apps/tools/Veil.MigrationReviewer/ReviewText.cs" Link="Contracts/ReviewText.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefLibraryMigrationPublication.cs" Link="Contracts/CefLibraryMigrationPublication.cs" />
+    <Compile Include="../../../apps/shared/CefMigrationWire.cs" Link="Contracts/CefMigrationWire.cs" />
+    <Compile Include="../../../apps/shared/CefMigrationUrlPolicy.cs" Link="Contracts/CefMigrationUrlPolicy.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationApproval.cs" Link="Contracts/CefMigrationApproval.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationApprovalIssuer.cs" Link="Contracts/CefMigrationApprovalIssuer.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefLegacyMigrationProjection.cs" Link="Contracts/CefLegacyMigrationProjection.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationSignedReview.cs" Link="Contracts/CefMigrationSignedReview.cs" />
+    <Compile Include="../../../apps/shared/CefMigrationMessageExchange.cs" Link="Contracts/CefMigrationMessageExchange.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationWireCommit.cs" Link="Contracts/CefMigrationWireCommit.cs" />
+    <Compile Include="../../../apps/broker/Veil.VolumeBroker/CefMigrationOwnedCommit.cs" Link="Contracts/CefMigrationOwnedCommit.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefMigrationWirePublisher.cs" Link="Contracts/CefMigrationWirePublisher.cs" />
+    <Compile Include="../../../apps/desktop/Engine/CefMigrationAsyncPublisher.cs" Link="Contracts/CefMigrationAsyncPublisher.cs" />
   </ItemGroup>
 </Project>

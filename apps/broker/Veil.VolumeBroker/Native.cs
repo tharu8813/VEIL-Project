@@ -1,3 +1,4 @@
+using System.IO;
 using System.ComponentModel;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -10,6 +11,7 @@ namespace Veil.VolumeBroker;
 
 internal static class Native
 {
+#if !VEIL_CEF_MIGRATION_CLIENT
     private const uint PipeAccessDuplex = 0x3, FirstPipeInstance = 0x00080000, Overlapped = 0x40000000;
     private const uint PipeRejectRemoteClients = 0x8;
     private const uint QueryLimitedInformation = 0x1000, Synchronize = 0x00100000;
@@ -65,6 +67,7 @@ internal static class Native
         catch (Exception error) when (error is not OutOfMemoryException) { return false; }
     }
 
+#endif
     internal static bool SameLiveProcess(SafeProcessHandle first, SafeProcessHandle second)
     {
         try
@@ -79,6 +82,7 @@ internal static class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CompareObjectHandles(SafeProcessHandle first, SafeProcessHandle second);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     // Compare an exited, retained child to the handle still owned by its
     // authenticated parent. Do not reopen a PID or accept a numeric PID.
     internal static bool MatchesExitedNomination(ClientIdentity owner, SafeProcessHandle ownerHandle,
@@ -100,6 +104,7 @@ internal static class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetExitCodeProcess(SafeProcessHandle process, out uint code);
 
+#endif
     internal static ClientIdentity ObserveProcess(SafeProcessHandle process)
     {
         uint pid = GetProcessId(process);
@@ -120,6 +125,7 @@ internal static class Native
         }
     }
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     // Disconnected future launch-binding primitive. The source handle value
     // must come from an authenticated owner's explicit launch nomination,
     // never from the child or an environment variable. No authority is granted.
@@ -260,11 +266,13 @@ internal static class Native
         return new SafeProcessHandle(IntPtr.Zero, ownsHandle: true);
     }
 
+#endif
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetProcessTimes(SafeProcessHandle process, out long created,
         out long exited, out long kernel, out long user);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     // The crash watcher may dispose the handle concurrently after process exit.
     // A closed, signaled, invalid or failed wait never attests a live owner.
     // Only used after the nominated child has passed the production pin.
@@ -338,6 +346,7 @@ internal static class Native
         SafeProcessHandle destination, out IntPtr target, uint access,
         [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
 
+#endif
     internal static bool IsRunning(SafeProcessHandle handle)
     {
         if (handle.IsClosed || handle.IsInvalid) return false;
@@ -348,12 +357,22 @@ internal static class Native
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
+#if VEIL_CEF_RECOVERY_VM
+    internal static string AttachRegisteredImage(string path, string userSid)
+#else
     internal static void AttachRegisteredImage(string path, string userSid)
+#endif
     {
         // Keep the backing file admin-only while the mounted device grants access to the registered user.
         const uint vhdx = 3, attachReadWrite = 0x00020000, permanentLifetime = 4;
         var storage = new VirtualStorageType { DeviceId = vhdx, VendorId = new Guid("EC984AEC-A0F9-47E9-901F-71415A66345B") };
+#if VEIL_CEF_RECOVERY_VM
+        const uint getInfo = 0x00080000;
+        uint result = OpenVirtualDisk(ref storage, path, attachReadWrite | getInfo, 0, IntPtr.Zero, out var disk);
+#else
         uint result = OpenVirtualDisk(ref storage, path, attachReadWrite, 0, IntPtr.Zero, out var disk);
+#endif
         using (disk)
         {
             if (result != 0) throw new Win32Exception((int)result);
@@ -367,6 +386,18 @@ internal static class Native
                 if (result != 0) throw new Win32Exception((int)result);
             }
             finally { LocalFree(descriptor); }
+#if VEIL_CEF_RECOVERY_VM
+            // Query the very handle that performed the native attachment.
+            var device = new StringBuilder(256);
+            uint size = (uint)(device.Capacity * sizeof(char));
+            result = GetVirtualDiskPhysicalPath(disk, ref size, device);
+            if (result != 0) throw new Win32Exception((int)result);
+            if (size == 0 || size > device.Capacity * sizeof(char))
+                throw new InvalidDataException("Invalid virtual disk device path size.");
+            string observed = device.ToString();
+            _ = ParsePhysicalDiskNumber(observed);
+            return observed;
+#endif
         }
     }
 
@@ -385,6 +416,7 @@ internal static class Native
             IsRunning(process);
     }
 
+#endif
     internal static void RequireCanonicalSingleLinkImage(SafeFileHandle file, string path)
     {
         var resolved = new StringBuilder(32768);
@@ -396,6 +428,67 @@ internal static class Native
             info.Links != 1)
             throw new UnauthorizedAccessException("CEF executable is not a canonical single-link file.");
     }
+
+#if VEIL_CEF_RECOVERY_VM || VEIL_CEF_PROFILE_ACCESS_TEST
+    // File ID observation only. A metadata handle permits legitimate VHDX
+    // writes; matching IDs are not proof of unchanged bytes or attachment.
+    internal readonly record struct RegisteredImageIdentity(uint VolumeSerial, ulong FileIndex);
+
+    // Accept only the documented PhysicalDrive decimal device namespace.
+    // No arbitrary path or path-derived fallback is valid.
+    internal static uint ParsePhysicalDiskNumber(string? path)
+    {
+        const string prefix = @"\\.\PhysicalDrive";
+        if (path is null || !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !uint.TryParse(path.AsSpan(prefix.Length), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out uint number) ||
+            !string.Equals(path, prefix + number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid physical disk device path.");
+        return number;
+    }
+
+    internal static void RequirePhysicalDiskMatch(string expected, string? observed, uint? diskNumber)
+    {
+        uint expectedNumber = ParsePhysicalDiskNumber(expected);
+        if (ParsePhysicalDiskNumber(observed) != expectedNumber || diskNumber != expectedNumber)
+            throw new UnauthorizedAccessException("Mounted disk device identity changed.");
+    }
+
+    internal static SafeFileHandle OpenRegisteredImageIdentity(string path)
+    {
+        const uint readAttributes = 0x80, shareReadWrite = 3, openExisting = 3, openReparsePoint = 0x00200000;
+        var handle = OpenIdentityFile(path, readAttributes, shareReadWrite, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
+        try
+        {
+            if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            _ = ObserveRegisteredImageIdentity(handle, path);
+            return handle;
+        }
+        catch { handle.Dispose(); throw; }
+    }
+
+    internal static RegisteredImageIdentity ObserveRegisteredImageIdentity(SafeFileHandle handle, string path)
+    {
+        RequireCanonicalSingleLinkImage(handle, path);
+        if (!GetFileInformationByHandle(handle, out var info))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        ulong index = ((ulong)info.IndexHigh << 32) | info.IndexLow;
+        if (index == 0) throw new UnauthorizedAccessException("Registered image file ID unavailable.");
+        return new(info.VolumeSerial, index);
+    }
+
+    internal static void RequireRegisteredImageIdentity(string path, RegisteredImageIdentity expected)
+    {
+        using var current = OpenRegisteredImageIdentity(path);
+        if (ObserveRegisteredImageIdentity(current, path) != expected)
+            throw new UnauthorizedAccessException("Registered image identity changed.");
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle OpenIdentityFile(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+#endif
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ImageFileInformation
@@ -415,6 +508,7 @@ internal static class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ImageFileInformation info);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     internal static bool MatchesSha256(string path, string expected)
     {
         try
@@ -461,6 +555,11 @@ internal static class Native
     private static extern uint OpenVirtualDisk(ref VirtualStorageType storage, string path, uint access,
         uint flags, IntPtr parameters, out SafeFileHandle disk);
 
+#if VEIL_CEF_RECOVERY_VM
+    [DllImport("virtdisk.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint GetVirtualDiskPhysicalPath(SafeFileHandle disk, ref uint pathSizeInBytes, StringBuilder path);
+#endif
+
     [DllImport("virtdisk.dll")]
     private static extern uint AttachVirtualDisk(SafeFileHandle disk, IntPtr securityDescriptor, uint flags,
         uint providerFlags, ref AttachVirtualDiskParameters parameters, IntPtr overlapped);
@@ -494,6 +593,7 @@ internal static class Native
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeClientSessionId(SafePipeHandle pipe, out uint session);
 
+#endif
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool ProcessIdToSessionId(uint pid, out uint session);
 
@@ -506,6 +606,8 @@ internal static class Native
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
 
+#if !VEIL_CEF_MIGRATION_CLIENT
     [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]
     private static extern int WinVerifyTrust(IntPtr window, ref Guid action, ref WinTrustData data);
+#endif
 }

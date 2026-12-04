@@ -5,13 +5,37 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PlatformTarget>x64</PlatformTarget>
+    <DefineConstants>$(DefineConstants);VEIL_CEF_BROKER</DefineConstants>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'CefDiagnostic'">
+    <DefineConstants>$(DefineConstants);VEIL_CEF_DIAGNOSTIC_IPC</DefineConstants>
+    <Product>VEIL CEF Broker Diagnostic Only</Product>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'CefRecoveryVm'">
+    <DefineConstants>$(DefineConstants);VEIL_CEF_RECOVERY_VM</DefineConstants>
+    <Product>VEIL CEF Recovery VM Validation Only</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Veil.MigrationReviewer" />
+  </ItemGroup>
   <ItemGroup>
     <Compile Include="../../shared/AdminOnlyFile.cs" Link="Shared/AdminOnlyFile.cs" />
+    <Compile Include="../../shared/CefMigrationWire.cs" Link="Shared/CefMigrationWire.cs" />
+    <Compile Include="../../shared/CefMigrationUrlPolicy.cs" Link="Shared/CefMigrationUrlPolicy.cs" />
+    <Compile Include="../../shared/CefMigrationMessageExchange.cs" Link="Shared/CefMigrationMessageExchange.cs" />
+    <Compile Include="../../desktop/PageEntry.cs" Link="Shared/PageEntry.cs" />
+    <Compile Include="../../desktop/BookmarkPolicy.cs" Link="Shared/BookmarkPolicy.cs" />
+    <Compile Include="../../desktop/Engine/CefLibraryMigrationProjection.cs" Link="Shared/CefLibraryMigrationProjection.cs" />
+    <Compile Include="../../desktop/Engine/CefLibraryMigrationPayload.cs" Link="Shared/CefLibraryMigrationPayload.cs" />
+    <Compile Include="../../desktop/Engine/CefMigrationBaseline.cs" Link="Shared/CefMigrationBaseline.cs" />
+    <Compile Include="../../desktop/Engine/CefMigrationBaselineWire.cs" Link="Shared/CefMigrationBaselineWire.cs" />
     <!-- Same strict registration/retained file checks on both sides of the pipe. -->
     <Compile Include="../../desktop/Engine/CefRuntimeFileLease.cs" Link="Shared/CefRuntimeFileLease.cs" />
     <Compile Include="../../desktop/Engine/CefRuntimeRegistrationLease.cs" Link="Shared/CefRuntimeRegistrationLease.cs" />
+    <Compile Include="../../desktop/Engine/CefContainedProcess.cs" Link="Shared/CefContainedProcess.cs" />
+    <Compile Include="../../desktop/Engine/CefProfileLayout.cs" Link="Shared/CefProfileLayout.cs" />
+    <Compile Include="../../desktop/Engine/CefChildEnvironmentPlan.cs" Link="Shared/CefChildEnvironmentPlan.cs" />
   </ItemGroup>
 </Project>

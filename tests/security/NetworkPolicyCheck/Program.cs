@@ -468,6 +468,38 @@ Check(ambiguousEnvironmentRejected, "Ambiguous unrelated environment accepted");
 Check(!Directory.Exists(layoutRoot), "Child environment plan created a profile");
 Console.WriteLine("PASS: isolated CEF child environment planning without launch or parent mutation");
 
+// Broker planning has no inherited environment input at all. Use
+// synthetic canonical paths; real registered volume and system directory
+// checks are deliberately outside this pure fixture.
+string systemRoot = Path.Combine(Path.GetTempPath(), "veil-synthetic-system-" + Guid.NewGuid().ToString("N"));
+var brokerCefEnvironment = CefChildEnvironmentPlan.BuildBrokerProtected(layoutRoot, systemRoot);
+Check(brokerCefEnvironment.Count == 7 &&
+    brokerCefEnvironment["SystemRoot"] == systemRoot &&
+    brokerCefEnvironment["WINDIR"] == systemRoot &&
+    brokerCefEnvironment["TEMP"] == cefLayout.Scratch &&
+    brokerCefEnvironment["TMP"] == cefLayout.Scratch &&
+    brokerCefEnvironment[CefChildEnvironmentPlan.RootKey] == cefLayout.EngineRoot &&
+    brokerCefEnvironment[CefChildEnvironmentPlan.CacheKey] == cefLayout.Cache &&
+    brokerCefEnvironment[CefChildEnvironmentPlan.LogKey] == cefLayout.LogFile,
+    "Broker CEF environment allowlist mismatch");
+foreach (string unexpected in new[] { "PATH", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "CHROME_LOG_FILE", "VEIL_CEF_WPF_TEST_URL", "DOTNET_STARTUP_HOOKS", "COR_ENABLE_PROFILING" })
+    Check(!brokerCefEnvironment.ContainsKey(unexpected), "Broker CEF inherited an unapproved variable");
+foreach (string bad in new[] { "relative-profile", Path.GetPathRoot(layoutRoot)!,
+    Path.Combine(layoutRoot, "..", "other"), layoutRoot + Path.DirectorySeparatorChar,
+    Path.Combine(layoutRoot, "stream:alternate"), Path.Combine(layoutRoot, "trailing."),
+    Path.Combine(layoutRoot, "trailing "), @"\\server\share\profile", systemRoot,
+    Path.Combine(systemRoot, "profile") })
+{
+    bool rejected = false;
+    try { _ = CefChildEnvironmentPlan.BuildBrokerProtected(bad, systemRoot); }
+    catch (ArgumentException) { rejected = true; }
+    Check(rejected, "Broker CEF environment accepted an ambiguous or overlapping directory");
+}
+Check(!Directory.Exists(layoutRoot) && !Directory.Exists(systemRoot),
+    "Broker environment planning created a directory");
+Console.WriteLine("PASS: broker CEF explicit protected environment allowlist and path refusal (planning only)");
+
 // Pure child admission model; no OS process, credential or volume access.
 var ownerIdentity = new Veil.VolumeBroker.ClientIdentity(100, 1, "S-1-synthetic", "owner.exe", 1000);
 var childIdentity = new Veil.VolumeBroker.ClientIdentity(101, 1, "S-1-synthetic", "child.exe", 2000);
@@ -519,6 +551,7 @@ foreach (var invalidChild in new[] {
     Check(rejected, "invalid child binding accepted");
 }
 Console.WriteLine("PASS: CEF child one-shot admission policy, generation, expiry, revocation and identity");
+CefSessionObservationTests.Run();
 
 // Pure digest pin tests use synthetic bytes, not real signed executables.
 byte[] syntheticImage = [0, 1, 2, 3, 4, 255];
@@ -643,6 +676,721 @@ CheckCleanup(true, [openVolume, lockedVolume, lockedVolume], false, 1, 1);
 CheckCleanup(true, [openVolume], false, 1, 0, refuseLock: true);
 CheckCleanup(true, [openVolume, lockedVolume], false, 1, 1, refuseDetach: true);
 Console.WriteLine("PASS: exact-volume preflight cleanup, command refusal and detach observation");
+
+// No real profile, engine or filesystem authority is available to this test.
+{
+    var entries = new List<string> { "original" };
+    bool live = true;
+    int writes = 0, probes = 0;
+    bool Write() { writes++; return true; }
+    var lifetime = new CefLibraryLifetime(() => { probes++; return live; });
+    Check(!lifetime.TryCommit(entries, () => false, entries.Clear, () => true, Write) &&
+        !lifetime.IsRevoked && entries.SequenceEqual(["original"]) && writes == 0,
+        "request denial is not session revocation");
+    Check(lifetime.TryCommit(entries, () => true, () => entries.Add("second"), () => true, Write) &&
+        entries.SequenceEqual(["original", "second"]) && writes == 1, "live edit commits");
+    bool foreignAccepted = true;
+    int before = probes;
+    var worker = new Thread(() => foreignAccepted = lifetime.TryCommit(entries, () => true,
+        entries.Clear, () => true, Write));
+    worker.Start();
+    worker.Join();
+    Check(!foreignAccepted && probes == before && writes == 1, "foreign thread cannot edit or probe");
+    bool nestedAccepted = true;
+    Check(lifetime.TryCommit(entries, () => true, () =>
+    {
+        nestedAccepted = lifetime.TryCommit(entries, () => true, entries.Clear, () => true, Write);
+    }, () => true, Write) && !nestedAccepted && entries.Count == 2 && writes == 2,
+        "nested edit cannot enter");
+    Check(!lifetime.TryCommit(entries, () => true, () => { entries.Clear(); live = false; }, () => true, Write) &&
+        lifetime.IsRevoked && entries.SequenceEqual(["original", "second"]) && writes == 2,
+        "session loss rolls back and prevents publication");
+    live = true;
+    Check(!lifetime.TryCommit(entries, () => true, entries.Clear, () => true, Write) && writes == 2,
+        "revoked lifetime cannot be reactivated");
+    var lockDuringValidation = new CefLibraryLifetime(() => true);
+    Check(!lockDuringValidation.TryCommit(entries, () => true, entries.Clear, () =>
+    {
+        lockDuringValidation.Revoke();
+        return true;
+    }, Write) && entries.Count == 2 && writes == 2, "lock notification prevents save");
+    int checksBeforeWrite = 0;
+    var lostBeforeWrite = new CefLibraryLifetime(() => ++checksBeforeWrite < 3);
+    Check(!lostBeforeWrite.TryCommit(entries, () => true, entries.Clear, () => true, Write) &&
+        lostBeforeWrite.IsRevoked && entries.Count == 2 && writes == 2,
+        "authority rechecked at writer entry");
+    var failedProbe = new CefLibraryLifetime(() => throw new IOException("synthetic lost authority"));
+    Check(!failedProbe.TryCommit(entries, () => true, entries.Clear, () => true, Write) &&
+        failedProbe.IsRevoked && entries.Count == 2 && writes == 2, "failed lifetime probe is terminal");
+    Console.WriteLine("PASS: CEF library lifetime revocation, thread ownership, rollback and writer entry");
+}
+
+// Prospective protected-library binding: fake observations only, no actual broker or files.
+{
+    var generation = new object();
+    var runtimeLease = new object();
+    var profileLease = new object();
+    var volume = new VolumeStatus("synthetic-volume", true, true, true, false, true);
+    var baseline = new CefLibraryAuthorityObservation(generation, runtimeLease, profileLease,
+        volume, true, true, true, true, false);
+    CefLibraryAuthorityObservation? current = baseline;
+    var entries = new List<string> { "original" };
+    int writes = 0;
+    bool Write() { writes++; return true; }
+    CefProtectedLibraryAuthority New() => new(generation, runtimeLease, profileLease, volume.VolumeGuid, () => current);
+    var valid = New();
+    Check(valid.TryCommit(entries, () => true, () => entries.Add("second"), () => true, Write) &&
+        entries.SequenceEqual(["original", "second"]) && writes == 1, "matching protected authority model commits");
+    foreach (var invalid in new CefLibraryAuthorityObservation?[] {
+        null,
+        baseline with { Generation = new object() },
+        baseline with { RuntimeLease = new object() },
+        baseline with { ProfileLease = new object() },
+        baseline with { AuthenticatedOwner = false },
+        baseline with { RuntimeAdmitted = false },
+        baseline with { ProfileLeaseCurrent = false },
+        baseline with { RuntimeLeaseCurrent = false },
+        baseline with { LockRequested = true },
+        baseline with { Volume = null },
+        baseline with { Volume = volume with { VolumeGuid = "different-volume" } },
+        baseline with { Volume = volume with { FullyEncrypted = false } },
+        baseline with { Volume = volume with { ProtectionOn = false } },
+        baseline with { Volume = volume with { Unlocked = false } },
+        baseline with { Volume = volume with { ProtectorPresent = false } }
+    })
+    {
+        current = invalid;
+        var before = New();
+        bool changed = false;
+        Check(!before.TryCommit(entries, () => true, () => { changed = true; entries.Clear(); }, () => true, Write) &&
+            before.IsRevoked && !changed && writes == 1, "invalid authority rejected before mutation");
+        current = baseline;
+        Check(!before.TryCommit(entries, () => true, entries.Clear, () => true, Write),
+            "retired authority cannot be reused after recovery");
+        var after = New();
+        Check(!after.TryCommit(entries, () => true, () => { entries.Clear(); current = invalid; }, () => true, Write) &&
+            after.IsRevoked && entries.SequenceEqual(["original", "second"]) && writes == 1,
+            "authority change after mutation rolls back without write");
+        current = baseline;
+        Check(!after.TryCommit(entries, () => true, entries.Clear, () => true, Write),
+            "replaced generation or recovered volume cannot resurrect old edit lifetime");
+    }
+    int probes = 0;
+    var writerEntry = new CefProtectedLibraryAuthority(generation, runtimeLease, profileLease,
+        volume.VolumeGuid, () => ++probes < 3 ? baseline : baseline with { LockRequested = true });
+    Check(!writerEntry.TryCommit(entries, () => true, entries.Clear, () => true, Write) &&
+        writerEntry.IsRevoked && entries.Count == 2 && writes == 1, "lock at writer entry prevents publication");
+    var failed = new CefProtectedLibraryAuthority(generation, runtimeLease, profileLease,
+        volume.VolumeGuid, () => throw new IOException("synthetic broker unavailable"));
+    Check(!failed.TryCommit(entries, () => true, entries.Clear, () => true, Write) && failed.IsRevoked,
+        "failed authority observation retires binding");
+    valid.Revoke();
+    Check(!valid.TryCommit(entries, () => true, entries.Clear, () => true, Write) &&
+        valid.IsRevoked && entries.Count == 2 && writes == 1, "explicit revocation prevents further writes");
+    Console.WriteLine("PASS: prospective protected CEF library authority binding and revocation (synthetic)");
+}
+
+// Exercise the staging/commit boundary with real files containing synthetic
+// data in a disposable test directory. Never use a product or protected path.
+{
+    string publicationLab = Path.Combine(Path.GetTempPath(), "veil-library-publication-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(publicationLab);
+    try
+    {
+        string destination = Path.Combine(publicationLab, "fixture.json");
+        var entries = new List<string> { "original" };
+        File.WriteAllText(destination, System.Text.Json.JsonSerializer.Serialize(entries));
+        string original = File.ReadAllText(destination);
+        var generation = new object();
+        var runtimeLease = new object();
+        var profileLease = new object();
+        var volume = new VolumeStatus("synthetic-volume", true, true, true, false, true);
+        var baseline = new CefLibraryAuthorityObservation(generation, runtimeLease, profileLease,
+            volume, true, true, true, true, false);
+        CefLibraryAuthorityObservation current = baseline;
+        CefProtectedLibraryAuthority New() => new(generation, runtimeLease, profileLease, volume.VolumeGuid, () => current);
+        int publishes = 0, discards = 0;
+        string staged = Path.Combine(publicationLab, "fixture.stage");
+        bool owned = false;
+        void Stage()
+        {
+            using var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            owned = true;
+            System.Text.Json.JsonSerializer.Serialize(stream, entries);
+            stream.Flush(flushToDisk: true);
+        }
+        bool Publish()
+        {
+            File.Move(staged, destination, overwrite: true);
+            owned = false;
+            publishes++;
+            return true;
+        }
+        void Discard()
+        {
+            discards++;
+            if (owned) { File.Delete(staged); owned = false; }
+        }
+        bool Edit(CefProtectedLibraryAuthority authority, Action stage, Func<bool> publish,
+            Action discard, Func<bool>? authorized = null) =>
+            authority.TryCommitStaged(entries, authorized ?? (() => true), () => entries.Add("new"),
+                () => entries.Count <= 2, stage, publish, discard);
+        void Unchanged(string message) => Check(File.ReadAllText(destination) == original &&
+            entries.SequenceEqual(["original"]) && publishes == 0 && !owned, message);
+
+        var locked = New();
+        Check(!Edit(locked, () => { Stage(); current = baseline with { LockRequested = true }; }, Publish, Discard) &&
+            locked.IsRevoked && discards == 1 && !File.Exists(staged), "lock after staging discards owned candidate");
+        Unchanged("lock preserves committed bytes and memory");
+        current = baseline;
+        var replaced = New();
+        Check(!Edit(replaced, () => { Stage(); current = baseline with { RuntimeLease = new object() }; }, Publish, Discard) &&
+            replaced.IsRevoked && discards == 2 && !File.Exists(staged), "changed runtime lease prevents publication");
+        Unchanged("changed lease preserves committed bytes and memory");
+        current = baseline;
+        var failedStage = New();
+        Check(!Edit(failedStage, () => { Stage(); throw new IOException("synthetic stage failure"); }, Publish, Discard) &&
+            discards == 3 && !File.Exists(staged), "partial staging failure removes owned file");
+        Unchanged("stage failure preserves committed bytes and memory");
+        var refusedPublish = New();
+        Check(!Edit(refusedPublish, Stage, () => false, Discard) && discards == 4 && !File.Exists(staged),
+            "publication refusal discards staged data");
+        Unchanged("publication refusal preserves committed bytes and memory");
+        var failedPublish = New();
+        Check(!Edit(failedPublish, Stage, () => throw new IOException("synthetic publish failure"), Discard) &&
+            discards == 5 && !File.Exists(staged), "publication exception discards staged data");
+        Unchanged("publication exception preserves committed bytes and memory");
+        File.WriteAllText(staged, "unowned");
+        Check(!Edit(New(), Stage, Publish, Discard) && File.ReadAllText(staged) == "unowned" &&
+            discards == 6, "create-new collision never deletes unowned staging file");
+        Unchanged("staging collision preserves committed bytes and memory");
+        File.Delete(staged);
+        bool requestCurrent = true;
+        var denied = New();
+        Check(!Edit(denied, () => { Stage(); requestCurrent = false; }, Publish, Discard, () => requestCurrent) &&
+            !denied.IsRevoked && discards == 7 && !File.Exists(staged), "request revoked after staging is not session loss");
+        Unchanged("request denial preserves committed bytes and memory");
+        var cleanupFailed = New();
+        Check(!Edit(cleanupFailed, Stage, () => false, () => throw new IOException("synthetic cleanup failure")) &&
+            cleanupFailed.IsRevoked && owned && File.Exists(staged) && File.ReadAllText(destination) == original &&
+            entries.SequenceEqual(["original"]), "unconfirmed cleanup retires authority without claiming deletion");
+        Discard(); // test harness cleanup only
+        Check(!Edit(cleanupFailed, Stage, Publish, Discard) && !File.Exists(staged), "retired authority cannot retry");
+        var success = New();
+        Check(Edit(success, Stage, () =>
+        {
+            bool committed = Publish();
+            success.Revoke(); // revocation after the irreversible replacement
+            return committed;
+        }, Discard) && success.IsRevoked && publishes == 1 && discards == 8 &&
+            !File.Exists(staged) && entries.SequenceEqual(["original", "new"]) &&
+            System.Text.Json.JsonSerializer.Deserialize<string[]>(File.ReadAllText(destination))!.SequenceEqual(entries),
+            "successful replacement remains committed even when authority is revoked afterwards");
+        Check(!Edit(success, Stage, Publish, Discard) && publishes == 1, "post-commit revocation prevents later writes");
+        Console.WriteLine("PASS: staged CEF library publication and rollback with synthetic files");
+    }
+    finally { Directory.Delete(publicationLab, recursive: true); }
+}
+
+// Exercise the same gate used by the actual broker lock/revocation paths.
+{
+    var gate = new Veil.VolumeBroker.CefBrokerOperationGate();
+    var generation = new object();
+    object? currentGeneration = generation;
+    int publishes = 0, observations = 0;
+    bool Current() { observations++; return ReferenceEquals(generation, currentGeneration); }
+    bool Publish() { publishes++; return true; }
+
+    await gate.WaitAsync();
+    try
+    {
+        var waiting = gate.TryPublishAsync(Current, Publish);
+        Check(!waiting.IsCompleted && observations == 0 && publishes == 0,
+            "publication cannot observe or replace while lock owns broker gate");
+        currentGeneration = null; // revoke under broker serialization
+        gate.Release();
+        try
+        {
+            Check(!await waiting.WaitAsync(TimeSpan.FromSeconds(5)) && observations == 1 && publishes == 0,
+                "lock first refuses queued publication");
+        }
+        finally { await gate.WaitAsync(); }
+    }
+    finally { gate.Release(); }
+
+    currentGeneration = new object();
+    Check(!await gate.TryPublishAsync(Current, Publish) && publishes == 0,
+        "fresh unlock does not authorize old generation");
+    currentGeneration = generation;
+    using (var cancel = new CancellationTokenSource())
+    {
+        await gate.WaitAsync();
+        try
+        {
+            var waiting = gate.TryPublishAsync(Current, Publish, cancel.Token);
+            cancel.Cancel();
+            Check(!await waiting.WaitAsync(TimeSpan.FromSeconds(5)) && publishes == 0,
+                "cancelled waiter never enters publication");
+            using var secondCancel = new CancellationTokenSource();
+            var second = gate.TryPublishAsync(Current, Publish, secondCancel.Token);
+            Check(!second.IsCompleted, "cancelled waiter did not release another operation's gate");
+            secondCancel.Cancel();
+            Check(!await second.WaitAsync(TimeSpan.FromSeconds(5)), "second cancelled waiter refused");
+        }
+        finally { gate.Release(); }
+    }
+    using (var cancel = new CancellationTokenSource())
+    {
+        Check(!await gate.TryPublishAsync(() => { cancel.Cancel(); return true; }, Publish, cancel.Token) &&
+            publishes == 0, "cancel during observation prevents replacement");
+    }
+    bool threw = false;
+    try { await gate.TryPublishAsync(Current, () => throw new IOException("synthetic replace failure")); }
+    catch (IOException) { threw = true; }
+    Check(threw && publishes == 0, "publication exception propagates");
+    Check(!await gate.TryPublishAsync(Current, () => false), "publication refusal propagates");
+
+    // Real overlap: publication has entered the serialized section before
+    // the lock waiter. No delay-based scheduling assumptions.
+    using (var entered = new ManualResetEventSlim())
+    using (var finish = new ManualResetEventSlim())
+    using (var cancel = new CancellationTokenSource())
+    {
+        var publishing = Task.Run(() => gate.TryPublishAsync(Current, () =>
+        {
+            entered.Set();
+            if (!finish.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("synthetic publisher stalled");
+            return Publish();
+        }, cancel.Token));
+        Task? locking = null;
+        try
+        {
+            Check(entered.Wait(TimeSpan.FromSeconds(5)), "publisher entered");
+            locking = gate.WaitAsync();
+            Check(!locking.IsCompleted, "lock waits for irreversible publication");
+            cancel.Cancel(); // after entry into publisher: cannot undo its result
+        }
+        finally { finish.Set(); }
+        try
+        {
+            Check(await publishing.WaitAsync(TimeSpan.FromSeconds(5)) && publishes == 1,
+                "committed publication survives cancellation after entry");
+        }
+        finally
+        {
+            if (locking is not null)
+            {
+                await locking.WaitAsync(TimeSpan.FromSeconds(5));
+                try { currentGeneration = null; }
+                finally { gate.Release(); }
+            }
+        }
+    }
+    Check(!await gate.TryPublishAsync(Current, Publish) && publishes == 1,
+        "lock after publication prevents further writes");
+    Console.WriteLine("PASS: broker operation gate serializes prospective publication and lock");
+}
+
+// The namespace is strict and bounded, independent of enumeration order.
+{
+    string N(int n, bool staged = false) => Veil.VolumeBroker.CefLibraryGenerationCatalog.Name(n, staged);
+    Veil.VolumeBroker.CefLibraryGenerationSnapshot Inspect(string[] names, int minimum = 0, bool allowEmpty = true) =>
+        Veil.VolumeBroker.CefLibraryGenerationCatalog.Inspect(names, minimum, allowEmpty);
+    void RejectCatalog(string[] names, int minimum = 0, bool allowEmpty = true)
+    {
+        bool refused = false;
+        try { _ = Inspect(names, minimum, allowEmpty); }
+        catch (InvalidDataException) { refused = true; }
+        Check(refused, "invalid generation namespace accepted");
+    }
+    Check(Inspect([]) is { Committed: 0, Pending: null, Next: 1, RecoveryRequired: false },
+        "explicit empty generation initialization");
+    Check(Inspect([N(2), N(1)], 2, false) is { Committed: 2, Pending: null, Next: 3 },
+        "unordered contiguous catalog");
+    Check(Inspect([N(2, true), N(1)], 1, false) is
+        { Committed: 1, Pending: 2, Next: null, RecoveryRequired: true }, "pending stage blocks new append");
+    Check(Inspect([N(1, true)]) is { Committed: 0, Pending: 1, Next: null, RecoveryRequired: true },
+        "first interrupted publication requires recovery");
+    RejectCatalog([], 0, false);
+    RejectCatalog([N(1)], 2);
+    RejectCatalog([N(2)]);
+    RejectCatalog([N(1), N(3)]);
+    RejectCatalog([N(1), N(1)]);
+    RejectCatalog([N(1), N(1, true)]);
+    RejectCatalog([N(2, true)]);
+    RejectCatalog([N(1, true), N(2, true)]);
+    RejectCatalog([N(1), N(3, true)]);
+    foreach (string malformed in new[] { "", "library-state.json", "library-1.json",
+        N(1).ToUpperInvariant(), N(1) + ":alternate", "../" + N(1),
+        "library-00000000000000000000.json", "library-9999999999999999999.json",
+        "library-000000000000000000０1.json", N(1) + " ", "unrelated" })
+        RejectCatalog([malformed]);
+    int limit = Veil.VolumeBroker.CefLibraryGenerationCatalog.MaximumGenerations;
+    string[] full = Enumerable.Range(1, limit).Select(n => N(n)).ToArray();
+    Check(Inspect(full, limit, false) is { Next: null, Pending: null, RecoveryRequired: false },
+        "generation limit does not wrap or prune");
+    RejectCatalog([.. full, N(1, true)]);
+    RejectCatalog([.. full, N(1, true), N(2, true)]);
+    Console.WriteLine("PASS: bounded immutable generation namespace, rollback and pending-stage refusal");
+}
+
+// Authenticated chain is pure data: no real key, disk format or anchor service.
+{
+    var store = Guid.NewGuid();
+    byte[] key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+    byte[] zero = new byte[32];
+    var first = Veil.VolumeBroker.CefLibraryGenerationChain.Seal(store, key, 1, zero, "first"u8);
+    var second = Veil.VolumeBroker.CefLibraryGenerationChain.Seal(store, key, 2, first.Tag, "second"u8);
+    var anchor = new Veil.VolumeBroker.CefLibraryGenerationAnchor(2, second.Tag);
+    var catalog = new Veil.VolumeBroker.CefLibraryGenerationSnapshot(2, null, 3, false);
+    Veil.VolumeBroker.CefLibraryGenerationRecord? Read(int n) => n == 1 ? first : n == 2 ? second : null;
+    Veil.VolumeBroker.CefLibraryChainObservation Verify(Veil.VolumeBroker.CefLibraryGenerationSnapshot c,
+        Veil.VolumeBroker.CefLibraryGenerationAnchor a, Func<int, Veil.VolumeBroker.CefLibraryGenerationRecord?> read) =>
+        Veil.VolumeBroker.CefLibraryGenerationChain.Inspect(store, key, c, a, read);
+    void Reject(Action operation)
+    {
+        bool refused = false;
+        try { operation(); }
+        catch (InvalidDataException) { refused = true; }
+        Check(refused, "invalid library content chain accepted");
+    }
+    Check(Verify(catalog, anchor, Read) is { AuthenticatedThrough: 2, AnchoredThrough: 2, RecoveryRequired: false },
+        "fully anchored chain");
+    Check(Verify(catalog, new(1, first.Tag), Read) is
+        { AuthenticatedThrough: 2, AnchoredThrough: 1, RecoveryRequired: true }, "unanchored suffix requires recovery");
+    Check(Verify(new(2, 3, null, true), anchor, Read) is { RecoveryRequired: true },
+        "pending stage cannot be replayed");
+    Check(Verify(new(0, null, 1, false), new(0, zero), _ => throw new InvalidOperationException()) is
+        { AuthenticatedThrough: 0, RecoveryRequired: false }, "anchored genesis");
+    Reject(() => Verify(new(1, null, 2, false), anchor, Read));
+    Reject(() => Verify(catalog, anchor with { Tag = zero }, Read));
+    Reject(() => Verify(catalog, new(0, first.Tag), Read));
+    Reject(() => Verify(new(2, 3, 3, true), anchor, Read));
+    Reject(() => Verify(catalog, anchor, n => n == 1 ? first : null));
+    Reject(() => Verify(catalog, anchor, n => n == 1 ? second : first));
+    Reject(() => Verify(catalog, anchor, n => n == 1 ? first with { Payload = "altered"u8.ToArray() } : second));
+    Reject(() => Verify(catalog, anchor, n => n == 1 ? first : second with { PreviousTag = zero }));
+    Reject(() => Verify(catalog, anchor, n => n == 1 ? first : second with { Tag = zero }));
+    Reject(() => Verify(catalog, anchor, n => n == 1 ? first with { Payload = [] } : second));
+    Reject(() => Verify(catalog, anchor, n => n == 1 ? first with
+        { Payload = new byte[Veil.VolumeBroker.CefLibraryGenerationChain.MaximumPayloadBytes + 1] } : second));
+    Reject(() => Veil.VolumeBroker.CefLibraryGenerationChain.Inspect(Guid.NewGuid(), key, catalog, anchor, Read));
+    Reject(() => Veil.VolumeBroker.CefLibraryGenerationChain.Inspect(store, new byte[32], catalog, anchor, Read));
+    var fork = Veil.VolumeBroker.CefLibraryGenerationChain.Seal(store, key, 2, first.Tag, "fork"u8);
+    Reject(() => Verify(catalog, anchor, n => n == 1 ? first : fork));
+    byte[] mutable = "detached"u8.ToArray();
+    var sealedCopy = Veil.VolumeBroker.CefLibraryGenerationChain.Seal(store, key, 1, zero, mutable);
+    mutable[0] ^= 1;
+    Check(Encoding.UTF8.GetString(sealedCopy.Payload) == "detached", "seal retained mutable input");
+    Console.WriteLine("PASS: authenticated immutable library chain, rollback anchor and recovery refusal");
+}
+
+// Bounded authenticated JSON envelope, synthetic bytes only.
+{
+    var store = Guid.Parse("11111111-2222-3333-4444-555555555555");
+    byte[] key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+    byte[] zero = new byte[32];
+    var first = Veil.VolumeBroker.CefLibraryGenerationEnvelope.Encode(store, key, 1, zero, "hello"u8);
+    var decoded = Veil.VolumeBroker.CefLibraryGenerationEnvelope.Decode(store, key, 1, zero, first);
+    Check(decoded.Generation == 1 && decoded.Payload.AsSpan().SequenceEqual("hello"u8) &&
+        decoded.PreviousTag.AsSpan().SequenceEqual(zero), "authenticated envelope roundtrip");
+    byte[] second = Veil.VolumeBroker.CefLibraryGenerationEnvelope.Encode(store, key, 2, decoded.Tag, "next"u8);
+    Check(Veil.VolumeBroker.CefLibraryGenerationEnvelope.Decode(store, key, 2, decoded.Tag, second)
+        .Payload.AsSpan().SequenceEqual("next"u8), "linked envelope roundtrip");
+    byte[] repeat = Veil.VolumeBroker.CefLibraryGenerationEnvelope.Encode(store, key, 1, zero, "hello"u8);
+    Check(first.AsSpan().SequenceEqual(repeat), "deterministic envelope");
+    void Reject(Action action)
+    {
+        bool refused = false;
+        try { action(); }
+        catch (InvalidDataException) { refused = true; }
+        Check(refused, "malformed or unauthenticated envelope accepted");
+    }
+    void DecodeBad(byte[] bytes) => Reject(() =>
+        Veil.VolumeBroker.CefLibraryGenerationEnvelope.Decode(store, key, 1, zero, bytes));
+    string json = Encoding.UTF8.GetString(first);
+    foreach (string invalid in new[] {
+        json.Replace("\"version\":1", "\"version\":2", StringComparison.Ordinal),
+        json.Replace("\"version\":1", "\"version\":1,\"version\":1", StringComparison.Ordinal),
+        json.Replace("\"generation\":1", "\"generation\":2", StringComparison.Ordinal),
+        json.Replace("aGVsbG8=", "aGVsbG9=", StringComparison.Ordinal), // same decoded bytes, noncanonical padding bits
+        json.Replace("aGVsbG8=", "aGVsbG8", StringComparison.Ordinal),
+        json.Replace("aGVsbG8=", "YWx0ZXJlZA==", StringComparison.Ordinal),
+        json.Replace("aGVsbG8=", "", StringComparison.Ordinal),
+        json.Replace("\"payload\"", "\"unknown\"", StringComparison.Ordinal),
+        json.Replace("\"payload\"", "\"pay\\u006coad\"", StringComparison.Ordinal),
+        json[..^1] + ",\"extra\":0}", json + "{}", json[..^1] })
+        DecodeBad(Encoding.UTF8.GetBytes(invalid));
+    for (int length = 0; length < first.Length; length++)
+        DecodeBad(first[..length]);
+    DecodeBad(new byte[Veil.VolumeBroker.CefLibraryGenerationEnvelope.MaximumEncodedBytes + 1]);
+    DecodeBad(second);
+    Reject(() => Veil.VolumeBroker.CefLibraryGenerationEnvelope.Decode(Guid.NewGuid(), key, 1, zero, first));
+    Reject(() => Veil.VolumeBroker.CefLibraryGenerationEnvelope.Decode(store, new byte[32], 1, zero, first));
+    Reject(() => Veil.VolumeBroker.CefLibraryGenerationEnvelope.Decode(store, key, 2, zero, second));
+    Reject(() => Veil.VolumeBroker.CefLibraryGenerationEnvelope.Encode(store, key, 1, zero,
+        new byte[Veil.VolumeBroker.CefLibraryGenerationChain.MaximumPayloadBytes + 1]));
+    Console.WriteLine("PASS: authenticated JSON library envelope, strict schema and truncation refusal");
+}
+
+// Key custody tests use synthetic high-entropy-sized input only.
+{
+    var store = Guid.NewGuid();
+    byte[] root = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+    byte[] genesis = new byte[32];
+    bool current = true;
+    void Refused(Action action)
+    {
+        bool refused = false;
+        try { action(); }
+        catch (UnauthorizedAccessException) { refused = true; }
+        Check(refused, "revoked library key operation accepted");
+    }
+    try
+    {
+        Refused(() => Veil.VolumeBroker.CefLibraryKeyLease.Open(store, root, () => false));
+        int openingChecks = 0;
+        Refused(() => Veil.VolumeBroker.CefLibraryKeyLease.Open(store, root, () => ++openingChecks == 1));
+        using var owner = Veil.VolumeBroker.CefLibraryKeyLease.Open(store, root, () => current);
+        using var same = Veil.VolumeBroker.CefLibraryKeyLease.Open(store, root, () => current);
+        using var other = Veil.VolumeBroker.CefLibraryKeyLease.Open(Guid.NewGuid(), root, () => true);
+        byte[] envelope = owner.Encode(1, genesis, "key-custody"u8);
+        Check(same.Decode(1, genesis, envelope).Payload.AsSpan().SequenceEqual("key-custody"u8),
+            "same protected root and store derive same key");
+        bool wrongStore = false;
+        try { _ = other.Decode(1, genesis, envelope); }
+        catch (InvalidDataException) { wrongStore = true; }
+        Check(wrongStore, "other store accepted key envelope");
+        // Compare direct HMAC using the root: the derived key must differ.
+        bool rawRoot = false;
+        try { _ = Veil.VolumeBroker.CefLibraryGenerationEnvelope.Decode(store, root, 1, genesis, envelope); }
+        catch (InvalidDataException) { rawRoot = true; }
+        Check(rawRoot, "library used root key directly");
+        current = false;
+        Refused(() => owner.Encode(2, genesis, "denied"u8));
+        current = true;
+        Check(owner.IsRevoked, "authority loss did not latch");
+        Refused(() => owner.Decode(1, genesis, envelope));
+        same.Dispose();
+        Refused(() => same.Encode(1, genesis, "denied"u8));
+        // Authority fails on the post-crypto check, not just before entry.
+        int checks = 0;
+        using var postEncode = Veil.VolumeBroker.CefLibraryKeyLease.Open(store, root, () => ++checks < 4);
+        Refused(() => postEncode.Encode(1, genesis, "post-check"u8));
+        Check(postEncode.IsRevoked, "post-encode loss did not revoke");
+        checks = 0;
+        using var postDecode = Veil.VolumeBroker.CefLibraryKeyLease.Open(store, root, () => ++checks < 4);
+        Refused(() => postDecode.Decode(1, genesis, envelope));
+        Check(postDecode.IsRevoked, "post-decode loss did not revoke");
+        bool throwAuthority = false;
+        using var broken = Veil.VolumeBroker.CefLibraryKeyLease.Open(store, root,
+            () => throwAuthority ? throw new IOException("synthetic observation") : true);
+        throwAuthority = true;
+        bool observed = false;
+        try { _ = broken.Encode(1, genesis, "denied"u8); }
+        catch (IOException) { observed = true; }
+        Check(observed && broken.IsRevoked, "authority exception did not retire key");
+        throwAuthority = false;
+        Refused(() => broken.Encode(1, genesis, "denied"u8));
+
+        Veil.VolumeBroker.CefLibraryKeyLease? reentrant = null;
+        bool reenter = false;
+        using var guarded = Veil.VolumeBroker.CefLibraryKeyLease.Open(store, root, () =>
+        {
+            if (reenter) Refused(() => reentrant!.Encode(1, genesis, "reentry"u8));
+            return true;
+        });
+        reentrant = guarded;
+        reenter = true;
+        Check(guarded.Encode(1, genesis, "outer"u8).Length > 0, "outer operation failed after refused reentry");
+        guarded.Revoke();
+        Refused(() => guarded.Decode(1, genesis, envelope));
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(envelope);
+    }
+    finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(root); }
+    Console.WriteLine("PASS: library key derivation, authority revocation and typed custody");
+}
+
+// Synthetic independent anchor record and readback classification.
+{
+    var store = Guid.NewGuid();
+    byte[] root = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+    byte[] blob = "synthetic-protected-root"u8.ToArray();
+    bool current = true;
+    void Reject(Action action)
+    {
+        bool refused = false;
+        try { action(); }
+        catch (Exception error) when (error is InvalidDataException or UnauthorizedAccessException) { refused = true; }
+        Check(refused, "invalid anchor transition accepted");
+    }
+    try
+    {
+        var genesis = Veil.VolumeBroker.CefLibraryAnchorState.CreateGenesis(store, blob);
+        genesis.RequireRoot(store, blob);
+        Check(genesis.Generation == 0 && genesis.StoreId == store &&
+            genesis.CopyAnchor().Tag.All(b => b == 0), "anchor genesis");
+        Reject(() => genesis.RequireRoot(Guid.NewGuid(), blob));
+        Reject(() => genesis.RequireRoot(store, "other-root"u8));
+        byte[] copy = genesis.CopyRecord();
+        var detached = Veil.VolumeBroker.CefLibraryAnchorState.Parse(copy);
+        copy[0] ^= 1;
+        Check(detached.Matches(genesis), "anchor retained mutable caller bytes");
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorState.Parse(copy));
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorState.Parse(genesis.CopyRecord()[..^1]));
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorState.Parse([.. genesis.CopyRecord(), 0]));
+        byte[] malformed = genesis.CopyRecord();
+        malformed[60] = 1;
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorState.Parse(malformed));
+        using var lease = Veil.VolumeBroker.CefLibraryKeyLease.Open(store, root, () => current);
+        byte[] first = lease.Encode(1, genesis.CopyAnchor().Tag, "first-anchor"u8);
+        var next = lease.ProposeAnchor(genesis, first);
+        Check(next.Generation == 1 && genesis.IsImmediateSuccessor(next), "authenticated anchor successor");
+        next.RequireRoot(store, blob);
+        byte[] second = lease.Encode(2, next.CopyAnchor().Tag, "second-anchor"u8);
+        var later = lease.ProposeAnchor(next, second);
+        Reject(() => lease.ProposeAnchor(genesis, second));
+        Reject(() => lease.ProposeAnchor(next, first));
+        Reject(() => lease.ProposeAnchor(Veil.VolumeBroker.CefLibraryAnchorState.CreateGenesis(Guid.NewGuid(), blob), first));
+        var tampered = first.ToArray();
+        tampered[tampered.Length / 2] ^= 1;
+        Reject(() => lease.ProposeAnchor(genesis, tampered));
+        var fork = lease.ProposeAnchor(genesis, lease.Encode(1, genesis.CopyAnchor().Tag, "fork"u8));
+        var transition = Veil.VolumeBroker.CefLibraryAnchorOutcome.RecoveryRequired;
+        Check(Veil.VolumeBroker.CefLibraryAnchorTransition.Observe(genesis, next, genesis) ==
+            Veil.VolumeBroker.CefLibraryAnchorOutcome.Unchanged, "unchanged anchor readback");
+        Check(Veil.VolumeBroker.CefLibraryAnchorTransition.Observe(genesis, next, next) ==
+            Veil.VolumeBroker.CefLibraryAnchorOutcome.CandidateObserved, "candidate readback");
+        foreach (var observed in new Veil.VolumeBroker.CefLibraryAnchorState?[] { null, fork, later })
+            Check(Veil.VolumeBroker.CefLibraryAnchorTransition.Observe(genesis, next, observed) == transition,
+                "ambiguous anchor readback requires recovery");
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorTransition.Observe(genesis, later, later));
+        var wrongRoot = Veil.VolumeBroker.CefLibraryAnchorState.CreateGenesis(store, "replacement"u8);
+        var wrongRootNext = lease.ProposeAnchor(wrongRoot, first);
+        Reject(() => Veil.VolumeBroker.CefLibraryAnchorTransition.Observe(genesis, wrongRootNext, wrongRootNext));
+        current = false;
+        Reject(() => lease.ProposeAnchor(next, second));
+        current = true;
+        Reject(() => lease.ProposeAnchor(next, second));
+    }
+    finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(root); }
+    Console.WriteLine("PASS: library anchor root binding, authenticated successor and ambiguous readback refusal");
+}
+
+// Read-only cross-store recovery inspection with authenticated envelopes.
+{
+    var recoveryStore = Guid.NewGuid();
+    byte[] recoveryRoot = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+    byte[] recoveryBlob = "synthetic-recovery-root"u8.ToArray();
+    bool recoveryCurrent = true;
+    void RejectRecovery(Action action)
+    {
+        bool rejected = false;
+        try { action(); }
+        catch (Exception error) when (error is InvalidDataException or UnauthorizedAccessException) { rejected = true; }
+        Check(rejected, "invalid recovery observation accepted");
+    }
+    try
+    {
+        using var recoveryLease = Veil.VolumeBroker.CefLibraryKeyLease.Open(recoveryStore, recoveryRoot, () => recoveryCurrent);
+        var recoveryGenesis = Veil.VolumeBroker.CefLibraryAnchorState.CreateGenesis(recoveryStore, recoveryBlob);
+        byte[] envelopeOne = recoveryLease.Encode(1, recoveryGenesis.CopyAnchor().Tag, "first"u8);
+        var anchorOne = recoveryLease.ProposeAnchor(recoveryGenesis, envelopeOne);
+        byte[] envelopeTwo = recoveryLease.Encode(2, anchorOne.CopyAnchor().Tag, "second"u8);
+        var anchorTwo = recoveryLease.ProposeAnchor(anchorOne, envelopeTwo);
+        string nameOne = Veil.VolumeBroker.CefLibraryGenerationCatalog.Name(1);
+        string nameTwo = Veil.VolumeBroker.CefLibraryGenerationCatalog.Name(2);
+        string stageTwo = Veil.VolumeBroker.CefLibraryGenerationCatalog.Name(2, staged: true);
+        string stageThree = Veil.VolumeBroker.CefLibraryGenerationCatalog.Name(3, staged: true);
+        byte[]? lastOwned = null;
+        int reads = 0;
+        byte[]? ReadRecovery(int generation)
+        {
+            reads++;
+            return lastOwned = (generation == 1 ? envelopeOne : envelopeTwo).ToArray();
+        }
+        var empty = recoveryLease.InspectRecovery(recoveryGenesis, recoveryBlob, [], ReadRecovery);
+        Check(!empty.RecoveryRequired && reads == 0, "explicit empty enrolled store observation");
+        var clean = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], ReadRecovery);
+        Check(!clean.RecoveryRequired && clean.AuthenticatedThrough == 1 && clean.AnchoredThrough == 1 &&
+            lastOwned is not null && lastOwned.All(b => b == 0), "anchored recovery or owned buffer clearing");
+        reads = 0;
+        var pendingRecovery = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne, stageTwo], ReadRecovery);
+        Check(pendingRecovery.RecoveryRequired && pendingRecovery.PendingGeneration == 2 && reads == 1,
+            "pending stage must require recovery without reading partial bytes");
+        var suffix = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne, nameTwo], ReadRecovery);
+        Check(suffix.RecoveryRequired && suffix.AuthenticatedThrough == 2 && suffix.AnchoredThrough == 1 &&
+            suffix.PendingGeneration is null, "unanchored authenticated suffix must not become committed");
+        var both = recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne, nameTwo, stageThree], ReadRecovery);
+        Check(both.RecoveryRequired && both.PendingGeneration == 3 && both.AnchoredThrough == 1,
+            "combined interruption evidence lost");
+        Check(!recoveryLease.InspectRecovery(anchorTwo, recoveryBlob, [nameOne, nameTwo], ReadRecovery).RecoveryRequired,
+            "fully anchored generation chain refused");
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorTwo, recoveryBlob, [nameOne], ReadRecovery));
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, "wrong-root"u8, [nameOne], ReadRecovery));
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], _ => null));
+        var forkEnvelope = recoveryLease.Encode(1, recoveryGenesis.CopyAnchor().Tag, "fork"u8);
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], _ => forkEnvelope.ToArray()));
+        byte[] corrupt = envelopeOne.ToArray();
+        corrupt[0] ^= 1;
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], _ => corrupt));
+        Check(corrupt.All(b => b == 0), "refused owned envelope not cleared");
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], generation =>
+        {
+            recoveryCurrent = false;
+            return ReadRecovery(generation);
+        }));
+        Check(recoveryLease.IsRevoked && lastOwned is not null && lastOwned.All(b => b == 0),
+            "recovery authority loss failed to retire key or clear buffer");
+        recoveryCurrent = true;
+        RejectRecovery(() => recoveryLease.InspectRecovery(anchorOne, recoveryBlob, [nameOne], ReadRecovery));
+    }
+    finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(recoveryRoot); }
+    Console.WriteLine("PASS: authenticated read-only library recovery observation and authority refusal");
+}
+
+CefLibraryMigrationProjectionTests.Run();
+CefLibraryMigrationStoreTests.Run();
+CefLibraryMigrationPreviewTests.Run();
+CefLibraryCommitTests.Run();
+CefLibraryCommitTests.RunMigrationBaseline();
+await CefMigrationBaselineWireTests.RunAsync();
+CefLibraryRecoveryEvidenceTests.Run();
+CefLibraryRecoveryClaimTests.Run();
+CefLibraryRecoveryPackageTests.Run();
+CefLibraryRecoveryFinalizationTests.Run();
+CefLibraryRecoveryReviewExportTests.Run();
+CefRecoveryMaintenanceAdmissionTests.Run();
+CefRecoveryMaintenanceReplyTests.Run();
+await CefRecoveryMaintenanceLifetimeTests.Run();
+await CefLibraryCommitTests.RunSerializedAsync();
+await CefMigrationMessageTests.RunAsync();
+await CefMigrationAsyncPublisherTests.RunAsync();
+CefMigrationApprovalPolicyTests.Run();
+CefMigrationTransactionMatchTests.Run();
+CefMigrationSignedRecoveryDecisionTests.Run();
+CefMigrationRecoveryReviewSessionTests.Run();
+CefMigrationRecoveryReviewSignerTests.Run();
+CefMigrationRecoveryConsumptionTests.Run();
+CefMigrationRecoveryReconciliationTests.Run();
+CefMigrationRecoveryResumeSessionTests.Run();
+CefMigrationRecoveryResumeSignerTests.Run();
+CefMigrationApprovalIssuerTests.Run();
+CefMigrationSignedReviewTests.Run();
+CefLegacyMigrationProjectionTests.Run();
+CefMigrationJointObservationTests.Run();
+CefMigrationReviewExportTests.Run();
+CefMigrationReviewPublicationTests.Run();
+CefMigrationReviewOrchestrationTests.Run();
+CefMigrationAdministratorAdmissionTests.Run();
+CefMigrationAdministratorReceiptTests.Run();
+CefMigrationPendingProposalTests.Run();
+await CefMigrationReviewWireTests.RunAsync();
+await CefMigrationReviewContextTests.RunAsync();
+await CefMigrationReviewCompletionTests.RunAsync();
+CefMigrationReviewSessionSlotTests.Run();
+CefMigrationReviewerTextTests.Run();
+await CefLibraryEnrollmentCoordinatorTests.RunAsync();
 
 file sealed class SyntheticRetainedResource : IDisposable
 {

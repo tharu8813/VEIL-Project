@@ -59,6 +59,34 @@ public partial class BrowserWindow
                 localData.Bookmarks.RemoveAt(1);
                 localData.LocalAddressSuggestions = false;
                 Check(SearchPolicy.Suggest(localData, "synthetic").Count == 0, "local suggestions disabled");
+                int searchWrites = 0, searchAuthorization = 0;
+                bool SearchWrite() { searchWrites++; return true; }
+                Check(!localData.TryCommitSearchSettings("unknown", true, () => true, SearchWrite) &&
+                    !localData.TryCommitSearchSettings("google", true, () => false, SearchWrite) &&
+                    searchWrites == 0 && localData.SearchEngine is null && localData.LocalAddressSuggestions == false,
+                    "search settings reject invalid provider and denied authority without write");
+                Check(!localData.TryCommitSearchSettings("google", true, () => ++searchAuthorization == 1, SearchWrite) &&
+                    searchWrites == 0 && localData.SearchEngine is null && localData.LocalAddressSuggestions == false,
+                    "search settings restore both fields when authorization is revoked");
+                Check(!localData.TryCommitSearchSettings("google", true, () => true, () => false) &&
+                    localData.SearchEngine is null && localData.LocalAddressSuggestions == false,
+                    "search settings restore both fields after write refusal");
+                bool searchException = false;
+                try
+                {
+                    localData.TryCommitSearchSettings("google", true, () => true,
+                        () => throw new IOException("Synthetic search write failure"));
+                }
+                catch (IOException) { searchException = true; }
+                Check(searchException && localData.SearchEngine is null && localData.LocalAddressSuggestions == false,
+                    "search settings restore both fields after write exception");
+                Check(localData.TryCommitSearchSettings("google", true, () => true, SearchWrite) &&
+                    searchWrites == 1 && localData.SearchEngine == "google" && localData.LocalAddressSuggestions is null &&
+                    SearchPolicy.Suggest(localData, "synthetic").Count == 1,
+                    "search settings commit provider and enable local suggestions together");
+                Check(localData.TryCommitSearchSettings(SearchPolicy.Default, false, () => true, SearchWrite) &&
+                    searchWrites == 2 && localData.SearchEngine is null && localData.LocalAddressSuggestions == false,
+                    "search settings preserve default provider and disabled suggestions encoding");
                 var parentFolder = new BookmarkFolder(Guid.NewGuid(), "Parent");
                 var childFolder = new BookmarkFolder(Guid.NewGuid(), "Child", parentFolder.Id);
                 localData.BookmarkFolders.AddRange([parentFolder, childFolder]);
@@ -71,6 +99,120 @@ public partial class BrowserWindow
                 Check(BookmarkPolicy.RemoveFolder(localData.BookmarkFolders, localData.Bookmarks, parentFolder.Id) &&
                     localData.Bookmarks[0].FolderId is null && localData.Bookmarks.Count == 1,
                     "deleting last folder promotes bookmarks to root");
+                var originalBookmark = localData.Bookmarks[0];
+                var editFolder = new BookmarkFolder(Guid.NewGuid(), "Transaction");
+                int saves = 0, authorizationChecks = 0;
+                Check(!LibraryMutation.TryCommit(localData.Bookmarks, localData.BookmarkFolders,
+                    () => ++authorizationChecks == 1,
+                    () => { localData.BookmarkFolders.Add(editFolder); localData.Bookmarks[0] = originalBookmark with { FolderId = editFolder.Id }; },
+                    () => { saves++; return true; }) &&
+                    saves == 0 && localData.BookmarkFolders.Count == 0 &&
+                    ReferenceEquals(localData.Bookmarks[0], originalBookmark),
+                    "library authorization revoked before save restores exact entry and folders");
+                Check(!LibraryMutation.TryCommit(localData.Bookmarks, localData.BookmarkFolders, () => true,
+                    () => { localData.BookmarkFolders.Add(editFolder); localData.Bookmarks.Clear(); },
+                    () => { saves++; return false; }) &&
+                    saves == 1 && localData.BookmarkFolders.Count == 0 &&
+                    ReferenceEquals(localData.Bookmarks[0], originalBookmark),
+                    "library save failure restores original entries and folders");
+                Check(LibraryMutation.TryCommit(localData.Bookmarks, localData.BookmarkFolders, () => true,
+                    () => localData.BookmarkFolders.Add(editFolder), () => { saves++; return true; }) &&
+                    saves == 2 && localData.BookmarkFolders.Single() == editFolder,
+                    "library authorized save commits once");
+                localData.BookmarkFolders.Clear();
+                var originalHistory = localData.History.ToArray();
+                var pendingVisit = new PageEntry("Visit", "https://example.test/visit", DateTimeOffset.Now);
+                Check(!LibraryMutation.TryCommit(localData.History, null, () => true,
+                    () => localData.History.Insert(0, pendingVisit), () => false) &&
+                    localData.History.SequenceEqual(originalHistory),
+                    "failed automatic history commit restores prior list");
+                Check(LibraryMutation.TryCommit(localData.History, null, () => true,
+                    () => localData.History.Insert(0, pendingVisit), () => true) &&
+                    ReferenceEquals(localData.History[0], pendingVisit),
+                    "successful automatic history commit publishes exact entry");
+                localData.History.RemoveAt(0);
+                localData.Tabs = ["https://example.test/original", "https://example.test/selected"];
+                localData.Selected = 1;
+                localData.PinnedCount = 1;
+                localData.Windows = [new WindowTabs(["https://example.test/other"], 0, 1)];
+                var oldTabs = localData.Tabs;
+                var oldWindows = localData.Windows;
+                void CaptureReplacement()
+                {
+                    localData.Tabs = ["https://example.test/replacement"];
+                    localData.Selected = 0;
+                    localData.PinnedCount = 0;
+                    localData.Windows = null;
+                }
+                bool OriginalLayout() => ReferenceEquals(localData.Tabs, oldTabs) &&
+                    ReferenceEquals(localData.Windows, oldWindows) &&
+                    localData.Selected == 1 && localData.PinnedCount == 1;
+                Check(!LibraryMutation.TryCommit(localData.History, null, () => true,
+                    () => localData.History.Insert(0, pendingVisit),
+                    () => localData.TryCommitTabLayout(() => { CaptureReplacement(); return false; })) &&
+                    localData.History.SequenceEqual(originalHistory) && OriginalLayout(),
+                    "failed combined history and tab commit restores both snapshots");
+                Check(!LibraryMutation.TryCommit(localData.History, null, () => true,
+                    () => localData.History.Insert(0, pendingVisit),
+                    () => localData.TryCommitTabLayout(() =>
+                    {
+                        CaptureReplacement();
+                        throw new IOException("Synthetic state write failure");
+                    })) && localData.History.SequenceEqual(originalHistory) && OriginalLayout(),
+                    "combined state write exception restores history and tab layout");
+                Check(LibraryMutation.TryCommit(localData.History, null, () => true,
+                    () => localData.History.Insert(0, pendingVisit),
+                    () => localData.TryCommitTabLayout(() => { CaptureReplacement(); return true; })) &&
+                    ReferenceEquals(localData.History[0], pendingVisit) &&
+                    localData.Tabs.Single() == "https://example.test/replacement" &&
+                    localData.Selected == 0 && localData.PinnedCount == 0 && localData.Windows is null,
+                    "successful combined commit retains history and replacement layout");
+                localData.History.RemoveAt(0);
+                // Exercise a real filesystem refusal in a synthetic directory inside
+                // the fixture profile; do not touch the active browser-state.json.
+                string layoutTestRoot = Path.Combine(Path.GetTempPath(), "layout-save-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(layoutTestRoot);
+                try
+                {
+                    string layoutPath = Path.Combine(layoutTestRoot, "state.json");
+                    localData.Tabs = oldTabs;
+                    localData.Selected = 1;
+                    localData.PinnedCount = 1;
+                    localData.Windows = oldWindows;
+                    localData.Save(layoutPath);
+                    byte[] originalBytes = File.ReadAllBytes(layoutPath);
+                    // A directory at the staging path prevents FileStream creation.
+                    Directory.CreateDirectory(layoutPath + ".new");
+                    bool writeRefused = false;
+                    try
+                    {
+                        localData.TryCommitTabLayout(() =>
+                        {
+                            CaptureReplacement();
+                            localData.Save(layoutPath);
+                            return true;
+                        });
+                    }
+                    catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+                    {
+                        writeRefused = true;
+                    }
+                    Check(writeRefused && OriginalLayout() &&
+                        File.ReadAllBytes(layoutPath).SequenceEqual(originalBytes),
+                        "ordinary tab save filesystem refusal keeps previous layout and committed bytes");
+                    Directory.Delete(layoutPath + ".new");
+                    Check(localData.TryCommitTabLayout(() =>
+                    {
+                        CaptureReplacement();
+                        localData.Save(layoutPath);
+                        return true;
+                    }), "ordinary tab save retry commits replacement layout");
+                    var savedLayout = BrowserData.Load(layoutPath);
+                    Check(savedLayout.Tabs.SequenceEqual(localData.Tabs) &&
+                        savedLayout.Selected == 0 && savedLayout.PinnedCount == 0 && savedLayout.Windows is null,
+                        "ordinary tab save retry reads back replacement layout");
+                }
+                finally { Directory.Delete(layoutTestRoot, recursive: true); }
                 const string bookmarksHtml = """
                     <!DOCTYPE NETSCAPE-Bookmark-file-1>
                     <DL><p><DT><H3>Study &amp; Code</H3><DL><p>
@@ -107,6 +249,44 @@ public partial class BrowserWindow
                     SitePermissionPolicy.ModeFor([rule], "https://example.test:8443", "camera") == SitePermissionPolicy.Block &&
                     SitePermissionPolicy.ModeFor([rule], "https://example.test", "microphone") == SitePermissionPolicy.Block &&
                     SitePermissionPolicy.Origin("http://example.test") is null, "permission policy defaults and exact scope");
+                var permissionData = new BrowserData { SitePermissions = [rule] };
+                var originalRules = permissionData.SitePermissions;
+                var allowRule = rule with { Mode = SitePermissionPolicy.Allow };
+                int permissionWrites = 0, permissionChecks = 0;
+                bool PermissionWrite() { permissionWrites++; return true; }
+                Check(!permissionData.TryCommitSitePermissions([allowRule, allowRule], () => true, PermissionWrite) &&
+                    !permissionData.TryCommitSitePermissions([allowRule with { Origin = "http://example.test" }], () => true, PermissionWrite) &&
+                    !permissionData.TryCommitSitePermissions([allowRule], () => false, PermissionWrite) &&
+                    permissionWrites == 0 && ReferenceEquals(permissionData.SitePermissions, originalRules),
+                    "permission commit rejects invalid or unauthorized draft without write");
+                Check(!permissionData.TryCommitSitePermissions([allowRule], () => ++permissionChecks == 1, PermissionWrite) &&
+                    permissionWrites == 0 && ReferenceEquals(permissionData.SitePermissions, originalRules),
+                    "permission commit restores original rules when authority is revoked");
+                Check(!permissionData.TryCommitSitePermissions([allowRule], () => true, () => false) &&
+                    ReferenceEquals(permissionData.SitePermissions, originalRules) &&
+                    SitePermissionPolicy.ModeFor(permissionData.SitePermissions, rule.Origin, rule.Kind) == SitePermissionPolicy.Ask,
+                    "permission commit refusal never publishes a new allow rule");
+                bool permissionWriteFailed = false;
+                try
+                {
+                    permissionData.TryCommitSitePermissions([allowRule], () => true,
+                        () => throw new IOException("Synthetic permission write failure"));
+                }
+                catch (IOException) { permissionWriteFailed = true; }
+                Check(permissionWriteFailed && ReferenceEquals(permissionData.SitePermissions, originalRules),
+                    "permission commit exception restores exact previous rules");
+                var permissionDraft = new List<SitePermissionRule> { allowRule };
+                Check(permissionData.TryCommitSitePermissions(permissionDraft, () => true, PermissionWrite) &&
+                    permissionWrites == 1 && !ReferenceEquals(permissionDraft, permissionData.SitePermissions),
+                    "permission commit owns an independent copy");
+                permissionDraft.Clear();
+                Check(SitePermissionPolicy.ModeFor(permissionData.SitePermissions, rule.Origin, rule.Kind) == SitePermissionPolicy.Allow &&
+                    SitePermissionPolicy.ModeFor(permissionData.SitePermissions, rule.Origin, "microphone") == SitePermissionPolicy.Block,
+                    "committed permission remains exact-scope after dialog draft changes");
+                Check(permissionData.TryCommitSitePermissions([], () => true, PermissionWrite) &&
+                    permissionWrites == 2 && permissionData.SitePermissions is null &&
+                    SitePermissionPolicy.ModeFor(permissionData.SitePermissions, rule.Origin, rule.Kind) == SitePermissionPolicy.Block,
+                    "empty permission commit restores default deny");
                 var unusedEngine = new WebView2BrowserEngine();
                 Check(!unusedEngine.IsReady && unusedEngine.RuntimeVersion is null, "uninitialized engine state");
                 bool refusedView = false;
@@ -359,6 +539,18 @@ public partial class BrowserWindow
                     Check(data.Bookmarks.Count == 1 && data.Bookmarks[0].Url == origin + "/", "bookmark restored");
                     Check(data.ShowBookmarksBar && BookmarkBarItems.Items.Count == 1, "bookmark bar restored");
                     Check(data.History.Any(entry => entry.Url.EndsWith("/second")), "history restored");
+                    Check(BrowserData.Load(statePath).History.SequenceEqual(data.History),
+                        "successful history commit persisted shared state");
+                    var completedTab = Active!;
+                    if (completedTab.CompletedNavigationId is ulong completedId)
+                    {
+                        int historyBeforeDuplicate = data.History.Count;
+                        OnNavigationCompleted(completedTab, new EngineNavigationCompletedEventArgs(completedId,
+                            true, false, new EngineNavigationError(EngineErrorDomain.WebView2, 0, "Synthetic duplicate")));
+                        Check(data.History.Count == historyBeforeDuplicate,
+                            "duplicate completion did not record another visit");
+                    }
+                    else throw new InvalidOperationException("Navigation completion identity not observed.");
                     await Active!.View.ExecuteScriptAsync("probe('read').then(result => window.smoke = Object.values(result).every(Boolean)); null;");
                     await WaitForScript("window.smoke === true", "five site storage types restored");
                     if (stage == "read")
@@ -1365,6 +1557,41 @@ public partial class BrowserWindow
                             $"--proxy-server=http://{NetworkPolicy.CanonicalProxyHost(host)}:80",
                             "single canonical proxy with explicit port and no local bypass");
                     }
+                    var savedProxy = new NetworkSettings(NetworkMode.Proxy, "socks5", "127.0.0.1", 9050);
+                    var nextNetwork = new NetworkSettings(DnsTemplate: "https://dns.google/dns-query");
+                    var networkData = new BrowserData { Network = savedProxy };
+                    int networkWrites = 0, networkChecks = 0;
+                    bool NetworkWrite() { networkWrites++; return true; }
+                    Check(!networkData.TryCommitNetworkSettings(new NetworkSettings((NetworkMode)99), () => true, NetworkWrite) &&
+                        !networkData.TryCommitNetworkSettings(new NetworkSettings(DnsTemplate: "http://dns.google/dns-query"), () => true, NetworkWrite) &&
+                        !networkData.TryCommitNetworkSettings(new NetworkSettings(NetworkMode.Proxy, "http", "proxy.example;direct://", 80), () => true, NetworkWrite) &&
+                        !networkData.TryCommitNetworkSettings(nextNetwork, () => false, NetworkWrite) &&
+                        networkWrites == 0 && ReferenceEquals(networkData.Network, savedProxy),
+                        "network commit rejects invalid or unauthorized choice without write");
+                    Check(!networkData.TryCommitNetworkSettings(nextNetwork, () => ++networkChecks == 1, NetworkWrite) &&
+                        networkWrites == 0 && ReferenceEquals(networkData.Network, savedProxy),
+                        "network commit restores exact proxy choice when authority is revoked");
+                    Check(!networkData.TryCommitNetworkSettings(NetworkSettings.Standard, () => true, () => false) &&
+                        ReferenceEquals(networkData.Network, savedProxy),
+                        "network commit refusal cannot replace saved proxy with direct choice");
+                    bool networkException = false;
+                    try
+                    {
+                        networkData.TryCommitNetworkSettings(nextNetwork, () => true,
+                            () => throw new IOException("Synthetic network write failure"));
+                    }
+                    catch (IOException) { networkException = true; }
+                    Check(networkException && ReferenceEquals(networkData.Network, savedProxy),
+                        "network commit exception restores exact previous settings");
+                    var appliedBefore = session.Network;
+                    Check(networkData.TryCommitNetworkSettings(nextNetwork, () => true, NetworkWrite) &&
+                        networkWrites == 1 && ReferenceEquals(networkData.Network, nextNetwork) &&
+                        ReferenceEquals(session.Network, appliedBefore),
+                        "network commit preserves DoH next-start choice without changing live network");
+                    Check(networkData.TryCommitNetworkSettings(NetworkSettings.Standard, () => true, NetworkWrite) &&
+                        networkWrites == 2 && networkData.Network is null &&
+                        ReferenceEquals(session.Network, appliedBefore),
+                        "network commit retains standard default encoding and live network");
                     Check(!NetworkPolicy.BrowserArguments(NetworkSettings.Standard).Any(), "standard mode adds no engine switches");
                     var proxyArgs = NetworkPolicy.BrowserArguments(new NetworkSettings(NetworkMode.Proxy, "socks5", "127.0.0.1", 9050)).ToList();
                     Check(proxyArgs.SequenceEqual(new[] { "--proxy-server=socks5://127.0.0.1:9050", "--proxy-bypass-list=<-loopback>",
@@ -1717,7 +1944,52 @@ public partial class BrowserWindow
                     Check((await security.Threats.CheckAsync(new Uri("https://example.test/"), TimeSpan.FromSeconds(1))).Verdict == ThreatVerdict.Unknown,
                         "no engine gives Unknown, not safe");
 
-                    // A save failure changes nothing (saved or applied).
+                    // A save refusal or failure changes nothing (saved or applied).
+                    Check(!security.Change(new SecuritySettings(!want), _ => false) &&
+                        security.Saved.SmartScreen == want, "save refusal keeps live security policy");
+                    AllViews(want, "after refused save");
+                    var originalSecurity = data.Security;
+                    Check(!session.TryCommitSecuritySettings(new SecuritySettings(!want), () => false) &&
+                        ReferenceEquals(data.Security, originalSecurity), "session refuses unauthorized security write");
+                    var securityData = new BrowserData { Security = SecuritySettings.Default with { Recovered = true } };
+                    var recovered = securityData.Security;
+                    int securityWrites = 0, securityChecks = 0, viewEnumerations = 0;
+                    bool SecurityWrite() { securityWrites++; return true; }
+                    var isolatedSecurity = new SecurityManager(recovered, () =>
+                    {
+                        viewEnumerations++;
+                        return [];
+                    });
+                    bool CommitSecurity(SecuritySettings settings, Func<bool> authorized, Func<bool> write) =>
+                        securityData.TryCommitSecuritySettings(settings, authorized, write);
+                    Check(!isolatedSecurity.Change(new SecuritySettings(false), settings =>
+                        CommitSecurity(settings, () => ++securityChecks == 1, SecurityWrite)) &&
+                        securityWrites == 0 && viewEnumerations == 0 &&
+                        ReferenceEquals(securityData.Security, recovered) && ReferenceEquals(isolatedSecurity.Saved, recovered),
+                        "revoked security authority preserves saved and applied policy without view access");
+                    Check(!isolatedSecurity.Change(new SecuritySettings(false), settings =>
+                        CommitSecurity(settings, () => true, () => false)) &&
+                        viewEnumerations == 0 && ReferenceEquals(securityData.Security, recovered),
+                        "security write refusal restores recovered marker and skips engine application");
+                    bool securityException = false;
+                    try
+                    {
+                        isolatedSecurity.Change(new SecuritySettings(false), settings =>
+                            CommitSecurity(settings, () => true, () => throw new IOException("Synthetic security write failure")));
+                    }
+                    catch (IOException) { securityException = true; }
+                    Check(securityException && viewEnumerations == 0 && ReferenceEquals(securityData.Security, recovered) &&
+                        ReferenceEquals(isolatedSecurity.Saved, recovered), "security write exception rolls back before engine access");
+                    Check(isolatedSecurity.Change(new SecuritySettings(false), settings =>
+                        CommitSecurity(settings, () => true, SecurityWrite)) &&
+                        securityWrites == 1 && viewEnumerations == 1 && securityData.Security is { SmartScreen: false, Recovered: false } &&
+                        isolatedSecurity.Saved.SmartScreen == false && isolatedSecurity.State == SmartScreenState.Pending,
+                        "security commit precedes application and reports pending without views");
+                    Check(isolatedSecurity.Change(SecuritySettings.Default, settings =>
+                        CommitSecurity(settings, () => true, SecurityWrite)) &&
+                        securityWrites == 2 && viewEnumerations == 2 && securityData.Security is null &&
+                        isolatedSecurity.Saved.SmartScreen, "security default encoding restores SmartScreen on");
+
                     try { security.Change(new SecuritySettings(!want), _ => throw new IOException("simulated")); Check(false, "save failure surfaced"); }
                     catch (IOException) { checks.Add("save failure surfaced"); }
                     Check(security.Saved.SmartScreen == want, "save failure keeps saved policy");
@@ -1726,7 +1998,7 @@ public partial class BrowserWindow
                     if (Environment.GetEnvironmentVariable("VEIL_TEST_SECURITY_SET") is { } set)
                     {
                         bool value = set == "on";
-                        Check(ChangeSecurity(new SecuritySettings(value)), $"change to {set} applied");
+                        Check(ChangeSecurity(new SecuritySettings(value), () => smokeRun && SettingsReady()), $"change to {set} applied");
                         AllViews(value, "after change");
                         var stored = BrowserData.Load(statePath).Security ?? SecuritySettings.Default;
                         Check(stored.SmartScreen == value && !stored.Recovered, "change saved to profile state");
