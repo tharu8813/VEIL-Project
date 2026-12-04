@@ -39,7 +39,7 @@ test('registration requires a verified recovery backup and persists the protecto
     assert.match(source, /\$recoveryId\s*=\s*Register-VeilRecoveryBackup[^]*?recoveryProtectorId=\$recoveryId\.ToString\('B'\)[^]*?New-Service/);
     assert.match(source, /Test-VeilRecoveryBackup\s+\$verifiedImage\s+\$registered\.volumeGuid\s+\$recoveryId/);
     assert.doesNotMatch(source, /NumericalPassword\s*=|RecoveryPassword\s*=/i);
-    assert.match(backend, /KeyProtectorType = \[uint32\]2/);
+    assert.match(backend, /\$numeric = \$v \| Invoke-CimMethod -MethodName GetKeyProtectors -Arguments @\{ KeyProtectorType = \[uint32\]3 \}/);
     assert.match(backend, /protector &= [^]*?SameProtector\(id, recovery\)/);
 });
 

@@ -71,12 +71,6 @@ test('runtime protection attestation requires explicitly disabled automatic unlo
 });
 
 
-test('broker verifies the registered BitLocker numerical recovery password protector', async () => {
-    const backend = await readFile('apps/broker/Veil.VolumeBroker/Backends.cs', 'utf8');
-    assert.match(backend, /\$numeric = \$v \| Invoke-CimMethod -MethodName GetKeyProtectors -Arguments @\{ KeyProtectorType = \[uint32\]3 \}/);
-    assert.match(backend, /numeric\.EnumerateArray\(\)\.Any\(id => SameProtector\(id, recovery\)\)/);
-});
-
 test('future CEF protected profile preflight is read-only and refuses unverified volume', async () => {
     const layout = await readFile('apps/desktop/Engine/CefProfileLayout.cs', 'utf8');
     const preflight = await readFile('apps/desktop/Engine/CefProtectedProfilePreflight.cs', 'utf8');
