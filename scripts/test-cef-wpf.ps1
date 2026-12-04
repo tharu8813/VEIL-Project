@@ -65,34 +65,56 @@ function Invoke-Stage([string]$Name, [scriptblock]$Action) {
     } finally { Write-Report }
 }
 function Invoke-Bounded([string]$Name, [string]$Program, [string[]]$Arguments, [int]$Seconds) {
-    $options = @{
-        FilePath = $Program
-        WorkingDirectory = $repo
-        RedirectStandardOutput = (Join-Path $evidence "$Name.stdout.log")
-        RedirectStandardError = (Join-Path $evidence "$Name.stderr.log")
-        PassThru = $true
-        NoNewWindow = $true
-    }
+    $stdoutPath = Join-Path $evidence "$Name.stdout.log"
+    $stderrPath = Join-Path $evidence "$Name.stderr.log"
     # All arguments are fixed tokens or absolute file paths (not shell input).
     if ($Arguments.Count -gt 0) {
         foreach ($arg in $Arguments) {
             if ($arg.Contains('"') -or $arg.EndsWith('\')) { throw 'Unsupported process argument.' }
         }
-        $options.ArgumentList = @($Arguments | ForEach-Object { '"' + $_ + '"' })
     }
-    $child = Start-Process @options
+    # Start-Process -PassThru can report an empty ExitCode when stdout/stderr are
+    # redirected. Use the process API directly so exit status is always available.
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $Program
+    $startInfo.WorkingDirectory = $repo
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    if ($Arguments.Count -gt 0) {
+        $startInfo.Arguments = (@($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' ')
+    }
+    $child = New-Object System.Diagnostics.Process
+    $child.StartInfo = $startInfo
+    $stdout = $null
+    $stderr = $null
+    $outCopy = $null
+    $errCopy = $null
     try {
+        if (-not $child.Start()) { throw "$Name could not start." }
+        $stdout = [IO.File]::Create($stdoutPath)
+        $stderr = [IO.File]::Create($stderrPath)
+        $outCopy = $child.StandardOutput.BaseStream.CopyToAsync($stdout)
+        $errCopy = $child.StandardError.BaseStream.CopyToAsync($stderr)
         if (-not $child.WaitForExit($Seconds * 1000)) {
             # Only the process tree started by this runner, never a name-wide kill.
             if (-not $child.HasExited) {
                 & taskkill.exe /PID $child.Id /T /F
                 if (-not $child.WaitForExit(10000)) { throw "$Name timeout; process tree cleanup failed." }
             }
+            $null = $outCopy.Wait(5000)
+            $null = $errCopy.Wait(5000)
             throw "$Name timed out; inspect the retained logs."
         }
-        $child.Refresh()
+        $outCopy.Wait()
+        $errCopy.Wait()
         if ($child.ExitCode -ne 0) { throw "$Name failed with exit code $($child.ExitCode)." }
-    } finally { $child.Dispose() }
+    } finally {
+        if ($stdout) { $stdout.Dispose() }
+        if ($stderr) { $stderr.Dispose() }
+        $child.Dispose()
+    }
 }
 function Assert-NoTestProcesses([string[]]$Executables) {
     $names = @($Executables | ForEach-Object { [IO.Path]::GetFileName($_) })
