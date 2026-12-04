@@ -202,6 +202,7 @@ internal sealed class WebView2EngineView(CoreWebView2Environment environment, st
     public string Source => Core.Source;
     public string DocumentTitle => Core.DocumentTitle;
     private bool disposed;
+    private CoreWebView2? subscribedCore;
     private CoreWebView2 Core => !disposed && NativeView.CoreWebView2 is { } core
         ? core : throw new InvalidOperationException("The engine view is unavailable.");
 
@@ -223,7 +224,7 @@ internal sealed class WebView2EngineView(CoreWebView2Environment environment, st
                 !string.Equals(Core.Profile.ProfileName, privateProfileName, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Private controller verification failed.");
         }
-        var core = Core;
+        var core = subscribedCore = Core;
         core.NavigationStarting -= OnNavigationStarting;
         core.NavigationStarting += OnNavigationStarting;
         core.NavigationCompleted -= OnNavigationCompleted;
@@ -345,8 +346,10 @@ internal sealed class WebView2EngineView(CoreWebView2Environment environment, st
     {
         if (disposed) return;
         disposed = true;
-        if (NativeView.CoreWebView2 is { } core)
+        // The WPF getter throws after the browser process crashes.
+        if (subscribedCore is { } core)
         {
+            subscribedCore = null;
             core.NavigationStarting -= OnNavigationStarting;
             core.NavigationCompleted -= OnNavigationCompleted;
             core.SourceChanged -= OnSourceChanged;
