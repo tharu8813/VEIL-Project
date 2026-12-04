@@ -247,6 +247,37 @@ $state = Get-State
 if ($Stage -eq 'Install') {
     Assert-VeilPackageEvidence @(Read-Results) $script:VeilPackageSignChecks
     Assert-VeilPackageUnrecorded @(Read-Results) @('package-install')
+    # Keep the original lab image as evidence and install from an administrator-owned copy.
+    $originalImage = Join-Path $Work 'images\install.vhdx'
+    if ($state.image -eq $originalImage) {
+        $imageItem = Get-Item -LiteralPath $originalImage -Force
+        if ($imageItem.PSIsContainer -or ($imageItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            (Get-DiskImage -ImagePath $originalImage).Attached) {
+            throw 'The original test image must be a detached regular VHDX.'
+        }
+        $commit = (Read-VeilPackage (Package-Path $versions[0]) $state.thumbprint).sourceCommit
+        $imageDirectory = Join-Path $programFiles ('VEIL-PackageLab-' + $commit.Substring(0, 8))
+        New-VeilRestrictedDirectory $imageDirectory
+        $installImage = Join-Path $imageDirectory 'install.vhdx'
+        [IO.File]::Copy($originalImage, $installImage, $false)
+        $acl = [Security.AccessControl.FileSecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)')
+        Set-Acl -LiteralPath $installImage -AclObject $acl
+        Assert-VeilAdminPath $installImage
+        if ((Get-FileHash -LiteralPath $originalImage).Hash -ne (Get-FileHash -LiteralPath $installImage).Hash) {
+            throw 'Install VHDX copy differs from the original.'
+        }
+
+        $state.image = $installImage
+        $nextState = $stateFile + '.next'
+        $stream = [IO.File]::Open($nextState, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try {
+            $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($state | ConvertTo-Json))
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        [IO.File]::Replace($nextState, $stateFile, [NullString]::Value)
+    }
     Write-Host 'The installer asks for the X: passphrase, shows a NEW recovery password (write it down outside the VM),'
     Write-Host 'then asks for that recovery password again. This is the B3 recovery drill.'
     & $maintenance -Install -Package (Package-Path $versions[0]) -SignerThumbprint $state.thumbprint -ImagePath $state.image `
