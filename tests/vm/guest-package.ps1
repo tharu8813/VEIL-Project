@@ -48,7 +48,9 @@ $bin = Join-Path $programFiles 'VEIL'
 $data = Join-Path $programData 'VEIL'
 
 function Read-Results {
-    if (Test-Path -LiteralPath $resultsFile) { Get-Content -LiteralPath $resultsFile -Raw | ConvertFrom-Json }
+    if (Test-Path -LiteralPath $resultsFile) {
+        foreach ($record in (Get-Content -LiteralPath $resultsFile -Raw | ConvertFrom-Json)) { $record }
+    }
 }
 function Save-Result([string]$Id, [string]$Status, [string]$Detail, [string]$Source = 'automatic') {
     $all = @(Read-Results)
