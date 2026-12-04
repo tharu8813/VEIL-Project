@@ -611,7 +611,7 @@ internal sealed class CefDevelopmentView : HwndHost, IBrowserEngineView, IEngine
     }
 
     private bool findInProgress;
-    // Fixture-only fresh search. A missing/expired result is unknown, not "no match".
+    // Fresh development search. A missing/expired result is unknown, not "no match".
     public async Task<bool?> FindTextAsync(string query, bool backwards)
     {
         Dispatcher.VerifyAccess();

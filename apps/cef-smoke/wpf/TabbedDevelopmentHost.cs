@@ -454,7 +454,6 @@ internal sealed class TabbedDevelopmentHost
         toolbar.Children.Add(newWindow);
         newWindow.Visibility = session.IsFixture ? Visibility.Collapsed : Visibility.Visible;
         toolbar.Children.Add(findOpen);
-        findOpen.Visibility = fixture is null ? Visibility.Collapsed : Visibility.Visible;
         DockPanel.SetDock(addressRow, Dock.Top);
         DockPanel.SetDock(go, Dock.Right);
         addressRow.Children.Add(go);
@@ -559,7 +558,7 @@ internal sealed class TabbedDevelopmentHost
                 SetBrowserFullscreen(false);
                 e.Handled = true;
             }
-            else if (fixture is not null && e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+            else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 ShowFindBar(true);
                 e.Handled = true;
@@ -642,7 +641,7 @@ internal sealed class TabbedDevelopmentHost
         Describe(downloadsOpen, "Open download diagnostics");
         Describe(fullscreenToggle, "Toggle browser full screen", "F11");
         Describe(pageFullscreenExit, "Exit page full screen");
-        Describe(findOpen, "Find text in page");
+        Describe(findOpen, "Find text in page", "Ctrl+F");
         Describe(findQuery, "Find text");
         Describe(findSearch, "Find next match");
         Describe(findClose, "Close find bar");
@@ -1182,7 +1181,7 @@ internal sealed class TabbedDevelopmentHost
 
     private void ShowFindBar(bool visible, bool focus = true)
     {
-        if (visible && (fixture is null || shuttingDown || browserFullscreen || active is not { Closing: false, InternalPage: null })) return;
+        if (visible && (!findOpen.IsEnabled || browserFullscreen)) return;
         InvalidateFindUi();
         findBar.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (visible && focus)
@@ -1208,7 +1207,7 @@ internal sealed class TabbedDevelopmentHost
 
     private async Task SearchPageAsync(bool backwards)
     {
-        if (fixture is null || findInFlight || findBar.Visibility != Visibility.Visible ||
+        if (findInFlight || findBar.Visibility != Visibility.Visible ||
             active is not { } tab || !AcceptTabEvent(tab) || tab.View.NativeHandle == 0 ||
             tab.PendingNavigationId != 0 || string.IsNullOrWhiteSpace(findQuery.Text)) return;
         var request = new FindRequest(tab, tab.View.NativeHandle, tab.LastNavigationId,
@@ -1545,7 +1544,7 @@ internal sealed class TabbedDevelopmentHost
             tab.View.NativeHandle == 0 || CefNative.VeilCefClosed(tab.View.NativeHandle) != 0) return false;
         if (command is CefDevelopmentShortcut.NewWindow or CefDevelopmentShortcut.CloseWindow &&
             !CanUseWindowShortcut) return false;
-        if (command == CefDevelopmentShortcut.Find && (fixture is null || browserFullscreen)) return false;
+        if (command == CefDevelopmentShortcut.Find && browserFullscreen) return false;
         if (command == CefDevelopmentShortcut.Escape && tab.View.IsPageFullScreen != true &&
             !browserFullscreen && findBar.Visibility != Visibility.Visible && !CanStopNavigation(tab)) return false;
         // Never call CEF or destroy its HWND synchronously from a keyboard callback.
@@ -2510,6 +2509,12 @@ internal sealed class TabbedDevelopmentHost
     private void RequestClose(Tab tab)
     {
         if (tab.Closing || !ReferenceEquals(tab.Owner, this) || !tabs.Contains(tab)) return;
+        if (!session.IsFixture && !shuttingDown &&
+            !tabs.Exists(other => !ReferenceEquals(other, tab) && !other.Closing))
+        {
+            BeginShutdown();
+            return;
+        }
         tab.Closing = true;
         tab.View.BrowserShortcutRequested = null;
         tab.View.InvalidateFixtureLoginContext();
@@ -2561,7 +2566,7 @@ internal sealed class TabbedDevelopmentHost
         reload.IsEnabled = !shuttingDown && (nativeLive || canShowInternal);
         settingsOpen.IsEnabled = downloadsOpen.IsEnabled = canShowInternal;
         stop.IsEnabled = active is { } selected && CanStopNavigation(selected);
-        findOpen.IsEnabled = fixture is not null && nativeLive && !shuttingDown;
+        findOpen.IsEnabled = nativeLive && !shuttingDown;
         findSearch.IsEnabled = findOpen.IsEnabled && !findInFlight && active!.PendingNavigationId == 0;
         back.IsEnabled = !shuttingDown && active is { } historyTab &&
             ((canShowInternal && CanStepObservedInternalHistory(historyTab, -1)) ||

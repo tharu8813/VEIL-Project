@@ -803,14 +803,14 @@ test('CEF secondary window events retain exact managed and native owner across r
 });
 
 
-test('CEF fixture find is bounded, serialized and tied to native view and document lifetime', () => {
+test('CEF development find is bounded, serialized and tied to native view and document lifetime', () => {
     assert.match(cefNative, /CefRefPtr<CefFindHandler> GetFindHandler\(\) override/);
     assert.match(cefNative, /int find_cef_id = -1;\s*int last_find_cef_id = -1;/);
     assert.match(cefNative, /identifier <= state_->last_find_cef_id/);
     assert.match(cefNative, /state_->find_cef_id != -1 && state_->find_cef_id != identifier/);
     assert.match(cefNative, /if \(!final_update\) return;/);
     assert.match(cefNative, /if \(find_status == 0\) find_poisoned = true;/);
-    assert.match(cefNative, /VeilCefStartFind\([\s\S]*?!fixture_enabled[\s\S]*?state->find_active \|\| state->find_poisoned[\s\S]*?state->find_cef_id = -1;[\s\S]*?Find\(CefString\(text\), backwards == 0, false, false\)/);
+    assert.match(cefNative, /VeilCefStartFind\([\s\S]*?!fixture_enabled && !tabbed_development_enabled[\s\S]*?state->find_active \|\| state->find_poisoned[\s\S]*?state->find_cef_id = -1;[\s\S]*?Find\(CefString\(text\), backwards == 0, false, false\)/);
     assert.match(cefNative, /VeilCefEndFind\([\s\S]*?state->find_ticket != ticket\) return;[\s\S]*?state->InvalidateFind\(\);/);
     assert.match(cefView, /findInProgress \|\| string.IsNullOrWhiteSpace\(query\) \|\| query.Length > 256/);
     assert.match(cefView, /while \(!disposed && NativeHandle == id && loginContextEpoch == epoch/);
@@ -819,13 +819,13 @@ test('CEF fixture find is bounded, serialized and tied to native view and docume
 });
 
 
-test('CEF fixture find UI scopes result publication to exact tab, query, navigation and request', () => {
+test('CEF development find UI scopes result publication to exact tab, query, navigation and request', () => {
     assert.match(cefTabbed, /window.PreviewKeyDown \+= async \(_, e\) =>[\s\S]*?e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control/);
     assert.match(cefTabbed, /findQuery.TextChanged \+= \(_, _\) => InvalidateFindUi\(\);/);
     assert.match(cefTabbed, /private bool CanPublishFind\(FindRequest request\) =>[\s\S]*?ReferenceEquals\(currentFind, request\)[\s\S]*?ReferenceEquals\(active, request.Tab\)[\s\S]*?request.Tab.View.NativeHandle == request.ViewId[\s\S]*?request.Tab.LastNavigationId == request.NavigationId[\s\S]*?request.Tab.View.Source == request.Source && findQuery.Text == request.Query;/);
     assert.match(cefTabbed, /private void PublishFindResult\(FindRequest request, bool\? found\)\s*\{\s*if \(!CanPublishFind\(request\)\) return;/);
     assert.match(cefTabbed, /bool\? found = await tab.View.FindTextAsync\(request.Query, backwards\);\s*PublishFindResult\(request, found\);/);
-    assert.match(cefTabbed, /findOpen.Visibility = fixture is null \? Visibility.Collapsed : Visibility.Visible;/);
+    assert.match(cefTabbed, /findOpen.IsEnabled = nativeLive && !shuttingDown;/);
     assert.match(cefTabbed, /Find UI showed per-tab match results and discarded stale publication on switch, edit and close/);
 });
 

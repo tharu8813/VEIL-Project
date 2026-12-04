@@ -977,10 +977,10 @@ extern "C" __declspec(dllexport) void VeilCefStop(uint64_t id) {
   const auto browser = LookupBrowser(id);
   if (browser) browser->StopLoad();
 }
-// Fresh, serialized searches only in the synthetic fixture. No script,
- // network request, or product capability is exposed.
+// Fresh, serialized searches for the fixture and tabbed development host.
 extern "C" __declspec(dllexport) uint64_t VeilCefStartFind(uint64_t id, const wchar_t* query, int backwards) {
-  if (!CefCurrentlyOn(TID_UI) || !fixture_enabled || !query || !*query) return 0;
+  if (!CefCurrentlyOn(TID_UI) || (!fixture_enabled && !tabbed_development_enabled) ||
+      !query || !*query) return 0;
   const auto state = LookupView(id);
   const auto browser = LookupBrowser(id);
   if (!state || !browser || state->closing || browser->IsLoading() ||
