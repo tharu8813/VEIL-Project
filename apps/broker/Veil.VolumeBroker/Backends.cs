@@ -145,7 +145,7 @@ internal sealed class WindowsBitLockerBackend(BrokerConfig config) : IBitLockerB
             $recovery = @()
             if ({{(config.RecoveryProtectorId is not null ? "$true" : "$false")}}) {
                 try {
-                    $numeric = $v | Invoke-CimMethod -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]2 }
+                    $numeric = $v | Invoke-CimMethod -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]3 }
                     if ($numeric.ReturnValue -eq 0) { $recovery = @($numeric.VolumeKeyProtectorID) }
                 }
                 catch { $recovery = @() }
