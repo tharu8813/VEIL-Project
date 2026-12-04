@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0c13">
+  <meta name="description" content="VEIL은 일상적인 웹 탐색의 편리함을 유지하면서 PC에 남는 브라우저 데이터를 보호하는 Windows용 브라우저 프로젝트입니다.">
+  <link rel="icon" type="image/svg+xml" href="./assets/veil-logo.svg">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./motion.js" defer></script>
+  <title>VEIL — 프라이버시를 생각한 Windows 브라우저</title>
+</head>
+<body id="top">
+  <a class="skip" href="#main">본문 바로가기</a>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+    <symbol id="icon-vault" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9V7m3 5h2m-5 3v2m-3-5H7"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V6l-7-3-7 3v6c0 7 7 10 7 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="icon-tabs" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M8 5v5"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></symbol>
+    <symbol id="icon-github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.86c-2.78.61-3.37-1.18-3.37-1.18-.46-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.03a9.6 9.6 0 0 1 5 0c1.91-1.3 2.75-1.03 2.75-1.03.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.75c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></symbol>
+  </svg>
+
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="#top"><img src="./assets/veil-logo.svg" alt="" width="36" height="36">VEIL</a>
+      <nav aria-label="주 메뉴">
+        <a href="#features">주요 기능</a>
+        <a href="#release">배포 현황</a>
+      </nav>
+      <a class="header-github" href="https://github.com/tharu8813/VEIL-Project"><svg class="icon" aria-hidden="true"><use href="#icon-github"/></svg><span>GitHub</span></a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero shell" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="product-status"><span></span> Windows 11용 브라우저 · 개발자 프리뷰</p>
+        <h1 id="hero-title">탐색은 익숙하게.<br><em>데이터는 안전하게.</em></h1>
+        <p class="hero-description">탭을 열고, 검색하고, 즐겨찾기를 저장하세요. VEIL은 익숙한 웹 탐색을 유지하면서 PC에 남는 브라우저 데이터를 보호하는 것을 목표로 합니다.</p>
+        <div class="actions">
+          <a class="button primary" href="#features">기능 살펴보기</a>
+          <a class="button secondary" href="#release">배포 현황 보기</a>
+        </div>
+      </div>
+
+      <figure class="preview">
+        <div class="browser" aria-hidden="true">
+          <div class="tab-bar">
+            <img src="./assets/veil-logo.svg" alt="" width="23" height="23">
+            <div class="tab"><span>새 탭</span><span>×</span></div>
+            <span>＋</span>
+            <span class="window-buttons">− ▫ ×</span>
+          </div>
+          <div class="toolbar">
+            <span class="toolbar-nav">‹ › ↻</span>
+            <span class="address"><svg class="icon"><use href="#icon-search"/></svg> 주소 또는 검색어</span>
+            <span class="toolbar-nav">☆ ⋯</span>
+          </div>
+          <div class="browser-view">
+            <div class="ring ring-outer"></div>
+            <div class="ring ring-inner"></div>
+            <canvas class="strands"></canvas>
+            <div class="launch">
+              <strong>VEIL</strong>
+              <span>주소창에 웹 주소 또는 검색어를 입력하세요</span>
+              <small><b>Ctrl+L</b> 주소창 <i></i> <b>Ctrl+T</b> 새 탭</small>
+            </div>
+          </div>
+          <div class="status-bar"><span><i></i> 준비됨</span><span>VEIL Developer Preview</span></div>
+        </div>
+        <figcaption>
+          <span>VEIL 새 탭 화면 미리보기</span>
+          <button class="motion-control" type="button" hidden>모션 일시정지</button>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section class="features shell" id="features" aria-labelledby="features-title">
+      <div class="section-heading">
+        <h2 id="features-title">일상 속 프라이버시</h2>
+        <p>로그인 정보와 방문 기록을 유지하면서, 브라우저를 사용하지 않는 동안 저장 데이터를 보호하는 방향으로 개발하고 있습니다.</p>
+      </div>
+      <div class="feature-grid">
+        <article class="feature">
+          <svg class="icon" aria-hidden="true"><use href="#icon-tabs"/></svg>
+          <h3>익숙한 브라우징</h3>
+          <p>탭, 검색, 북마크, 방문 기록을 이용하고 닫은 탭을 다시 열 수 있습니다.</p>
+        </article>
+        <article class="feature">
+          <svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg>
+          <h3>개인정보 보호 프로필</h3>
+          <p>쿠키, 사이트 데이터, 방문 기록을 잠긴 저장 공간에서 보호하도록 개발하고 있습니다.</p>
+        </article>
+        <article class="feature">
+          <svg class="icon" aria-hidden="true"><use href="#icon-vault"/></svg>
+          <h3>다운로드 금고</h3>
+          <p>지원되는 다운로드를 암호화된 금고에 보관하고 필요할 때 직접 내보냅니다.</p>
+        </article>
+        <article class="feature">
+          <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg>
+          <h3>연결 및 위협 보호</h3>
+          <p>HTTPS 우선 연결, 추적 방지, 보안 DNS, 프록시 보호 모드와 위험한 사이트·파일 검사 기능을 개발하고 있습니다.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="release shell" id="release" aria-labelledby="release-title">
+      <div class="release-panel">
+        <div>
+          <h2 id="release-title">배포 현황</h2>
+          <p>VEIL은 현재 개발자용 프로토타입입니다. Windows 11(64비트)용 공개 버전이 준비되면 GitHub Releases에서 안내합니다.</p>
+          <a class="button primary" href="https://github.com/tharu8813/VEIL-Project/releases"><svg class="icon" aria-hidden="true"><use href="#icon-github"/></svg>GitHub 릴리스 확인</a>
+        </div>
+        <div class="release-note">
+          <h3>현재 개발 단계</h3>
+          <p>공개 베타와 정식 설치 파일은 아직 제공되지 않습니다. 일부 기능은 개발 환경에서 시험 중이며, 보안 검증이 완료될 때까지 실제 계정과 민감한 자료의 사용을 피해주세요.</p>
+          <a href="https://github.com/tharu8813/VEIL-Project/blob/main/README.MD">프로젝트 문서 보기</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <a class="brand" href="#top"><img src="./assets/veil-logo.svg" alt="" width="30" height="30">VEIL</a>
+      <nav aria-label="프로젝트 링크">
+        <a href="https://github.com/tharu8813/VEIL-Project/issues">제안 및 버그 신고</a>
+        <a href="https://github.com/tharu8813/VEIL-Project/blob/main/SECURITY.md">보안 정책</a>
+        <a href="https://github.com/tharu8813/VEIL-Project/blob/main/LICENSE">MPL 2.0</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
