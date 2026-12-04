@@ -7,6 +7,7 @@ is already stopped and this test's own install volume X: is not mistaken for a l
              alpha.1/alpha.2/alpha.3 payloads, writes their manifests with the production function, runs the
              tamper matrix against Read-VeilPackage, and creates a separate install volume (X:) whose
              BitLocker passphrase the operator types (it is never stored or printed).
+  PrepareVolume resumes volume setup after signing when the passphrase was rejected.
   Install    OPERATOR STEP (interactive): installs alpha.1 with package-maintenance.ps1. The production
              installer asks for the volume passphrase, shows the new recovery password and asks for it again
              (the recovery drill). Then the operator runs the installed browser as the normal user (A1, A3).
@@ -20,7 +21,7 @@ Every stage appends to C:\VEIL-Batch\package-results.json; BATCH.PS1 -Stage Fini
 Nothing here runs on the host. Restore the VM snapshot afterwards: the test certificate stays trusted in it.
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('Sign', 'Install', 'Update', 'Remove', 'Record')][string]$Stage,
+    [Parameter(Mandatory)][ValidateSet('Sign', 'PrepareVolume', 'Install', 'Update', 'Remove', 'Record')][string]$Stage,
     [string]$Work = 'C:\VEIL-Batch',
     # -Stage Record: the operator's result for a manual check (installed-unlock, installed-relock, ...).
     [string]$Id,
@@ -48,7 +49,9 @@ $bin = Join-Path $programFiles 'VEIL'
 $data = Join-Path $programData 'VEIL'
 
 function Read-Results {
-    if (Test-Path -LiteralPath $resultsFile) { Get-Content -LiteralPath $resultsFile -Raw | ConvertFrom-Json }
+    if (Test-Path -LiteralPath $resultsFile) {
+        foreach ($record in (Get-Content -LiteralPath $resultsFile -Raw | ConvertFrom-Json)) { $record }
+    }
 }
 function Save-Result([string]$Id, [string]$Status, [string]$Detail, [string]$Source = 'automatic') {
     $all = @(Read-Results)
@@ -57,7 +60,7 @@ function Save-Result([string]$Id, [string]$Status, [string]$Detail, [string]$Sou
     $next = $resultsFile + '.next'
     if (Test-Path -LiteralPath $next) { throw 'Unresolved package evidence write. Preserve it for review.' }
     ConvertTo-Json -InputObject @($all) -Depth 4 | Set-Content -LiteralPath $next -Encoding UTF8
-    if (Test-Path -LiteralPath $resultsFile) { [IO.File]::Replace($next, $resultsFile, $null) }
+    if (Test-Path -LiteralPath $resultsFile) { [IO.File]::Replace($next, $resultsFile, [NullString]::Value) }
     else { [IO.File]::Move($next, $resultsFile) }
     Write-Host ('{0,-8} {1}  {2}' -f $Status, $Id, $Detail)
 }
@@ -157,23 +160,62 @@ if ($Stage -eq 'Sign') {
         Remove-Item $copy -Recurse -Force
     }
 
-    Assert-VeilPackageEvidence @(Read-Results) $script:VeilPackageSignChecks
+}
 
-    # Separate install volume: the operator chooses its passphrase (typed again by the installer).
+if ($Stage -in 'Sign', 'PrepareVolume') {
+    Assert-VeilPackageEvidence @(Read-Results) $script:VeilPackageSignChecks
+    if ((Test-Path -LiteralPath $stateFile) -or (Test-Path -LiteralPath ($resultsFile + '.next'))) {
+        throw 'Existing install state or unresolved package evidence. Preserve it for review.'
+    }
+    $commit = (Get-Content (Join-Path $Work 'MANIFEST.JSON') -Raw | ConvertFrom-Json).commit
+    $public = Join-Path $Work 'vm-test-signing.cer'
+    $thumbprint = [Security.Cryptography.X509Certificates.X509Certificate2]::new($public).Thumbprint
+    foreach ($version in $versions) {
+        $signedPackage = Read-VeilPackage (Package-Path $version) $thumbprint
+        if ($signedPackage.sourceCommit -cne $commit -or $signedPackage.version -cne $version) {
+            throw 'Signed VM package identity does not match the batch.'
+        }
+    }
+
+    # PrepareVolume only resumes an existing lab volume after a rejected passphrase.
     $images = Join-Path $Work 'images'
     $image = Join-Path $images 'install.vhdx'
-    if (Get-Partition -DriveLetter X -ErrorAction SilentlyContinue) { throw 'Drive X: must be free.' }
-    $script = Join-Path $images 'install.diskpart'
-    'create vdisk file="{0}" maximum=1024 type=expandable' -f $image | Set-Content -Encoding ASCII $script
-    diskpart /s $script | Out-Null
-    Remove-Item $script
-    $disk = @(Mount-DiskImage -ImagePath $image -PassThru | Get-Disk)
-    if ($disk.Count -ne 1 -or $disk[0].IsBoot -or $disk[0].IsSystem -or $disk[0].PartitionStyle -ne 'RAW') { throw 'Unexpected install disk.' }
-    Initialize-Disk -InputObject $disk[0] -PartitionStyle GPT
-    New-Partition -DiskNumber $disk[0].Number -UseMaximumSize -DriveLetter X | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'VEIL_INSTALL' -Confirm:$false | Out-Null
-    $secret = Read-Host 'Choose a passphrase for the disposable install volume X: (you will type it again in the installer)' -AsSecureString
-    Enable-BitLocker -MountPoint 'X:' -EncryptionMethod XtsAes256 -PasswordProtector -Password $secret | Out-Null
-    $secret.Dispose()
+    if ($Stage -eq 'Sign') {
+        if ((Test-Path -LiteralPath $image) -or (Get-Partition -DriveLetter X -ErrorAction SilentlyContinue)) {
+            throw 'Expected a fresh install image and free drive X:.'
+        }
+        $script = Join-Path $images 'install.diskpart'
+        'create vdisk file="{0}" maximum=1024 type=expandable' -f $image | Set-Content -Encoding ASCII $script
+        diskpart /s $script | Out-Null
+        Remove-Item $script
+        $disk = @(Mount-DiskImage -ImagePath $image -PassThru | Get-Disk)
+        if ($disk.Count -ne 1 -or $disk[0].IsBoot -or $disk[0].IsSystem -or $disk[0].PartitionStyle -ne 'RAW') {
+            throw 'Unexpected install disk.'
+        }
+        Initialize-Disk -InputObject $disk[0] -PartitionStyle GPT
+        New-Partition -DiskNumber $disk[0].Number -UseMaximumSize -DriveLetter X |
+            Format-Volume -FileSystem NTFS -NewFileSystemLabel 'VEIL_INSTALL' -Confirm:$false | Out-Null
+    }
+    $disk = @(Get-DiskImage -ImagePath $image | Get-Disk)
+    $partition = Get-Partition -DriveLetter X
+    $volume = Get-Volume -DriveLetter X
+    if ($disk.Count -ne 1 -or $disk[0].IsBoot -or $disk[0].IsSystem -or $disk[0].PartitionStyle -ne 'GPT' -or
+        $disk[0].Number -ne $partition.DiskNumber -or $volume.FileSystemLabel -cne 'VEIL_INSTALL' -or
+        $volume.FileSystem -ne 'NTFS' -or (Test-Path -LiteralPath 'X:\VEIL-Profile')) {
+        throw 'X: is not the expected empty install test volume.'
+    }
+    $volume = Get-BitLockerVolume -MountPoint 'X:'
+    if ($volume.VolumeStatus -ne 'FullyDecrypted' -or $volume.ProtectionStatus -ne 'Off' -or $volume.KeyProtector) {
+        throw 'Install volume is already protected or partially prepared. Preserve it for review.'
+    }
+    do {
+        $secret = Read-Host 'Choose a passphrase of at least 8 characters for disposable X:' -AsSecureString
+        if ($secret.Length -ge 8) { break }
+        $secret.Dispose()
+        Write-Host 'The passphrase is too short. Try again.'
+    } while ($true)
+    try { Enable-BitLocker -MountPoint 'X:' -EncryptionMethod XtsAes256 -PasswordProtector -Password $secret | Out-Null }
+    finally { $secret.Dispose() }
     for ($n = 0; $n -lt 300 -and (Get-BitLockerVolume -MountPoint 'X:').VolumeStatus -ne 'FullyEncrypted'; $n++) { Start-Sleep -Seconds 2 }
     $volume = Get-BitLockerVolume -MountPoint 'X:'
     if ($volume.VolumeStatus -ne 'FullyEncrypted' -or $volume.ProtectionStatus -ne 'On') { throw 'Install volume did not finish encrypting.' }
@@ -185,7 +227,7 @@ if ($Stage -eq 'Sign') {
     icacls 'X:\VEIL-Profile' /grant ('*{0}:(OI)(CI)(M)' -f $sid) | Out-Null
     Lock-BitLocker -MountPoint 'X:' -ForceDismount | Out-Null
     Dismount-DiskImage -ImagePath $image | Out-Null
-    @{ thumbprint = $cert.Thumbprint; image = $image; profile = 'X:\VEIL-Profile'; volumeGuid = $volumeGuid
+    @{ thumbprint = $thumbprint; image = $image; profile = 'X:\VEIL-Profile'; volumeGuid = $volumeGuid
        protectorId = $protector[0].KeyProtectorId.Trim('{}'); userSid = $sid } | ConvertTo-Json | Set-Content -Encoding UTF8 $stateFile
     Write-Host ''
     Write-Host 'NEXT (operator, elevated): .\tests\vm\guest-package.ps1 -Stage Install'
@@ -205,6 +247,37 @@ $state = Get-State
 if ($Stage -eq 'Install') {
     Assert-VeilPackageEvidence @(Read-Results) $script:VeilPackageSignChecks
     Assert-VeilPackageUnrecorded @(Read-Results) @('package-install')
+    # Keep the original lab image as evidence and install from an administrator-owned copy.
+    $originalImage = Join-Path $Work 'images\install.vhdx'
+    if ($state.image -eq $originalImage) {
+        $imageItem = Get-Item -LiteralPath $originalImage -Force
+        if ($imageItem.PSIsContainer -or ($imageItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            (Get-DiskImage -ImagePath $originalImage).Attached) {
+            throw 'The original test image must be a detached regular VHDX.'
+        }
+        $commit = (Read-VeilPackage (Package-Path $versions[0]) $state.thumbprint).sourceCommit
+        $imageDirectory = Join-Path $programFiles ('VEIL-PackageLab-' + $commit.Substring(0, 8))
+        New-VeilRestrictedDirectory $imageDirectory
+        $installImage = Join-Path $imageDirectory 'install.vhdx'
+        [IO.File]::Copy($originalImage, $installImage, $false)
+        $acl = [Security.AccessControl.FileSecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)')
+        Set-Acl -LiteralPath $installImage -AclObject $acl
+        Assert-VeilAdminPath $installImage
+        if ((Get-FileHash -LiteralPath $originalImage).Hash -ne (Get-FileHash -LiteralPath $installImage).Hash) {
+            throw 'Install VHDX copy differs from the original.'
+        }
+
+        $state.image = $installImage
+        $nextState = $stateFile + '.next'
+        $stream = [IO.File]::Open($nextState, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try {
+            $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($state | ConvertTo-Json))
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        [IO.File]::Replace($nextState, $stateFile, [NullString]::Value)
+    }
     Write-Host 'The installer asks for the X: passphrase, shows a NEW recovery password (write it down outside the VM),'
     Write-Host 'then asks for that recovery password again. This is the B3 recovery drill.'
     & $maintenance -Install -Package (Package-Path $versions[0]) -SignerThumbprint $state.thumbprint -ImagePath $state.image `
