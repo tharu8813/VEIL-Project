@@ -3,6 +3,7 @@
 </p>
 <h1 align="center">VEIL</h1>
 <p align="center"><strong>Browse freely. Stay private.</strong></p>
+<p align="center"><a href="https://tharu8813.github.io/VEIL-Project/">VEIL 홈페이지</a></p>
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MPL%202.0-blue.svg" alt="License: MPL 2.0"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg" alt="Platform: Windows 11">
