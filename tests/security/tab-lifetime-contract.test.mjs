@@ -805,11 +805,12 @@ test('CEF secondary window events retain exact managed and native owner across r
 
 test('CEF fixture find is bounded, serialized and tied to native view and document lifetime', () => {
     assert.match(cefNative, /CefRefPtr<CefFindHandler> GetFindHandler\(\) override/);
+    assert.match(cefNative, /int find_cef_id = -1;\s*int last_find_cef_id = -1;/);
     assert.match(cefNative, /identifier <= state_->last_find_cef_id/);
-    assert.match(cefNative, /state_->find_cef_id != 0 && state_->find_cef_id != identifier/);
+    assert.match(cefNative, /state_->find_cef_id != -1 && state_->find_cef_id != identifier/);
     assert.match(cefNative, /if \(!final_update\) return;/);
     assert.match(cefNative, /if \(find_status == 0\) find_poisoned = true;/);
-    assert.match(cefNative, /VeilCefStartFind\([\s\S]*?!fixture_enabled[\s\S]*?state->find_active \|\| state->find_poisoned[\s\S]*?Find\(CefString\(text\), backwards == 0, false, false\)/);
+    assert.match(cefNative, /VeilCefStartFind\([\s\S]*?!fixture_enabled[\s\S]*?state->find_active \|\| state->find_poisoned[\s\S]*?state->find_cef_id = -1;[\s\S]*?Find\(CefString\(text\), backwards == 0, false, false\)/);
     assert.match(cefNative, /VeilCefEndFind\([\s\S]*?state->find_ticket != ticket\) return;[\s\S]*?state->InvalidateFind\(\);/);
     assert.match(cefView, /findInProgress \|\| string.IsNullOrWhiteSpace\(query\) \|\| query.Length > 256/);
     assert.match(cefView, /while \(!disposed && NativeHandle == id && loginContextEpoch == epoch/);

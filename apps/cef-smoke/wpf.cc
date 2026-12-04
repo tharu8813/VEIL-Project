@@ -273,8 +273,9 @@ struct ViewState {
   bool find_active = false;
   bool find_poisoned = false;
   int find_status = -1;
-  int find_cef_id = 0;
-  int last_find_cef_id = 0;
+  // CEF uses zero for the first search in a view.
+  int find_cef_id = -1;
+  int last_find_cef_id = -1;
   int find_count = -1;
 
   const uint64_t id;
@@ -542,7 +543,7 @@ class Client final : public CefClient,
                     const CefRect&, int, bool final_update) override {
     if (state_->closing || !state_->find_active || state_->find_status != 0 ||
         identifier <= state_->last_find_cef_id) return;
-    if (state_->find_cef_id != 0 && state_->find_cef_id != identifier) {
+    if (state_->find_cef_id != -1 && state_->find_cef_id != identifier) {
       state_->InvalidateFind();
       return;
     }
@@ -990,7 +991,7 @@ extern "C" __declspec(dllexport) uint64_t VeilCefStartFind(uint64_t id, const wc
   const auto ticket = ++state->find_ticket;
   state->find_active = true;
   state->find_status = 0;
-  state->find_cef_id = 0;
+  state->find_cef_id = -1;
   state->find_count = -1;
   browser->GetHost()->Find(CefString(text), backwards == 0, false, false);
   return ticket;
