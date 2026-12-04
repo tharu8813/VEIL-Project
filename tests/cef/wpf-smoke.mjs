@@ -157,6 +157,11 @@ const server = http.createServer((request, response) => {
     writeChunk();
     return;
   }
+  if (request.url === '/wpf-reload') {
+    response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+    response.end('<!doctype html><title>VEIL_CEF_WPF_RELOAD</title>');
+    return;
+  }
   if (request.url === '/wpf-isolation' || request.url === '/wpf-isolation-reopened') {
     response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
     const title = request.url === '/wpf-isolation' ? 'ISOLATION' : 'REOPENED';
@@ -213,6 +218,8 @@ try {
   assert.ok(!requests.includes('/wpf-blocked-redirect-target'), 'Disallowed redirect reached the fixture target');
   assert.match(evidence, /Native navigation refused non-HTTP redirect and completed original request as canceled/);
   assert.ok(requests.includes('/wpf-second'), 'The second address did not navigate');
+  assert.equal(requests.filter(request => request === '/wpf-reload').length, 2,
+    'Reload must reissue the fixture request exactly once');
   assert.equal(requests.filter(request => request === '/wpf-isolation').length, 1, 'Secondary view must navigate once');
   assert.equal(requests.filter(request => request === '/wpf-isolation-reopened').length, 1, 'Reopened view must navigate once');
   assert.ok(!requests.includes('/wpf-stale-handle'), 'Retired identity must not navigate');
@@ -223,6 +230,7 @@ try {
   assert.match(evidence, /Native page find observed match, no match and independent view results/);
   assert.match(evidence, /Retired secondary completion ignored after window replacement[\s\S]*CEF view slot reused with a fresh identity and clean state[\s\S]*Repeated secondary view close preserved primary view/);
   assert.match(evidence, /Observed two independent CEF views with distinct source, title, history and mute state[\s\S]*Secondary CEF view closed; stale handle rejected; primary remains live[\s\S]*Observed matched redirect, completion, and back and forward navigation/);
+  assert.match(evidence, /Observed reload reissued the exact fixture request/);
   assert.ok(requests.includes('/wpf-error'), 'The failed address did not navigate');
   assert.ok(requests.includes('/wpf-policy'), 'The permission fixture did not navigate');
   assert.equal(requests.filter(request => request === '/wpf-attachment').length, 1, 'The attachment must not be replayed');
