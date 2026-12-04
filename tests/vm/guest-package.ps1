@@ -57,7 +57,7 @@ function Save-Result([string]$Id, [string]$Status, [string]$Detail, [string]$Sou
     $next = $resultsFile + '.next'
     if (Test-Path -LiteralPath $next) { throw 'Unresolved package evidence write. Preserve it for review.' }
     ConvertTo-Json -InputObject @($all) -Depth 4 | Set-Content -LiteralPath $next -Encoding UTF8
-    if (Test-Path -LiteralPath $resultsFile) { [IO.File]::Replace($next, $resultsFile, $null) }
+    if (Test-Path -LiteralPath $resultsFile) { [IO.File]::Replace($next, $resultsFile, [NullString]::Value) }
     else { [IO.File]::Move($next, $resultsFile) }
     Write-Host ('{0,-8} {1}  {2}' -f $Status, $Id, $Detail)
 }
