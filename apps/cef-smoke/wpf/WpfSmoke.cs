@@ -95,6 +95,8 @@ public static class WpfSmoke
         var observedSources = new HashSet<string>();
         var observedTitles = new HashSet<string>();
         int historyChanges = 0;
+        int reloadStarts = 0;
+        bool reloadCompleted = false;
         browser.SourceChanged += (_, _) => observedSources.Add(browser.Source);
         browser.TitleChanged += (_, _) => observedTitles.Add(browser.DocumentTitle);
         browser.HistoryChanged += (_, _) => historyChanges++;
@@ -116,6 +118,7 @@ public static class WpfSmoke
             var path = new Uri(request.Uri).AbsolutePath;
             request.Cancel = path == "/wpf-denied";
             Trace($"Navigation {request.NavigationId} start {path} redirect={request.IsRedirected}");
+            if (path == "/wpf-reload") reloadStarts++;
             if (request.IsRedirected && path == "/wpf-first" &&
                 pendingRequests.TryGetValue(request.NavigationId, out var previous) && previous == "/wpf-address")
                 redirectMatched = true;
@@ -139,6 +142,7 @@ public static class WpfSmoke
                 completed.Error is { Domain: EngineErrorDomain.Cef, NativeCode: 404 or -379 })
                 failedHttpLoad = true;
             if (completed.IsSuccess) completedRequests.Add(path);
+            if (path == "/wpf-reload" && completed.IsSuccess) reloadCompleted = true;
         };
         bool OpenSecondary(string route)
         {
@@ -582,9 +586,24 @@ public static class WpfSmoke
             }
             else if (phase == 3 && PageStateMatches("/wpf-second", "VEIL_CEF_WPF_SECOND"))
             {
-                phase = 4;
+                phase = 40;
                 Trace("Observed matched redirect, completion, and back and forward navigation");
                 Trace("Observed shared engine source, title and history events");
+                address.Text = new Uri(new Uri(fixture), "/wpf-reload").AbsoluteUri;
+                go.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            else if (phase == 40 && reloadStarts == 1 &&
+                     PageStateMatches("/wpf-reload", "VEIL_CEF_WPF_RELOAD"))
+            {
+                reloadCompleted = false;
+                phase = 41;
+                browser.Reload();
+            }
+            else if (phase == 41 && reloadCompleted && reloadStarts >= 2 &&
+                     PageStateMatches("/wpf-reload", "VEIL_CEF_WPF_RELOAD"))
+            {
+                phase = 4;
+                Trace("Observed reload reissued the exact fixture request");
                 address.Text = new Uri(new Uri(fixture), "/wpf-error").AbsoluteUri;
                 go.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             }
