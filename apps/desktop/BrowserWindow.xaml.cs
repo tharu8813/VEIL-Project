@@ -933,6 +933,7 @@ public partial class BrowserWindow : Window
         try
         {
             ClearManagement(tab);
+            string statusBeforeClose = Status.Text;
             if (!await AnimateTabClose(item) || closing || session.IsEnding || !Tabs.Items.Contains(item)) return;
             session.RememberClosedTab(new ClosedTab(tab.Url, tab.Pinned));
             ClearManagement(tab);
@@ -946,7 +947,8 @@ public partial class BrowserWindow : Window
                 if (session.Windows.Count(window => !window.closing) > 1) { Close(); return; }
                 await OpenTab("about:blank");
             }
-            SaveTabs();
+            // A command may report a more specific result during the close animation.
+            SaveTabs(reportFailure: Status.Text == statusBeforeClose);
         }
         finally
         {
@@ -1079,18 +1081,18 @@ main{max-width:920px;margin:0 auto;padding:28px 32px}h1{margin:0 0 18px;font-siz
             .Select(tab => tab.Url == HttpsWarningUrl && tab.PendingHttp is { } plain ? plain.AbsoluteUri
                 : tab.Url == ThreatWarningUrl && tab.PendingThreat is { } blocked ? blocked.AbsoluteUri : tab.Url).ToList(), Tabs.SelectedIndex);
 
-    private void SaveTabs()
+    private void SaveTabs(bool reportFailure = true)
     {
         if (restoring || closing) return;
-        SaveSession();
+        SaveSession(reportFailure);
     }
 
-    private void SaveSession()
+    private void SaveSession(bool reportFailure = true)
     {
         try { session.Save(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Status.Text = "테스트 프로필 변경사항을 저장하지 못했습니다.";
+            if (reportFailure) Status.Text = "테스트 프로필 변경사항을 저장하지 못했습니다.";
         }
     }
 
