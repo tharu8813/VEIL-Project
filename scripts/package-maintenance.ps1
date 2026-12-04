@@ -16,6 +16,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Install')][guid]$VolumeGuid,
     [Parameter(Mandatory,ParameterSetName='Install')][guid]$ProtectorId,
     [Parameter(ParameterSetName='Install')][guid]$RecoveryProtectorId = [guid]::Empty,
+    [Parameter(ParameterSetName='Install')][switch]$PrepareCefLibrary,
     [Parameter(Mandatory,ParameterSetName='Install')][string]$UserSid
 )
 $ErrorActionPreference='Stop'
@@ -75,7 +76,12 @@ function Remove-VeilBrowserRegistration {
 
 function Assert-Tree([string]$Root) { [void]@(Get-VeilTreeFiles $Root -Restricted) }
 function Remove-RestrictedTree([string]$Root) {
-    if (Test-Path -LiteralPath $Root) { Assert-Tree $Root; Remove-Item -LiteralPath $Root -Recurse -Force }
+    if ($Root -notin @($bin,$stage,$previous,$failed,$journal)) { throw 'Unexpected package cleanup root.' }
+    if (Test-Path -LiteralPath $Root) {
+        Assert-Tree $Root
+        if ($Root -eq $journal) { Assert-VeilUpdateJournalInventory $Root }
+        Remove-Item -LiteralPath $Root -Recurse -Force
+    }
 }
 function Assert-RegisteredService {
     $registered=Get-CimInstance Win32_Service -Filter "Name='$service'"
@@ -158,6 +164,7 @@ function Restore-VeilRegistration([string]$BackupPath,[string]$ConfigPath,[strin
 function Restore-PreActivation {
     if (Test-Path -LiteralPath $committed) { throw 'Activation may have occurred. Automatic downgrade is forbidden.' }
     Assert-Tree $journal
+    Assert-VeilUpdateJournalInventory $journal
     Disable-Broker
     Assert-ClosedAndDetached
     if (Test-Path -LiteralPath $backup) {
@@ -235,6 +242,7 @@ $script:ownsStage=$false
 try {
     try { $held=$mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held=$true }
     if (-not $held) { throw 'Another maintenance operation is running.' }
+    Assert-VeilNoRecoveryVmPublication
     if ($RecoverInterruptedUpdate) {
         Assert-RegisteredService
         if (-not (Test-Path -LiteralPath $journal)) {
@@ -242,6 +250,7 @@ try {
             return
         }
         Assert-Tree $journal
+        Assert-VeilUpdateJournalInventory $journal
         if (Test-Path -LiteralPath $committed) {
             Assert-CommitMarker $committed
             # Never restore older binaries after activation may have occurred. Verify the committed
@@ -291,6 +300,7 @@ try {
             (Get-CimInstance Win32_Service -Filter "Name='$service'")) {
             throw 'Existing installation/registration requires administrator recovery, not a fresh install.'
         }
+        Assert-VeilNoRetainedLibraryRegistry
     }
     try {
         $manifest=Copy-StagedPackage
@@ -304,7 +314,7 @@ try {
         # The broker installer authenticates the entire installed tree before creating
         # or starting the service. Preserve partial registration for administrator review.
         try {
-            & (Join-Path $PSScriptRoot 'broker-service.ps1') -PackageRoot $stage -BrokerSource (Join-Path $stage 'Broker') -DesktopSource (Join-Path $stage 'Desktop') -ImagePath $ImagePath -ProfilePath $ProfilePath -VolumeGuid $VolumeGuid -ProtectorId $ProtectorId -RecoveryProtectorId $RecoveryProtectorId -UserSid $UserSid -SignerThumbprint $SignerThumbprint
+            & (Join-Path $PSScriptRoot 'broker-service.ps1') -PackageRoot $stage -BrokerSource (Join-Path $stage 'Broker') -DesktopSource (Join-Path $stage 'Desktop') -ImagePath $ImagePath -ProfilePath $ProfilePath -VolumeGuid $VolumeGuid -ProtectorId $ProtectorId -RecoveryProtectorId $RecoveryProtectorId -UserSid $UserSid -SignerThumbprint $SignerThumbprint -PrepareCefLibrary:$PrepareCefLibrary
             [void](Read-VeilPackage $bin $SignerThumbprint)
         } catch {
             $installError=$_

@@ -14,6 +14,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+#if VEIL_CEF_RECOVERY_OWNER_VM
+        return CefRecoveryVmOwnerEntry.Run(args);
+#else
 #if VEIL_CEF_PREFLIGHT_ONLY
         // Isolated validation configuration: cannot enter normal browsing.
         return CefProtectedPreflightEntry.Run(args);
@@ -171,6 +174,7 @@ internal static class Program
             }
         }
 #endif // VEIL_CEF_PREFLIGHT_ONLY
+#endif // VEIL_CEF_RECOVERY_OWNER_VM
     }
 
     /// <summary>Development check of the gate against a running broker; never starts the engine.</summary>

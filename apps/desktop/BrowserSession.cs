@@ -15,6 +15,7 @@ internal sealed class BrowserSession
     private readonly BrowserSession? parent;
     private readonly List<BrowserSession> privateSessions = [];
     private bool ending, engineLost;
+    private readonly Dispatcher libraryDispatcher = Dispatcher.CurrentDispatcher;
     internal BrowserSession(string root, DownloadVault vault)
     {
         Root = root;
@@ -161,6 +162,73 @@ internal sealed class BrowserSession
     private readonly string? persistentStatePath;
     internal string StatePath => persistentStatePath ?? throw new InvalidOperationException("Private sessions have no state file.");
     internal BrowserData Data { get; }
+
+    // The existing mounted profile owns the path. An engine or library UI
+    // cannot choose a destination or borrow the main session's private data.
+    internal bool TrySaveLibrary(Func<bool> authorized, bool captureTabs = false)
+    {
+        libraryDispatcher.VerifyAccess();
+        if (IsPrivate || IsEnding || EngineLost || !EngineHost.IsReady || persistentStatePath is null ||
+            !authorized()) return false;
+        if (IsPrivate || IsEnding || EngineLost || !EngineHost.IsReady) return false;
+        try
+        {
+            bool Commit()
+            {
+                // History and tab layout share one state file. During restoration
+                // or transfer retain the last complete layout, not a partial snapshot.
+                if (captureTabs) CaptureOpenTabs();
+                if (!authorized() || IsPrivate || IsEnding || EngineLost || !EngineHost.IsReady ||
+                    persistentStatePath is null) return false;
+                Data.Save(persistentStatePath);
+                return true;
+            }
+            return captureTabs ? Data.TryCommitTabLayout(Commit) : Commit();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+    internal bool TryCommitSearchSettings(string? engine, bool localSuggestions, Func<bool> authorized)
+    {
+        libraryDispatcher.VerifyAccess();
+        bool Authorized() => !IsPrivate && !IsEnding && !EngineLost && EngineHost.IsReady &&
+            persistentStatePath is not null && authorized();
+        // Reuse the protected-profile writer used by the library, without
+        // capturing tabs or accepting a path from the settings dialog.
+        return Data.TryCommitSearchSettings(engine, localSuggestions, Authorized,
+            () => TrySaveLibrary(Authorized));
+    }
+
+    internal bool TryCommitSitePermissions(IReadOnlyList<SitePermissionRule> rules, Func<bool> authorized)
+    {
+        libraryDispatcher.VerifyAccess();
+        bool Authorized() => !IsPrivate && !IsEnding && !EngineLost && EngineHost.IsReady &&
+            persistentStatePath is not null && authorized();
+        return Data.TryCommitSitePermissions(rules, Authorized,
+            () => TrySaveLibrary(Authorized));
+    }
+
+    internal bool TryCommitNetworkSettings(NetworkSettings chosen, Func<bool> authorized)
+    {
+        libraryDispatcher.VerifyAccess();
+        bool Authorized() => !IsPrivate && !IsEnding && !EngineLost && EngineHost.IsReady &&
+            persistentStatePath is not null && authorized();
+        // Do not modify Network, the vault transport or the live engine.
+        return Data.TryCommitNetworkSettings(chosen, Authorized,
+            () => TrySaveLibrary(Authorized));
+    }
+
+    internal bool TryCommitSecuritySettings(SecuritySettings chosen, Func<bool> authorized)
+    {
+        libraryDispatcher.VerifyAccess();
+        bool Authorized() => !IsPrivate && !IsEnding && !EngineLost && EngineHost.IsReady &&
+            persistentStatePath is not null && authorized();
+        return Data.TryCommitSecuritySettings(chosen, Authorized,
+            () => TrySaveLibrary(Authorized));
+    }
+
     internal Stack<ClosedTab> ClosedTabs { get; } = new();
     internal bool RestoringClosedTab { get; set; }
     internal int TabTransferDepth { get; set; }
@@ -185,22 +253,37 @@ internal sealed class BrowserSession
     /// <summary>The shared engine's browser process exited; no window can use it any more.</summary>
     internal bool EngineLost { get => MainSession.engineLost; set => MainSession.engineLost = value; }
 
-    /// <summary>Writes the open windows. Skipped while any window is still restoring its tabs.</summary>
-    internal void Save()
+    /// <summary>Writes a complete open-window snapshot; false means no write was committed.</summary>
+    internal bool Save()
     {
-        if (IsPrivate || TabTransferDepth != 0) return;
+        libraryDispatcher.VerifyAccess();
+        if (IsPrivate || IsEnding || TabTransferDepth != 0 || persistentStatePath is null) return false;
+        // Engine loss is intentionally allowed here: the crash handler can save
+        // the last managed tab layout before ending the session, without engine calls.
+        return Data.TryCommitTabLayout(() =>
+        {
+            if (!CaptureOpenTabs() || IsEnding) return false;
+            Data.Save(persistentStatePath);
+            return true;
+        });
+    }
+
+    private bool CaptureOpenTabs()
+    {
+        if (IsPrivate || TabTransferDepth != 0) return false;
         var open = Windows.Where(window => !window.IsClosing).ToList();
-        if (open.Count == 0 || open.Any(window => window.IsRestoring)) return;
+        if (open.Count == 0 || open.Any(window => window.IsRestoring)) return false;
         var (tabs, selected) = open[0].Snapshot();
-        Data.Tabs = tabs;
-        Data.Selected = selected;
-        Data.PinnedCount = open[0].PinnedTabCount;
-        Data.Windows = open.Count == 1 ? null :
+        int pinned = open[0].PinnedTabCount;
+        var additional = open.Count == 1 ? null :
             open.Skip(1).Select(window =>
             {
                 var snapshot = window.Snapshot();
                 return new WindowTabs(snapshot.Tabs, snapshot.Selected, window.PinnedTabCount);
             }).ToList();
-        Data.Save(StatePath);
+        // Publish only after every window has supplied its complete snapshot.
+        (Data.Tabs, Data.Selected, Data.PinnedCount, Data.Windows) =
+            (tabs, selected, pinned, additional);
+        return true;
     }
 }

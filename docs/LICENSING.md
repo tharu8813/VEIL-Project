@@ -23,6 +23,7 @@ VEIL 프로젝트의 자체 소스코드, 스크립트, 테스트 및 문서는 
 | .NET / WPF | [dotnet/wpf 라이선스](https://github.com/dotnet/wpf/blob/main/LICENSE.TXT), 실제 배포 런타임·패키지 고지 |
 | Microsoft Edge WebView2 SDK / Runtime | [Microsoft WebView2 배포 문서](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution), 해당 버전의 Microsoft 라이선스 및 재배포 조건 |
 | Rust 의존성 (age, tempfile, zeroize 및 전이 의존성) | [Cargo.toml](../crates/veil-security/Cargo.toml), [Cargo.lock](../crates/veil-security/Cargo.lock), 각 패키지의 라이선스 원문 |
+| CEF / Chromium (개발 후보) | 고정 CEF 배포본의 LICENSE.txt, Chromium 전이 구성 요소 및 재배포 고지 검토 (미완료) |
 | Qt/PySide6 실험 환경 | 실제 사용·배포하는 패키지의 라이선스와 조건 (현 데스크톱 제품의 필수 엔진으로 간주하지 않음) |
 
 ## 첫 공개 릴리즈 전 확인
@@ -34,3 +35,7 @@ VEIL 프로젝트의 자체 소스코드, 스크립트, 테스트 및 문서는 
 - [보안 릴리즈 게이트](11-security-release-gates.md)는 별도로 충족해야 한다.
 
 참고: [MPL 2.0 공식 원문](https://www.mozilla.org/en-US/MPL/2.0/) · [Mozilla 공식 FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/)
+
+## CEF 개발 후보 고지 및 통합 인벤토리
+
+CEF Native CI는 기존 잠금 의존성의 고지와 SBOM을 생성하고, CEF 후보의 관측 파일·부분 SBOM·배포본 라이선스와 같은 소스 커밋으로 연결한다. `cef-combined-development.cdx.json`은 불완전한 개발용 목록이며 `cef-license-review.json`은 입력별 해시와 미검토 사항을 기록한다. 기존 WebView2 SDK는 잠금 목록에 남아 있으므로 제거된 것으로 표시하지 않는다. CEF LICENSE.txt 보존만으로 Chromium 전체 라이선스·고지 의무를 충족했다고 판단하지 않는다. 실제 서명 배포물의 파일 대응, 전이 의존성별 라이선스, 고지, 소스 제공 경로, 독립 검토가 필요하다. 기존 일반 제품 패키징 정책은 변경하지 않는다.

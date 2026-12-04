@@ -170,6 +170,17 @@ internal sealed class ProtectedProfileSession : IDisposable
             return true;
         }
 
+#if VEIL_CEF_PREFLIGHT_ONLY
+        // Prepare only the fixed layout under the authenticated desktop lock.
+        // No runtime/environment export, child creation or broker handoff.
+        internal void PrepareLayoutOnly()
+        {
+            RequireCurrentPreparation();
+            _ = CefProtectedProfilePreparation.Prepare(ProductRoot, session.broker, StillAuthorized);
+            RequireCurrentPreparation();
+        }
+#endif
+
         // This plan uses the same authenticated broker as the lease. The
         // caller owns the lease and must dispose it before the parent session.
         // Returned paths/environment are a snapshot, never launch authority.
@@ -256,6 +267,31 @@ internal sealed class ProtectedProfileSession : IDisposable
         }
     }
 
+#if VEIL_CEF_RECOVERY_OWNER_VM
+    // No profile lock or engine. Verify the actual broker owner from this STA.
+    internal void RequireRecoveryVmOwner()
+    {
+        if (Environment.CurrentManagedThreadId != ownerThread || disposed ||
+            !unlockAttempted || !attachedHere || notifications.LockRequested ||
+            authenticatedVolumeGuid is null)
+            throw new ProfileLocationException("VM owner authority unavailable.");
+        RequireBrokerOwner();
+        if (notifications.LockRequested)
+            throw new ProfileLocationException("VM owner authority revoked.");
+    }
+
+    internal void CompleteRecoveryVmCleanup()
+    {
+        if (Environment.CurrentManagedThreadId != ownerThread || disposed ||
+            !unlockAttempted || !attachedHere || authenticatedVolumeGuid is not { } guid)
+            throw new ProfileLocationException("VM owner cleanup unavailable.");
+        CefPreflightCleanup.RequireClosed(guid, attachedHere, broker.QueryRegisteredVolume,
+            broker.Lock, broker.Detach);
+        authenticatedVolumeGuid = null;
+        disposed = true;
+    }
+#endif
+
     internal static void ClearPassword(char[]? password) =>
         CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(password.AsSpan()));
 
@@ -263,6 +299,34 @@ internal sealed class ProtectedProfileSession : IDisposable
     // Success requires acknowledged commands and the exact authenticated
     // volume. On refusal the normal finally/Dispose and crash watcher still
     // attempt best-effort cleanup, but may never manufacture preflight PASS.
+    // Do not acquire a desktop profile lock or open runtime files. The
+    // broker independently takes custody and consumes this authentication.
+    internal void RunBrokerSuspendedProbe()
+    {
+        if (Environment.CurrentManagedThreadId != ownerThread || disposed ||
+            !unlockAttempted || notifications.LockRequested ||
+            authenticatedVolumeGuid is not { } guid)
+            throw new ProfileLocationException("No authenticated CEF diagnostic session.");
+        RequireBrokerOwner();
+        if (notifications.LockRequested)
+            throw new ProfileLocationException("CEF diagnostic authority revoked.");
+        broker.ProbeCefSuspended(guid);
+        // Only an acknowledged receipt and a fresh locked-volume observation
+        // can complete this mode. Never issue a second probe or unlock.
+        var locked = broker.QueryRegisteredVolume();
+        if (notifications.LockRequested || locked is not { Unlocked: false, ReadyToUnlock: true } ||
+            !string.Equals(locked.VolumeGuid, guid, StringComparison.OrdinalIgnoreCase))
+            throw new ProfileLocationException("CEF diagnostic relock unconfirmed.");
+        if (attachedHere)
+        {
+            broker.Detach();
+            if (broker.QueryRegisteredVolume() is not null)
+                throw new ProfileLocationException("CEF diagnostic detach unconfirmed.");
+        }
+        authenticatedVolumeGuid = null;
+        disposed = true;
+    }
+
     internal void CompleteCefPreflightCleanup()
     {
         if (Environment.CurrentManagedThreadId != ownerThread || disposed ||

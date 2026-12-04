@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { watch } from 'node:fs';
 import { mkdtemp, readFile, readdir } from 'node:fs/promises';
@@ -29,6 +30,11 @@ const isDownloadFile = file => /\.crdownload$/i.test(file) ||
   file.toLowerCase().endsWith(deniedFile) || file.toLowerCase().endsWith(deniedBlob);
 const server = http.createServer((request, response) => {
   requests.push(request.url);
+  if (request.url === '/wpf-blocked-redirect') {
+    // Same local server, wrong scheme. No external traffic is needed.
+    response.writeHead(302, { Location: 'https://' + request.headers.host + '/wpf-blocked-redirect-target' }).end();
+    return;
+  }
   if (request.url === '/wpf-address') {
     response.writeHead(302, { Location: '/wpf-first' }).end();
     return;
@@ -117,8 +123,10 @@ const server = http.createServer((request, response) => {
   if (['/wpf-owned-attachment', '/wpf-owned-truncated', '/wpf-owned-saturated', '/wpf-owned-redirect-target'].includes(request.url)) {
     if (request.url === '/wpf-owned-attachment') {
       const authenticated = hasSessionCookie(request);
-      pageAttachmentRequests.push([request.method, request.headers['x-veil-fixture-handoff'], authenticated]);
-      if (!authenticated) {
+      // Reject the first explicit handoff even when its cookie is present.
+      const status = authenticated && pageAttachmentRequests.length > 0 ? 200 : 401;
+      pageAttachmentRequests.push([request.method, request.headers['x-veil-fixture-handoff'], authenticated, status]);
+      if (status === 401) {
         response.writeHead(401, { 'Content-Length': 0, 'Cache-Control': 'no-store' }).end();
         return;
       }
@@ -161,7 +169,7 @@ const server = http.createServer((request, response) => {
   }
   response.writeHead(200, { 'Content-Type': 'text/html' });
   const title = request.url === '/wpf-first' ? 'WPF_OK' : 'WPF_SECOND';
-  response.end(`<!doctype html><script>document.title="VEIL_CEF_"+"${title}"</script>`);
+  response.end(`<!doctype html><body>${request.url === '/wpf-first' ? 'VEIL-FIND-PRIMARY-MARKER' : ''}<script>document.title="VEIL_CEF_"+"${title}"</script></body>`);
 });
 
 server.listen(0, '127.0.0.1');
@@ -201,6 +209,9 @@ try {
   assert.ok(requests.includes('/wpf-address'), 'The address bar did not navigate');
   assert.ok(requests.includes('/wpf-first'), 'The redirect did not navigate');
   assert.ok(!requests.includes('/wpf-denied'), 'Canceled navigation contacted the server');
+  assert.equal(requests.filter(route => route === '/wpf-blocked-redirect').length, 1);
+  assert.ok(!requests.includes('/wpf-blocked-redirect-target'), 'Disallowed redirect reached the fixture target');
+  assert.match(evidence, /Native navigation refused non-HTTP redirect and completed original request as canceled/);
   assert.ok(requests.includes('/wpf-second'), 'The second address did not navigate');
   assert.equal(requests.filter(request => request === '/wpf-isolation').length, 1, 'Secondary view must navigate once');
   assert.equal(requests.filter(request => request === '/wpf-isolation-reopened').length, 1, 'Reopened view must navigate once');
@@ -209,26 +220,28 @@ try {
     assert.equal(requests.filter(request => request === route).length, 1, 'Parallel request must not replay');
   assert.ok(parallelCancelClosed && parallelKeepFinished, 'Cancel must close only the canceled HTTP response');
   assert.match(evidence, /Observed both CEF vault streams receiving data concurrently[\s\S]*Canceled parallel vault published no object; surviving vault restored all 786432 bytes/);
-  assert.match(evidence, /CEF view slot reused with a fresh identity and clean state[\s\S]*Repeated secondary view close preserved primary view/);
+  assert.match(evidence, /Native page find observed match, no match and independent view results/);
+  assert.match(evidence, /Retired secondary completion ignored after window replacement[\s\S]*CEF view slot reused with a fresh identity and clean state[\s\S]*Repeated secondary view close preserved primary view/);
   assert.match(evidence, /Observed two independent CEF views with distinct source, title, history and mute state[\s\S]*Secondary CEF view closed; stale handle rejected; primary remains live[\s\S]*Observed matched redirect, completion, and back and forward navigation/);
   assert.ok(requests.includes('/wpf-error'), 'The failed address did not navigate');
   assert.ok(requests.includes('/wpf-policy'), 'The permission fixture did not navigate');
   assert.equal(requests.filter(request => request === '/wpf-attachment').length, 1, 'The attachment must not be replayed');
   assert.equal(requests.filter(request => request === '/wpf-response').length, 1, 'The body must come from the original request');
   assert.ok(!requests.includes('/wpf-owned-redirect-target'), 'Owned attachment followed a redirect');
-  for (const route of ['/wpf-owned-truncated', '/wpf-owned-redirect', '/wpf-owned-saturated', '/wpf-owned-attachment']) {
+  for (const route of ['/wpf-owned-truncated', '/wpf-owned-redirect', '/wpf-owned-saturated']) {
     assert.equal(requests.filter(request => request === route).length, 1, `${route} must not be replayed`);
   }
   assert.match(evidence, /Development adapter rejected unsupported profile, network and navigation inputs[\s\S]*Navigation request canceled before HTTP[\s\S]*Observed JavaScript title[\s\S]*Observed matched redirect, completion, and back and forward navigation[\s\S]*Observed HTTP failure completion[\s\S]*Observed rejected HTTP and Blob downloads, geolocation and media permissions[\s\S]*WPF window closed[\s\S]*CEF browser closed[\s\S]*WPF dispatcher stopped/);
   assert.match(evidence, /Observed shared mute state round trip; playback and favicon unavailable/);
+  assert.match(evidence, /Unattached and disposed view commands rejected without changing live mute state/);
   assert.match(evidence, /Observed shared engine source, title and history events/);
   assert.match(evidence, /Normal fixture shutdown emitted no unexpected process failure/);
   assert.match(evidence, /CEF view registry drained and vault task settled/);
   assert.match(evidence, /Observed mandatory native popup denial/);
   assert.ok(!requests.includes('/wpf-popup-target'), 'Denied popup must not reach HTTP');
   assert.match(evidence, /Intercepted the page attachment before browser navigation reached HTTP/);
-  assert.deepEqual(pageAttachmentRequests, [['GET', '1', true]],
-    'Only the native same-origin handoff may send the authenticated attachment request');
+  assert.deepEqual(pageAttachmentRequests, [['GET', '1', true, 401], ['GET', '1', true, 200]],
+    'Each native same-origin handoff must send exactly one GET with the fixture cookie');
   assert.deepEqual(anonymousCredentialObservations, [
     ['/wpf-owned-truncated', false], ['/wpf-owned-redirect', false], ['/wpf-owned-saturated', false],
   ], 'Anonymous fixture requests must not receive the session cookie');
@@ -243,7 +256,12 @@ try {
     const ciphertext = await readFile(join(fixtureTemp, object));
     assert.ok(!ciphertext.includes(body.subarray(0, 512)), 'The stored object contains a plaintext fixture segment');
   }
-  assert.match(evidence, /Rust vault aborted the truncated stream without publishing an object[\s\S]*CEF refused the redirect and Rust vault published no object or response bytes[\s\S]*CEF canceled the saturated stream and Rust vault published no object[\s\S]*Rust vault streamed and restored all 786432 bytes/);
+  assert.match(evidence, /Rust vault aborted the truncated stream without publishing an object[\s\S]*CEF refused the redirect and Rust vault published no object or response bytes[\s\S]*CEF canceled the saturated stream and Rust vault published no object[\s\S]*CEF rejected the unauthorized attachment and Rust vault published no object or response bytes[\s\S]*Rust vault streamed and restored all 786432 bytes/);
+  const expectedSha256 = createHash('sha256').update(streamedBody).digest('hex').toUpperCase();
+  for (const transfer of ['Parallel', 'Authenticated']) {
+    const restored = new RegExp('^' + transfer + ' restored SHA-256: ([A-F0-9]{64})\\r?$', 'm').exec(evidence);
+    assert.equal(restored?.[1], expectedSha256, transfer + ' restored SHA-256 must match the original response');
+  }
   const observed = /Verified 98304 response bytes in memory\. Blocked attachment passed (\d+) bytes to the filter\./.exec(evidence);
   assert.ok(observed);
   assert.ok(Number(observed[1]) < body.length, 'The delayed attachment should be canceled before the full body arrives');

@@ -1,0 +1,53 @@
+name: CEF recovery VM unsigned candidates
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unsigned-candidates:
+    # Dedicated same-repository lab preparation branch only; no secrets or signing.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.head_ref, 'codex/cef-library-vm-bundle'))
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build exact unsigned VM pair
+        shell: powershell
+        env:
+          CANDIDATE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'veil-recovery-vm-pair'
+          & .\tests\vm\build-cef-recovery-vm-pair.ps1 -Commit $env:CANDIDATE_COMMIT -OutputDirectory $out
+      - name: Upload unsigned broker payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: veil-recovery-vm-broker-unsigned-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/veil-recovery-vm-pair/broker/unsigned/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload unsigned owner payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: veil-recovery-vm-owner-unsigned-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/veil-recovery-vm-pair/owner/unsigned/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build observation
+        uses: actions/upload-artifact@v4
+        with:
+          name: veil-recovery-vm-build-observation-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/veil-recovery-vm-pair/build-observation.json
+          if-no-files-found: error
+          retention-days: 7

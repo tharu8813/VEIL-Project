@@ -64,3 +64,29 @@ test('old or future TCP probe timestamps cannot claim current protection', () =>
     assert.match(policy, /TimeSpan age = \(now \?\? DateTimeOffset\.Now\) - checkedAt\.Value;/);
     assert.match(policy, /age < TimeSpan\.Zero \|\| age > TimeSpan\.FromSeconds\(30\)/);
 });
+
+
+const networkDataSource = await readFile('apps/desktop/BrowserData.cs', 'utf8');
+const networkUi = await readFile('apps/desktop/BrowserWindow.Network.cs', 'utf8');
+test('network choice uses session-owned persistence without changing the applied transport', () => {
+    assert.match(networkDataSource, /if \(chosen.Problem is not null \|\| !authorized\(\)\) return false;\s*var previous = Network;[\s\S]*?Network = chosen == NetworkSettings.Standard \? null : chosen;\s*committed = authorized\(\) && save\(\);[\s\S]*?if \(!committed\) Network = previous;/);
+    const commit = sessionSource.slice(sessionSource.indexOf('internal bool TryCommitNetworkSettings('), sessionSource.indexOf('internal Stack<ClosedTab>'));
+    assert.match(commit, /libraryDispatcher.VerifyAccess\(\);\s*bool Authorized\(\) => !IsPrivate && !IsEnding && !EngineLost && EngineHost.IsReady &&\s*persistentStatePath is not null && authorized\(\);[\s\S]*?return Data.TryCommitNetworkSettings\(chosen, Authorized,\s*\(\) => TrySaveLibrary\(Authorized\)\);/);
+    assert.doesNotMatch(commit, /\bNetwork\s*=|\bConfigureNetwork\(|\bApplyDns\(|\bInitializeAsync\(/);
+    assert.match(networkUi, /bool Authorized\(\) => SettingsReady\(\) && IsActive && session.SettingsUiOpen && session.PermissionUiOpen;\s*if \(!session.TryCommitNetworkSettings\(chosen, Authorized\)\)[\s\S]*?return;\s*\}\s*foreach \(var window in session.Windows.ToArray\(\)\)/);
+    assert.doesNotMatch(networkUi, /\bdata\.Save\(|\bdata\.Network\s*=(?!=)/);
+    assert.match(sessionSource, /internal NetworkSettings Network \{ get; \}/);
+});
+
+
+
+const securityUi = await readFile('apps/desktop/BrowserWindow.Security.cs', 'utf8');
+test('security policy uses profile commit before touching the live manager or views', () => {
+    assert.match(networkDataSource, /internal bool TryCommitSecuritySettings\([^)]*\)\s*\{\s*if \(!authorized\(\)\) return false;\s*var previous = Security;[\s\S]*?var normalized = chosen with \{ Recovered = false \};\s*Security = normalized == SecuritySettings.Default \? null : normalized;\s*committed = authorized\(\) && save\(\);[\s\S]*?if \(!committed\) Security = previous;/);
+    assert.match(sessionSource, /internal bool TryCommitSecuritySettings\([^)]*\)\s*\{\s*libraryDispatcher.VerifyAccess\(\);\s*bool Authorized\(\) => !IsPrivate && !IsEnding && !EngineLost && EngineHost.IsReady &&\s*persistentStatePath is not null && authorized\(\);\s*return Data.TryCommitSecuritySettings\(chosen, Authorized,\s*\(\) => TrySaveLibrary\(Authorized\)\);/);
+    assert.match(manager, /if \(!persist\(normalized\)\) return false;\s*Saved = normalized;\s*var current = views\(\).ToList\(\);[\s\S]*?foreach \(var view in current\) all &= Set\(view, Saved.SmartScreen\);/);
+    assert.match(securityUi, /bool Authorized\(\) => SettingsReady\(\) && IsActive && session.SettingsUiOpen && session.PermissionUiOpen;\s*ChangeSecurity\(chosen, Authorized\);/);
+    assert.match(securityUi, /if \(!session.Security.Change\(chosen, settings => session.TryCommitSecuritySettings\(settings, authorized\)\)\)[\s\S]*?return false;\s*\}\s*UpdateSecurityIndicators\(\);\s*Status.Text = session.Security.State != SmartScreenState.Applied/);
+    assert.doesNotMatch(securityUi, /\bdata\.Save\(|\bdata\.Security\s*=(?!=)/);
+});
+

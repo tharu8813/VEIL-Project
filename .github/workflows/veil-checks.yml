@@ -54,6 +54,109 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Compile independent migration reviewer and verify refusal outside install
+        shell: pwsh
+        run: |
+          dotnet build apps/tools/Veil.MigrationReviewer/Veil.MigrationReviewer.csproj -c Release --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Resolve-Path 'apps/tools/Veil.MigrationReviewer/bin/Release/net10.0-windows/Veil.MigrationReviewer.exe'
+          foreach ($arg in @('--unknown', '--review-migration', '--review-migration --owner 101')) {
+            $child = Start-Process -FilePath $exe.Path -ArgumentList $arg -PassThru
+            try {
+              if (-not $child.WaitForExit(15000)) { $child.Kill(); throw 'Reviewer refusal timed out.' }
+              if ($child.ExitCode -ne 2) { throw "Expected reviewer refusal exit 2, got $($child.ExitCode)." }
+            } finally { $child.Dispose() }
+          }
+
+      - name: Compile isolated CEF diagnostic broker and check wire boundary
+        shell: pwsh
+        run: |
+          dotnet build apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj -c CefDiagnostic --no-restore --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/security/CefProcessBindingCheck/CefProcessBindingCheck.csproj -c CefDiagnostic -- --diagnostic-wire-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile recovery VM candidate and verify isolation outside install
+        shell: pwsh
+        run: |
+          dotnet build apps/broker/Veil.VolumeBroker/Veil.VolumeBroker.csproj -c CefRecoveryVm --no-restore --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root = 'apps/broker/Veil.VolumeBroker/bin'
+          $candidate = Resolve-Path "$root/CefRecoveryVm/net10.0-windows/Veil.VolumeBroker.dll"
+          $release = Resolve-Path "$root/Release/net10.0-windows/Veil.VolumeBroker.dll"
+          $marker = 'VEIL CEF Recovery VM Validation Only'
+          if ([Diagnostics.FileVersionInfo]::GetVersionInfo($candidate.Path).ProductName -cne $marker -or
+              [Diagnostics.FileVersionInfo]::GetVersionInfo($release.Path).ProductName -ceq $marker) {
+            throw 'Recovery VM build marker mismatch.'
+          }
+          $exe = Join-Path (Split-Path $candidate.Path) 'Veil.VolumeBroker.exe'
+          foreach ($argsText in @('--unknown','--service','--cef-recovery-export --confirm-maintenance','--cef-recovery-finalize --confirm-maintenance','--cef-recovery-probe-server --confirm-maintenance')) {
+            $child = Start-Process -FilePath $exe -ArgumentList $argsText -PassThru
+            try {
+              if (-not $child.WaitForExit(10000)) { $child.Kill(); throw 'VM candidate refusal timed out.' }
+              if ($child.ExitCode -ne 2) { throw "Expected VM refusal exit 2, got $($child.ExitCode)." }
+            } finally { $child.Dispose() }
+          }
+          . ./scripts/package-common.ps1
+          $refused = $false
+          # Build output layout mirrors a Broker subdirectory only in a temporary fixture.
+          $lab = Join-Path $env:RUNNER_TEMP ('veil-vm-marker-' + [guid]::NewGuid().ToString('N'))
+          try {
+            [void][IO.Directory]::CreateDirectory((Join-Path $lab 'Broker'))
+            Copy-Item -LiteralPath $candidate.Path -Destination (Join-Path $lab 'Broker/Veil.VolumeBroker.dll')
+            try { Assert-VeilNotRecoveryVmBroker $lab } catch { $refused = $true }
+            if (-not $refused) { throw 'Ordinary package accepted VM candidate.' }
+            Copy-Item -LiteralPath $release.Path -Destination (Join-Path $lab 'Broker/Veil.VolumeBroker.dll') -Force
+            Assert-VeilNotRecoveryVmBroker $lab
+          } finally { Remove-Item -LiteralPath $lab -Recurse -Force }
+
+      - name: Compile isolated recovery owner desktop and verify refusal outside install
+        shell: pwsh
+        run: |
+          dotnet build apps/desktop/Veil.Desktop.csproj -c CefRecoveryOwnerVm --no-restore --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root = 'apps/desktop/bin'
+          $candidate = Resolve-Path "$root/CefRecoveryOwnerVm/net10.0-windows/Veil.Desktop.dll"
+          $release = Resolve-Path "$root/Release/net10.0-windows/Veil.Desktop.dll"
+          $marker = 'VEIL CEF Recovery Owner VM Only'
+          if ([Diagnostics.FileVersionInfo]::GetVersionInfo($candidate.Path).ProductName -cne $marker -or
+              [Diagnostics.FileVersionInfo]::GetVersionInfo($release.Path).ProductName -ceq $marker) {
+            throw 'Recovery owner build marker mismatch.'
+          }
+          $exe = Join-Path (Split-Path $candidate.Path) 'Veil.Desktop.exe'
+          foreach ($argsText in @('--unknown','--cef-recovery-hold-owner --confirm-disposable-vm')) {
+            $info = [Diagnostics.ProcessStartInfo]::new()
+            $info.FileName = $exe
+            $info.UseShellExecute = $false
+            foreach ($arg in $argsText.Split(' ')) { $info.ArgumentList.Add($arg) }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            Write-Host "Testing VM owner refusal: $argsText"
+            $child = [Diagnostics.Process]::Start($info)
+            if ($null -eq $child) { throw "Unable to launch VM owner refusal: $argsText" }
+            try {
+              if (-not $child.WaitForExit(30000)) {
+                $child.Kill($true)
+                if (-not $child.WaitForExit(5000)) { throw "VM owner timeout cleanup not confirmed: $argsText" }
+                throw "VM owner refusal timed out: $argsText"
+              }
+              if ($child.ExitCode -ne 2) { throw "Expected VM owner refusal exit 2, got $($child.ExitCode): $argsText" }
+              Write-Host "PASS VM owner refusal: $argsText ($($clock.ElapsedMilliseconds) ms)"
+            } finally { $child.Dispose() }
+          }
+          . ./scripts/package-common.ps1
+          $lab = Join-Path $env:RUNNER_TEMP ('veil-owner-marker-' + [guid]::NewGuid().ToString('N'))
+          try {
+            [void][IO.Directory]::CreateDirectory((Join-Path $lab 'Desktop'))
+            [void][IO.Directory]::CreateDirectory((Join-Path $lab 'Broker'))
+            Copy-Item -LiteralPath $candidate.Path -Destination (Join-Path $lab 'Desktop/Veil.Desktop.dll')
+            Copy-Item -LiteralPath 'apps/broker/Veil.VolumeBroker/bin/Release/net10.0-windows/Veil.VolumeBroker.dll' -Destination (Join-Path $lab 'Broker/Veil.VolumeBroker.dll')
+            $refused = $false
+            try { Assert-VeilNotRecoveryVmBroker $lab } catch { $refused = $true }
+            if (-not $refused) { throw 'Ordinary package accepted VM owner.' }
+            Copy-Item -LiteralPath $release.Path -Destination (Join-Path $lab 'Desktop/Veil.Desktop.dll') -Force
+            Assert-VeilNotRecoveryVmBroker $lab
+          } finally { Remove-Item -LiteralPath $lab -Recurse -Force }
+
       - name: Compile isolated CEF preflight entry and verify refusal outside install
         shell: pwsh
         run: |
@@ -106,7 +209,7 @@ jobs:
 
       - name: Check service installer safety invariants
         shell: pwsh
-        run: node --test tests/install/broker-service-contract.test.mjs tests/install/package-maintenance-contract.test.mjs tests/install/package-version.test.mjs tests/install/package-manifest.test.mjs
+        run: node --test tests/install/broker-service-contract.test.mjs tests/install/package-maintenance-contract.test.mjs tests/install/package-version.test.mjs tests/install/package-manifest.test.mjs tests/install/cef-pin-consistency.test.mjs
 
       - name: Check VM package evidence completeness
         shell: powershell
@@ -137,7 +240,7 @@ jobs:
       # SEC-004: the Procmon trace analyzer is pure parsing; the capture itself runs only in the VM.
       - name: Check local-write evidence analyzers
         shell: pwsh
-        run: node --test tests/security/async-handlers.test.mjs tests/security/profile-gate-contract.test.mjs tests/cef/nested-evidence.test.mjs tests/security/outside-writes.test.mjs tests/security/jump-list-evidence.test.mjs tests/phase3/phase34-vm.test.mjs tests/phase3/power-loss.test.mjs tests/vm/internet-batch.test.mjs
+        run: node --test tests/security/async-handlers.test.mjs tests/security/profile-gate-contract.test.mjs tests/cef/nested-evidence.test.mjs tests/cef/process-trace.test.mjs tests/security/outside-writes.test.mjs tests/security/jump-list-evidence.test.mjs tests/phase3/phase34-vm.test.mjs tests/phase3/power-loss.test.mjs tests/vm/internet-batch.test.mjs
 
       - name: Check download retry context contract
         shell: pwsh

@@ -91,12 +91,40 @@ function Assert-VeilInternalVersion([string]$Version) {
     return $value
 }
 
+# Ordinary package paths never accept the VM-only candidate.
+function Assert-VeilNoRecoveryVmPublication {
+    $programFiles = [Environment]::GetFolderPath('ProgramFiles')
+    $data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'VEIL'
+    foreach ($path in @((Join-Path $programFiles 'VEIL.recovery-vm-staging'),
+        (Join-Path $programFiles 'VEIL.recovery-vm-original-broker'),
+        (Join-Path $data 'library-recovery-vm-publication'),
+        (Join-Path $data 'cef-recovery-vm-validation.sha256'),
+        (Join-Path $programFiles 'VEIL.recovery-vm-owner-staging'),
+        (Join-Path $programFiles 'VEIL.recovery-vm-original-desktop'),
+        (Join-Path $data 'library-recovery-vm-owner-publication'))) {
+        if (Test-Path -LiteralPath $path) { throw 'VM recovery publication exists; preserve state and restore disposable snapshot.' }
+    }
+}
+
+function Assert-VeilNotRecoveryVmBroker([string]$Root) {
+    $desktop = Join-Path $Root 'Desktop\Veil.Desktop.dll'
+    if ((Test-Path -LiteralPath $desktop) -and
+        [Diagnostics.FileVersionInfo]::GetVersionInfo($desktop).ProductName -ceq 'VEIL CEF Recovery Owner VM Only') {
+        throw 'Recovery VM-only desktop refused in ordinary package.'
+    }
+    $dll = Join-Path $Root 'Broker\Veil.VolumeBroker.dll'
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductName -ceq 'VEIL CEF Recovery VM Validation Only') {
+        throw 'Recovery VM-only broker refused in ordinary package.'
+    }
+}
+
 function Write-VeilPackageManifest([string]$Root,[string]$Version,[string]$Commit,[Security.Cryptography.X509Certificates.X509Certificate2]$Certificate) {
     # Inventory every file (SHA-256 and length) and sign the manifest bytes with a detached CMS signature.
     # Shared by build-package.ps1 and the offline VM package test so both use one manifest format.
     [void](Assert-VeilInternalVersion $Version)
     $Root = (Get-Item -LiteralPath $Root -Force).FullName
     if ($Commit -notmatch '^[0-9a-f]{40}$') { throw 'Expected a 40-hex source commit.' }
+    Assert-VeilNotRecoveryVmBroker $Root
     $files = @(Get-VeilTreeFiles $Root -WithRelativePath | ForEach-Object {
         $name = $_.Relative
         Assert-VeilRelativeFile $name
@@ -162,8 +190,44 @@ function Read-VeilPackage([string]$Root,[string]$Thumbprint) {
         $actual.Add($name,$true)
     }
     if ($actual.Count -ne $expected.Count) { throw 'Package file missing.' }
+    Assert-VeilNotRecoveryVmBroker $Root
     foreach ($image in @('Desktop\Veil.Desktop.exe','Desktop\veil-vault.exe','Broker\Veil.VolumeBroker.exe')) {
         Assert-VeilSignedImage (Join-Path $Root $image) $Thumbprint
     }
     return $manifest
+}
+
+
+# Registry-only remnants must block a fresh install even if ProgramData
+# has been lost. The native reader uses HKLM64, no-follow and only error 2
+# as absence. Never create or remove a container in this check.
+function Assert-VeilNoRetainedLibraryRegistry {
+    if (-not [Environment]::Is64BitProcess -or $PSVersionTable.PSEdition -ne 'Desktop') {
+        throw 'Recovery preservation requires native x64 Windows PowerShell.'
+    }
+    if (-not ('Veil.Install.LibraryPreparation' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'CefLibraryPreparation.cs')
+    }
+    if ([Veil.Install.LibraryPreparation]::AnchorContainerExists() -or
+        [Veil.Install.LibraryPreparation]::JournalContainerExists() -or
+        [Veil.Install.LibraryPreparation]::ClaimContainerExists() -or
+        [Veil.Install.LibraryPreparation]::TrustContainerExists()) {
+        throw 'Retained or partial CEF library registry evidence requires administrator review; fresh install refused.'
+    }
+}
+
+# The package-update journal is not the authenticated library journal.
+# Only its known regular transaction files may be removed. Unknown names,
+# directories, links and partial recovery artifacts require inspection.
+function Assert-VeilUpdateJournalInventory([string]$Root) {
+    Assert-VeilAdminPath $Root
+    $rootItem = Get-Item -LiteralPath $Root -Force
+    if (-not $rootItem.PSIsContainer) { throw 'Expected update journal directory.' }
+    foreach ($item in Get-ChildItem -LiteralPath $Root -Force) {
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $item.Name -cnotmatch '\A(?:broker\.(?:previous|next|restore)\.json|committed)(?:\.pending-[0-9a-f]{32})?\z') {
+            throw 'Unexpected update journal evidence; preserve for administrator review.'
+        }
+        Assert-VeilAdminPath $item.FullName
+    }
 }

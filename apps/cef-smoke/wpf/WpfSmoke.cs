@@ -39,6 +39,7 @@ public static class WpfSmoke
         bool secondaryNavigationSucceeded = false;
         int secondaryStarts = 0;
         ulong firstSecondaryHandle = 0;
+        Action<EngineNavigationCompletedEventArgs>? secondaryCompletion = null, retiredSecondaryCompletion = null;
         void CloseSecondary()
         {
             if (secondaryWindow is not null && !secondaryWindowClosed && !secondaryClosing)
@@ -79,9 +80,11 @@ public static class WpfSmoke
         var closing = false;
         var windowClosed = false;
         var phase = -1;
+        Task<bool?>? primaryFind = null, secondaryFind = null, absentFind = null;
         var pendingRequests = new Dictionary<ulong, string>();
         var completedRequests = new HashSet<string>();
         var canceledByPolicy = false;
+        var blockedRedirect = false;
         var redirectMatched = false;
         var failedHttpLoad = false;
         FixtureVault? vaultStream = null;
@@ -130,6 +133,7 @@ public static class WpfSmoke
                 return;
             }
             if (path == "/wpf-denied" && completed.IsCanceled) canceledByPolicy = true;
+            if (path == "/wpf-blocked-redirect" && completed.IsCanceled) blockedRedirect = true;
             // Empty error responses can surface as ERR_HTTP_RESPONSE_CODE_FAILURE.
             if (path == "/wpf-error" && !completed.IsSuccess && !completed.IsCanceled &&
                 completed.Error is { Domain: EngineErrorDomain.Cef, NativeCode: 404 or -379 })
@@ -138,52 +142,82 @@ public static class WpfSmoke
         };
         bool OpenSecondary(string route)
         {
+            // A window reservation cannot replace a still-draining native view.
+            if (closing || (secondary is not null &&
+                (!secondaryWindowClosed || CefNative.VeilCefClosed(secondaryHandle) == 0)))
+                return false;
+            retiredSecondaryCompletion = secondaryCompletion;
             secondaryClosing = secondaryWindowClosed = secondaryLoaded = secondaryNavigationSucceeded = false;
             secondaryStarts = 0;
             secondaryHandle = 0;
-        var second = (CefDevelopmentView)engine.CreateView();
-        secondary = second;
-        var secondWindow = new Window { Title = "VEIL CEF secondary", Width = 480, Height = 320,
-            Left = -32000, Top = -32000, ShowActivated = false, ShowInTaskbar = false,
-            Content = second.Element };
-        secondaryWindow = secondWindow;
-        var secondaryUrl = new Uri(new Uri(fixture!), route).AbsoluteUri;
-        second.NavigationStarting += (_, request) =>
-        {
-            secondaryStarts++;
-            request.Cancel = request.Uri != secondaryUrl;
-        };
-        second.NavigationCompleted += (_, completed) =>
-            secondaryNavigationSucceeded = completed.IsSuccess && completed.NativeResult.Domain == EngineErrorDomain.Cef;
-        second.ProcessFailed += (_, _) => unexpectedProcessFailures++;
-        secondWindow.Closing += (_, e) =>
-        {
-            if (!secondaryClosing)
+            var second = (CefDevelopmentView)engine.CreateView();
+            secondary = second;
+            var secondWindow = new Window { Title = "VEIL CEF secondary", Width = 480, Height = 320,
+                Left = -32000, Top = -32000, ShowActivated = false, ShowInTaskbar = false,
+                Content = second.Element };
+            secondaryWindow = secondWindow;
+            var secondaryUrl = new Uri(new Uri(fixture!), route).AbsoluteUri;
+            ulong pendingId = 0, lastId = 0;
+            bool OwnsSecondary() => ReferenceEquals(secondary, second) &&
+                ReferenceEquals(secondaryWindow, secondWindow);
+            bool AcceptSecondaryEvent() => OwnsSecondary() && !closing &&
+                !secondaryClosing && !secondaryWindowClosed && secondaryLoaded &&
+                secondaryHandle != 0 && second.NativeHandle == secondaryHandle &&
+                CefNative.VeilCefClosed(secondaryHandle) == 0;
+            second.NavigationStarting += (_, request) =>
             {
-                secondaryClosing = true;
-                secondaryHandle = second.NativeHandle;
-                CefNative.VeilCefCancelOwnedAttachment(secondaryHandle);
+                request.Cancel = !AcceptSecondaryEvent() || request.Uri != secondaryUrl ||
+                    request.IsRedirected || request.NavigationId == 0 || request.NavigationId <= lastId;
+                if (request.Cancel) return;
+                pendingId = lastId = request.NavigationId;
+                secondaryStarts++;
+            };
+            void CompleteSecondary(EngineNavigationCompletedEventArgs completed)
+            {
+                if (!AcceptSecondaryEvent() || pendingId == 0 || pendingId != completed.NavigationId) return;
+                pendingId = 0;
+                secondaryNavigationSucceeded = completed.IsSuccess &&
+                    completed.NativeResult.Domain == EngineErrorDomain.Cef;
             }
-            e.Cancel = CefNative.VeilCefTryClose(secondaryHandle) == 0;
-        };
-        secondWindow.Closed += (_, _) =>
-        {
-            second.Dispose();
-            secondaryWindowClosed = true;
-        };
-        secondWindow.Loaded += async (_, _) =>
-        {
-            await second.InitializeAsync();
-            secondaryHandle = second.NativeHandle;
-            secondaryLoaded = true;
-            second.Navigate(secondaryUrl);
-        };
-        secondWindow.Show();
-        if (!Rejects(() => engine.CreateView()))
-        {
-            Trace("Development fixture accepted a third view");
-            return false;
-        }
+            secondaryCompletion = CompleteSecondary;
+            second.NavigationCompleted += (_, completed) => CompleteSecondary(completed);
+            second.ProcessFailed += (_, _) =>
+            {
+                if (AcceptSecondaryEvent()) unexpectedProcessFailures++;
+            };
+            secondWindow.Closing += (_, e) =>
+            {
+                if (!OwnsSecondary()) return;
+                if (!secondaryClosing)
+                {
+                    secondaryClosing = true;
+                    pendingId = 0;
+                    second.InvalidateFixtureLoginContext();
+                    secondaryHandle = second.NativeHandle;
+                    CefNative.VeilCefCancelOwnedAttachment(secondaryHandle);
+                }
+                e.Cancel = CefNative.VeilCefTryClose(secondaryHandle) == 0;
+            };
+            secondWindow.Closed += (_, _) =>
+            {
+                second.Dispose();
+                if (OwnsSecondary()) secondaryWindowClosed = true;
+            };
+            secondWindow.Loaded += async (_, _) =>
+            {
+                if (!OwnsSecondary() || closing || secondaryClosing || secondaryLoaded) return;
+                await second.InitializeAsync();
+                if (!OwnsSecondary() || closing || secondaryClosing || secondaryWindowClosed) return;
+                secondaryHandle = second.NativeHandle;
+                secondaryLoaded = true;
+                second.Navigate(secondaryUrl);
+            };
+            secondWindow.Show();
+            if (!Rejects(() => engine.CreateView()))
+            {
+                Trace("Development fixture accepted a third view");
+                return false;
+            }
             return true;
         }
         if (fixture is not null)
@@ -241,12 +275,25 @@ public static class WpfSmoke
                 // An unattached reservation must count toward capacity and be released by disposal.
                 var reservation = engine.CreateView();
                 bool reservedLimit = Rejects(() => engine.CreateView());
+                bool RejectsInactiveCommands(IBrowserEngineView view) =>
+                    Rejects(view.GoBack) && Rejects(view.GoForward) &&
+                    Rejects(view.Reload) && Rejects(view.Stop) &&
+                    Rejects(() => view.ReloadIgnoringCacheAsync()) &&
+                    Rejects(() => view.InitializeAsync()) &&
+                    Rejects(() => view.SetMuted(true)) &&
+                    Rejects(() => { _ = view.ZoomFactor; }) &&
+                    Rejects(() => view.ZoomFactor = 1.25) &&
+                    Rejects(() => view.Navigate(new Uri(new Uri(fixture), "/wpf-isolation").AbsoluteUri));
+                bool unattachedRefused = RejectsInactiveCommands(reservation);
                 reservation.Dispose();
-                if (!reservedLimit || !OpenSecondary("/wpf-isolation"))
+                bool disposedRefused = RejectsInactiveCommands(reservation);
+                if (!reservedLimit || !unattachedRefused || !disposedRefused ||
+                    browser.IsMuted != false || !OpenSecondary("/wpf-isolation"))
                 {
                     window.Close();
                     return;
                 }
+                Trace("Unattached and disposed view commands rejected without changing live mute state");
                 address.Text = new Uri(new Uri(fixture), "/wpf-denied").AbsoluteUri;
                 Trace("WPF loaded and submitting address");
                 go.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -314,8 +361,14 @@ public static class WpfSmoke
             if (fixture is null) return;
             if (phase == -1 && canceledByPolicy)
             {
-                phase = 0;
+                phase = -2;
                 Trace("Navigation request canceled before HTTP");
+                browser.Navigate(new Uri(new Uri(fixture), "/wpf-blocked-redirect").AbsoluteUri);
+            }
+            else if (phase == -2 && blockedRedirect)
+            {
+                phase = 0;
+                Trace("Native navigation refused non-HTTP redirect and completed original request as canceled");
                 address.Text = fixture;
                 go.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             }
@@ -342,6 +395,31 @@ public static class WpfSmoke
                     return;
                 }
                 Trace("Observed two independent CEF views with distinct source, title, history and mute state");
+                primaryFind = browser.FindTextAsync("VEIL-FIND-PRIMARY-MARKER", false);
+                secondaryFind = second.FindTextAsync("VEIL-FIND-PRIMARY-MARKER", false);
+                phase = 20;
+            }
+            else if (phase == 20 && primaryFind is { IsCompleted: true } && secondaryFind is { IsCompleted: true })
+            {
+                if (!primaryFind.IsCompletedSuccessfully || primaryFind.Result != true ||
+                    !secondaryFind.IsCompletedSuccessfully || secondaryFind.Result != false)
+                {
+                    Trace("Native page find result or view isolation failed");
+                    window.Close();
+                    return;
+                }
+                absentFind = browser.FindTextAsync("VEIL-FIND-ABSENT-MARKER", true);
+                phase = 21;
+            }
+            else if (phase == 21 && absentFind is { IsCompleted: true })
+            {
+                if (!absentFind.IsCompletedSuccessfully || absentFind.Result != false)
+                {
+                    Trace("Fresh backward page find failed");
+                    window.Close();
+                    return;
+                }
+                Trace("Native page find observed match, no match and independent view results");
                 phase = 10;
                 CloseSecondary();
             }
@@ -379,6 +457,23 @@ public static class WpfSmoke
                     window.Close();
                     return;
                 }
+                // Invoke the retired managed completion path with a synthetic
+                // failure; no native event or real renderer crash is simulated.
+                if (retiredSecondaryCompletion is null)
+                {
+                    window.Close();
+                    return;
+                }
+                retiredSecondaryCompletion(new EngineNavigationCompletedEventArgs(1, false, false,
+                    new EngineNavigationError(EngineErrorDomain.Cef, -2, "Synthetic retired completion")));
+                if (!secondaryNavigationSucceeded || secondaryStarts != 1 ||
+                    secondaryHandle != reopened.NativeHandle)
+                {
+                    Trace("Retired secondary completion changed current window state");
+                    window.Close();
+                    return;
+                }
+                Trace("Retired secondary completion ignored after window replacement");
                 Trace("CEF view slot reused with a fresh identity and clean state");
                 if (fixtureVault is null)
                 {
@@ -455,6 +550,7 @@ public static class WpfSmoke
                     return;
                 }
                 Trace("Canceled parallel vault published no object; surviving vault restored all 786432 bytes");
+                Trace($"Parallel restored SHA-256: {kept.RestoredSha256}");
                 phase = 12;
             }
             else if (phase == 12 && secondaryWindowClosed && CefNative.VeilCefClosed(secondaryHandle) != 0)
@@ -528,14 +624,15 @@ public static class WpfSmoke
                     _ => "/wpf-owned-attachment",
                 };
                 var url = new Uri(new Uri(fixture), path).AbsoluteUri;
-                if (vaultScenario == VaultScenario.Full &&
+                bool requiresHandoff = vaultScenario is VaultScenario.Unauthorized or VaultScenario.Full;
+                if (requiresHandoff &&
                     CefNative.VeilCefStartOwnedAttachment(browser.NativeHandle, url, vaultStream.ChunkCallback) != 0)
                 {
                     Trace("CEF accepted an attachment without a page handoff");
                     window.Close();
                     return;
                 }
-                if (!vaultStream.Ready.Result || (vaultScenario == VaultScenario.Full
+                if (!vaultStream.Ready.Result || (requiresHandoff
                     ? CefNative.VeilCefClickFixtureAttachment(browser.NativeHandle, url)
                     : CefNative.VeilCefStartOwnedAttachment(browser.NativeHandle, url, vaultStream.ChunkCallback)) == 0)
                 {
@@ -543,7 +640,7 @@ public static class WpfSmoke
                     window.Close();
                     return;
                 }
-                phase = vaultScenario == VaultScenario.Full ? 9 : 7;
+                phase = requiresHandoff ? 9 : 7;
             }
             else if (phase == 9 && CefNative.VeilCefPageAttachmentIntercepted(browser.NativeHandle) != 0)
             {
@@ -563,6 +660,7 @@ public static class WpfSmoke
                 {
                     VaultScenario.Truncated => -1,
                     VaultScenario.Redirect => -1,
+                    VaultScenario.Unauthorized => -1,
                     VaultScenario.Saturated => -2,
                     _ => FixtureVault.BodySize,
                 };
@@ -589,12 +687,14 @@ public static class WpfSmoke
                     {
                         VaultScenario.Truncated => "Rust vault aborted the truncated stream without publishing an object",
                         VaultScenario.Redirect => "CEF refused the redirect and Rust vault published no object or response bytes",
+                        VaultScenario.Unauthorized => "CEF rejected the unauthorized attachment and Rust vault published no object or response bytes",
                         _ => "CEF canceled the saturated stream and Rust vault published no object",
                     });
                     vaultScenario = vaultScenario switch
                     {
                         VaultScenario.Truncated => VaultScenario.Redirect,
                         VaultScenario.Redirect => VaultScenario.Saturated,
+                        VaultScenario.Saturated => VaultScenario.Unauthorized,
                         _ => VaultScenario.Full,
                     };
                     vaultStream = new FixtureVault(fixtureVault!, CefDevelopmentEngine.FixtureProfile, vaultScenario);
@@ -604,6 +704,7 @@ public static class WpfSmoke
                 {
                     result = 0;
                     Trace($"Rust vault streamed and restored all {FixtureVault.BodySize} bytes from the owned CEF request");
+                    Trace($"Authenticated restored SHA-256: {vaultStream.RestoredSha256}");
                     window.Close();
                 }
             }
