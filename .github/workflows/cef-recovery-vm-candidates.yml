@@ -31,21 +31,21 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'veil-recovery-vm-pair'
           & .\tests\vm\build-cef-recovery-vm-pair.ps1 -Commit $env:CANDIDATE_COMMIT -OutputDirectory $out
       - name: Upload unsigned broker payload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: veil-recovery-vm-broker-unsigned-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/veil-recovery-vm-pair/broker/unsigned/
           if-no-files-found: error
           retention-days: 7
       - name: Upload unsigned owner payload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: veil-recovery-vm-owner-unsigned-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/veil-recovery-vm-pair/owner/unsigned/
           if-no-files-found: error
           retention-days: 7
       - name: Upload build observation
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: veil-recovery-vm-build-observation-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/veil-recovery-vm-pair/build-observation.json

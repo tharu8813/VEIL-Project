@@ -115,7 +115,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/package-cef-nested-smoke.ps1 -BuildRoot $work -RunnerRoot $runner -OutputRoot (Join-Path $work 'nested-bundle') -SourceCommit $env:GITHUB_SHA
       - name: Upload unsigned test-only runtime bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cef-nested-smoke-${{ github.sha }}
           path: ${{ runner.temp }}/veil-cef-${{ github.run_id }}-${{ github.run_attempt }}/nested-bundle/
@@ -160,7 +160,7 @@ jobs:
           node scripts/cef-license-integration.mjs (Join-Path $work 'cef-candidate-build-observation.json') (Join-Path $work 'CEF-LICENSE.txt') (Join-Path $work 'cef-candidate-partial.cdx.json') (Join-Path $work 'base-sbom.cdx.json') (Join-Path $work 'base-third-party-notices.md') (Join-Path $work 'LICENSE') (Join-Path $work 'NOTICE') (Join-Path $work 'cef-combined-development.cdx.json') (Join-Path $work 'cef-license-review.json') $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload unsigned candidate observation only (not release evidence)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cef-candidate-observation-${{ github.sha }}
           path: |
