@@ -53,6 +53,9 @@ public partial class BrowserWindow : Window
     private readonly BrowserWindow? adoptionSource;
     private bool closing;
     private bool restoring = true;
+    // The first window could not open any tab. It stays in the restoring state so the saved layout is not
+    // replaced by an empty one; a new-tab command retries the whole restore.
+    private bool startupBlocked;
     private bool smokeRun;
     private bool openingDownloads;
     // Views can be attached while initialization awaits and before a TabItem is published.
@@ -154,42 +157,7 @@ public partial class BrowserWindow : Window
             await session.StartProxyMonitorAsync();
             UpdateNetworkIndicator();
             if (closing || session.IsEnding || session.EngineLost) return;
-            if (adopted is not null)
-            {
-                if (adoptionSource is null || !adoptionSource.TransferTabTo(adopted, this, 0, initializingTarget: true))
-                {
-                    Close();
-                    return;
-                }
-            }
-            else
-            {
-                bool primary = initialUrls is null;
-                var urls = primary ? data.Tabs : initialUrls!;
-                int selected = primary ? data.Selected : initialSelected;
-                string[] list = urls.Count == 0 ? ["about:blank"] : urls.ToArray();
-                int savedPins = primary ? data.PinnedCount : initialPinnedCount;
-                int pins = savedPins >= 0 && savedPins <= urls.Count ? savedPins : 0;
-                for (int i = 0; i < list.Length; i++)
-                {
-                    string url = list[i];
-                    await OpenTab(IsWebUrl(url) || IsInternalUrl(url) ? url : "about:blank", pinned: i < pins);
-                }
-                if (closing) return;
-                if (Tabs.Items.Count > 0)
-                    Tabs.SelectedIndex = Math.Clamp(selected, 0, Tabs.Items.Count - 1);
-                if (primary && data.Windows is { } others)
-                    foreach (var other in others) OpenWindow(other.Tabs, other.Selected, cascade: true, pinnedCount: other.PinnedCount);
-            }
-            restoring = false;
-            if (adopted is not null) SaveSession();
-            Status.Text = "준비";
-            if (startupAddress is { } external)
-            {
-                startupAddress = null;
-                if (await OpenTab(external) is null && !closing) Status.Text = "외부 링크를 열지 못했습니다.";
-            }
-            if (Active?.Url == "about:blank") FocusAddress();
+            await OpenInitialTabsAsync();
         }
         catch (Exception)
         {
@@ -199,6 +167,51 @@ public partial class BrowserWindow : Window
                 Status.Text = "테스트 엔진을 시작하지 못했습니다. WebView2 런타임과 프로필 위치를 확인하세요.";
             }
         }
+    }
+
+    private async Task OpenInitialTabsAsync()
+    {
+        if (adopted is not null)
+        {
+            if (adoptionSource is null || !adoptionSource.TransferTabTo(adopted, this, 0, initializingTarget: true))
+            {
+                Close();
+                return;
+            }
+        }
+        else
+        {
+            bool primary = initialUrls is null;
+            var urls = primary ? data.Tabs : initialUrls!;
+            int selected = primary ? data.Selected : initialSelected;
+            string[] list = urls.Count == 0 ? ["about:blank"] : urls.ToArray();
+            int savedPins = primary ? data.PinnedCount : initialPinnedCount;
+            int pins = savedPins >= 0 && savedPins <= urls.Count ? savedPins : 0;
+            for (int i = 0; i < list.Length; i++)
+            {
+                string url = list[i];
+                await OpenTab(IsWebUrl(url) || IsInternalUrl(url) ? url : "about:blank", pinned: i < pins);
+            }
+            if (closing) return;
+            if (primary && Tabs.Items.Count == 0)
+            {
+                startupBlocked = true; // OpenTab already reported why
+                return;
+            }
+            if (Tabs.Items.Count > 0)
+                Tabs.SelectedIndex = Math.Clamp(selected, 0, Tabs.Items.Count - 1);
+            if (primary && data.Windows is { } others)
+                foreach (var other in others) OpenWindow(other.Tabs, other.Selected, cascade: true, pinnedCount: other.PinnedCount);
+        }
+        restoring = false;
+        if (adopted is not null) SaveSession();
+        Status.Text = "준비";
+        if (startupAddress is { } external)
+        {
+            startupAddress = null;
+            if (await OpenTab(external) is null && !closing) Status.Text = "외부 링크를 열지 못했습니다.";
+        }
+        if (Active?.Url == "about:blank") FocusAddress();
     }
 
     internal void SetStartupAddress(string? address) => startupAddress = ExternalAddress.Parse(address);
@@ -283,7 +296,7 @@ public partial class BrowserWindow : Window
 
     private async Task<BrowserTab?> OpenTab(string? url, bool select = true, int? index = null, bool pinned = false)
     {
-        if (!session.EngineHost.IsReady || closing || session.IsEnding || session.EngineLost ||
+        if (!session.EngineHost.IsReady || closing || startupBlocked || session.IsEnding || session.EngineLost ||
             (session.IsPrivate && IsInternalUrl(url))) return null;
         // Reject an unsupported backend before creating or attaching any content.
         if (session.EngineHost is not WebView2BrowserEngine)
@@ -348,12 +361,12 @@ public partial class BrowserWindow : Window
             }
             return tab;
         }
-        catch (Exception)
+        catch (Exception error)
         {
             engineView.Dispose();
             Pages.Children.Remove(element);
             if (Tabs.Items.Contains(item)) Tabs.Items.Remove(item);
-            if (!closing) Status.Text = "탭을 열 수 없습니다. WebView2 런타임과 테스트 프로필을 확인하세요.";
+            if (!closing) Status.Text = EngineFolderProblem.Describe(error, Path.Combine(session.Root, "webview2"));
             return null;
         }
         finally { initializingViews.Remove(engineView); }
@@ -1231,7 +1244,15 @@ main{max-width:920px;margin:0 auto;padding:28px 32px}h1{margin:0 0 18px;font-siz
 
     private async void NewTabClick(object sender, RoutedEventArgs args)
     {
-        try { if (await OpenTab("about:blank") is not null) FocusAddress(); }
+        try
+        {
+            if (startupBlocked)
+            {
+                startupBlocked = false;
+                await OpenInitialTabsAsync();
+            }
+            else if (await OpenTab("about:blank") is not null) FocusAddress();
+        }
         catch (Exception error) when (RecoverableFailure.Is(error)) { if (!closing) Status.Text = "탭을 열 수 없습니다."; }
     }
 
