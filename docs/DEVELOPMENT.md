@@ -17,7 +17,7 @@ dotnet build apps/desktop
 dotnet .\apps\desktop\bin\Debug\net10.0-windows\Veil.Desktop.dll
 ```
 
-SDK는 `Microsoft.Web.WebView2` 1.0.4370.26으로 고정합니다(실제 기준은 `apps/desktop/Veil.Desktop.csproj`와 잠금 파일). 일반적으로 NuGet의 잠긴 의존성을 사용하세요. 오프라인 환경에서 동일 버전의 SDK를 별도로 준비했다면 다음 명령으로 지정할 수 있습니다.
+SDK는 `Microsoft.Web.WebView2` 1.0.4402.50으로 고정합니다(실제 기준은 `apps/desktop/Veil.Desktop.csproj`와 잠금 파일). 일반적으로 NuGet의 잠긴 의존성을 사용하세요. 오프라인 환경에서 동일 버전의 SDK를 별도로 준비했다면 다음 명령으로 지정할 수 있습니다.
 
 ```powershell
 $veilSdk = 'C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/ModelBuilder'
@@ -80,6 +80,7 @@ node tests/integration/desktop.mjs
 node tests/integration/desktop.mjs --crash-cycle
 node tests/phase3/profile-routing.mjs
 node tests/phase3/engine-kill.mjs --cycles 5
+node tests/phase3/engine-blocked.mjs
 node tests/phase4/vault-capture.mjs
 node tests/phase4/vault-persist.mjs
 node tests/phase5/network-guard.mjs

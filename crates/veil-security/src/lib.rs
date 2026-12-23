@@ -49,17 +49,17 @@ impl Keyring {
     /// Generates three distinct identities without writing anything.
     pub fn generate() -> Self {
         Self {
-            profile: x25519::Identity::generate(),
-            download: x25519::Identity::generate(),
-            backup: x25519::Identity::generate(),
+            profile: generate_identity(),
+            download: generate_identity(),
+            backup: generate_identity(),
         }
     }
 
     fn rotate_content_keys(&self) -> Self {
         Self {
             profile: self.profile.clone(),
-            download: x25519::Identity::generate(),
-            backup: x25519::Identity::generate(),
+            download: generate_identity(),
+            backup: generate_identity(),
         }
     }
 
@@ -259,6 +259,13 @@ fn require_passphrase(passphrase: &SecretString) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// The stored format uses X25519 recipients (ADR-0002). age deprecates generating them in favour of its
+/// post-quantum type; switching would change every envelope and object, so it needs its own decision.
+#[allow(deprecated)]
+fn generate_identity() -> x25519::Identity {
+    x25519::Identity::generate()
 }
 
 fn parse_identity(line: Option<&str>) -> io::Result<x25519::Identity> {
