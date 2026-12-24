@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, statfs, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, resolve, win32 } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, toNamespacedPath, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { validatePreflight } from '../phase3/phase34-vm.mjs';
@@ -77,6 +77,30 @@ export async function fillToReserve(parent, filler, capacity) {
     return { written, remaining };
 }
 
+// NTFS keeps a file of a few hundred bytes inside its MFT record, so vault metadata and small
+// indexes can still be published when no cluster is free. Use up the free MFT records too.
+// Each level holds one directory and two empty files: such a small directory index also stays in
+// its record. One wide directory would need a cluster and fail while records are still free.
+export async function exhaustFileRecords(root, capacity, io = { mkdir, writeFile }) {
+    const limit = Math.ceil(capacity / 1024); // an MFT record is at least 1 KiB
+    let created = 0, level = toNamespacedPath(root);
+    const full = async create => {
+        try { await create(); } catch (error) {
+            if (error.code === 'ENOSPC') return true;
+            throw error;
+        }
+        if (++created > limit) throw new Error('File record filler exceeded verified volume capacity.');
+        return false;
+    };
+    if (await full(() => io.mkdir(level))) return created;
+    while (true) {
+        for (const name of ['a', 'b'])
+            if (await full(() => io.writeFile(join(level, name), '', { flag: 'wx' }))) return created;
+        level = join(level, 'd');
+        if (await full(() => io.mkdir(level))) return created;
+    }
+}
+
 // Publication writes may fit in a single allocation unit. Unlike the body test, leave
 // no intentional reserve; a successful vault write is a failed trial, never a PASS.
 export async function fillForPublication(parent, filler, capacity) {
@@ -103,7 +127,8 @@ export async function fillForPublication(parent, filler, capacity) {
     } finally { await handle.close(); }
     const remaining = await freeBytes(parent);
     assert.ok(exhausted && written > 0 && remaining <= 64 * 1024, 'Unable to establish exhausted publication volume');
-    return { written, remaining };
+    const records = await exhaustFileRecords(filler + '.records', capacity);
+    return { written, remaining: await freeBytes(parent), records };
 }
 
 export async function verifyLabMount(parent, volume) {

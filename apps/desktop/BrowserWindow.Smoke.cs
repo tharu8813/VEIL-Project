@@ -13,6 +13,9 @@ public partial class BrowserWindow
         ShowActivated = false;
         ShowInTaskbar = false;
         smokeRun = true;
+#if DEBUG
+        if (stage is "engine-locked" or "engine-readonly") { ConfigureBlockedEngineSmoke(stage, report); return; }
+#endif
         Loaded += async (_, _) =>
         {
             var checks = new List<string>();

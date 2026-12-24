@@ -33,6 +33,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Locked restore failed.' }
         dotnet publish $project.File -c Release --no-restore --self-contained false -o (Join-Path $out $project.Folder) "-p:Version=$Version" "-p:FileVersion=$fileVersion" "-p:InformationalVersion=$Version+$commit" "-p:IncludeSourceRevisionInInformationalVersion=false"
         if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
+        # SEC-004: a serviceable package makes the .NET host write to C:\ProgramData at every start.
+        if (Get-ChildItem -LiteralPath (Join-Path $out $project.Folder) -Filter '*.deps.json' | Select-String -Pattern '"serviceable":\s*true') {
+            throw 'Published dependency file contains a serviceable package.'
+        }
     }
     Copy-Item -LiteralPath 'crates/veil-security/target/release/veil-vault.exe' -Destination (Join-Path $out 'Desktop\veil-vault.exe') -Force
     foreach ($image in @('Desktop\Veil.Desktop.exe','Desktop\veil-vault.exe','Broker\Veil.VolumeBroker.exe')) {

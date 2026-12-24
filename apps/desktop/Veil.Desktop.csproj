@@ -40,7 +40,7 @@
     <None Include="../../crates/veil-security/target/release/veil-vault.exe" Link="veil-vault.exe" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="'$(VeilWebView2Sdk)' == ''">
-    <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4370.26]" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4402.50]" />
   </ItemGroup>
   <ItemGroup Condition="'$(VeilWebView2Sdk)' != ''">
     <Reference Include="Microsoft.Web.WebView2.Core" HintPath="$(VeilWebView2Sdk)/Microsoft.Web.WebView2.Core.dll" />
@@ -48,4 +48,15 @@
     <None Include="$(VeilWebView2Sdk)/runtimes/win-x64/native/WebView2Loader.dll"
           Link="WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- SEC-004: for every package marked serviceable the .NET host records its name and version in
+       C:\ProgramData\Microsoft\NetFramework\BreadcrumbStore, outside the protected volume, before any
+       VEIL code runs. Clear the flag; publish copies this file, and build-package.ps1 checks the copy. -->
+  <Target Name="VeilClearServiceableFlag" AfterTargets="GenerateBuildDependencyFile" Condition="Exists('$(ProjectDepsFilePath)')">
+    <PropertyGroup>
+      <VeilDepsText>$([System.IO.File]::ReadAllText('$(ProjectDepsFilePath)'))</VeilDepsText>
+      <VeilDepsCleared>$(VeilDepsText.Replace('"serviceable": true', '"serviceable": false'))</VeilDepsCleared>
+    </PropertyGroup>
+    <WriteLinesToFile Condition="'$(VeilDepsText)' != '$(VeilDepsCleared)'" File="$(ProjectDepsFilePath)"
+                      Lines="$([MSBuild]::Escape('$(VeilDepsCleared)'))" Overwrite="true" />
+  </Target>
 </Project>

@@ -10,6 +10,8 @@ Rust `age` 0.12.1을 기본 기능 없이 사용한다. 키 봉투에는 표준 
 
 프로필 데이터, 다운로드 객체, 백업용 키를 독립 생성한다. 합성 테스트에는 scrypt `log2(N)=17`, `r=8`, `p=1`을 적용하고 그 이상의 작업 계수를 거부한다. 출시용 작업 비용은 대상 기기와 오프라인 위협 기준에 맞춰 다시 결정한다.
 
+**2026-12-24 갱신.** `age` 0.13.0으로 올리고 `legacy` 기능만 켠다. 0.13은 X25519 API를 이 기능 뒤로 옮기고 새 X25519 키 생성을 양자내성 형식(`age::pq`)으로 대체하도록 권고한다. 저장 형식은 바꾸지 않았다. 0.12.1로 만든 합성 키 봉투와 세 용도의 객체를 고정 파일로 두고 계속 읽을 수 있는지 시험한다([format_compat](../../crates/veil-security/tests/format_compat.rs)). 양자내성 형식 전환은 기존 봉투·객체의 이전 절차가 필요한 별도 결정이다.
+
 ## 대안
 
 libsodium의 Argon2id와 secretstream은 유력한 대안이다. 바인딩 및 키 봉투 포맷을 추가로 검증해야 한다. Windows CNG는 운영체제 암호 원시 기능을 제공하며 청크 경계와 최종 무결성 검증은 상위 계층에서 설계해야 한다. 이 실험의 목표는 기존 표준 파일 포맷으로 독립 검증을 빠르게 시작하는 것이다. [libsodium secretstream](https://doc.libsodium.org/secret-key_cryptography/secretstream) · [Windows CNG](https://learn.microsoft.com/windows/win32/seccng/cng-portal)

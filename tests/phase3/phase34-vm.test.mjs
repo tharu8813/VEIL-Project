@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { executePlan, makePlan, validatePreflight } from './phase34-vm.mjs';
-import { assertLabChild, frames } from '../phase4/vault-disk-full.mjs';
+import { dirname } from 'node:path';
+import { assertLabChild, exhaustFileRecords, frames } from '../phase4/vault-disk-full.mjs';
 
 const guest = {
     virtualBox: true, noDefaultRoute: true, elevated: false, uuid: 'lab-guest', boot: 'lab-boot', systemDrive: 'C:',
@@ -120,6 +121,26 @@ test('actual publication disk-full modes require a separately verified small vol
             '--browser-profile-parent', main.parent, '--publication', publication]);
         assert.equal(item.lab, main.parent);
     }
+});
+
+test('publication filler uses up file records with small directories and stops only at ENOSPC', async () => {
+    const volume = records => {
+        const children = new Map();
+        const create = async path => {
+            if (records-- <= 0) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+            const parent = dirname(path);
+            children.set(parent, (children.get(parent) ?? 0) + 1);
+        };
+        return { children, mkdir: create, writeFile: create };
+    };
+    for (const records of [0, 1, 2, 3, 4, 3000]) {
+        const io = volume(records);
+        assert.equal(await exhaustFileRecords('W:\\small\\records', 256 * 1024 ** 2, io), records);
+        assert.ok([...io.children.values()].every(count => count <= 3), 'directory index must stay in its record');
+    }
+    await assert.rejects(exhaustFileRecords('W:\\small\\records', 64 * 1024, volume(Infinity)), /exceeded verified/);
+    const denied = async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+    await assert.rejects(exhaustFileRecords('W:\\small\\records', 1024 ** 2, { mkdir: denied, writeFile: denied }), /denied/);
 });
 
 test('package staging disk-full uses a separate verified small volume and primary evidence', () => {

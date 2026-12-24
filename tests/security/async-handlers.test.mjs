@@ -9,7 +9,8 @@ import test from 'node:test';
 
 const directory = resolve('apps/desktop');
 // Debug-only harnesses: a failure there is the test result, not a user-facing crash.
-const excluded = new Set(['BrowserWindow.Smoke.cs', 'BrowserWindow.Phase6Smoke.cs', 'EngineProbe.cs']);
+const excluded = new Set(['BrowserWindow.Smoke.cs', 'BrowserWindow.Phase6Smoke.cs',
+    'BrowserWindow.EngineBlockedSmoke.cs', 'EngineProbe.cs']);
 const files = readdirSync(directory).filter(name => name.endsWith('.cs') && !excluded.has(name))
     .map(name => ({ name, text: readFileSync(join(directory, name), 'utf8') }));
 
