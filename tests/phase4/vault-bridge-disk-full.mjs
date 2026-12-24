@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, toNamespacedPath } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { startFixture } from '../integration/fixture.mjs';
@@ -34,6 +34,10 @@ Object.assign(env, {
     VEIL_DEV_VAULT_RECOVERY: 'AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF-GGGGG-HHHHH',
     VEIL_TEST_DISK_FULL_VAULT: smallRoot, VEIL_TEST_DISK_FULL_PUBLICATION: publication, VEIL_TEST_OFFLINE_HOSTS: '1',
 });
+const release = async () => {
+    await rm(filler, { force: true });
+    await rm(toNamespacedPath(filler + '.records'), { recursive: true, force: true });
+};
 let settled = false;
 const execution = promisify(execFile)('dotnet', [desktop, '--smoke', profile, origin, 'vault-bridge-disk-full', report],
     { timeout: 480_000, env, maxBuffer: 2 * 1024 ** 2 }).then(result => ({ ...result, code: 0 }), error => error)
@@ -54,7 +58,7 @@ try {
     result.fill = await (publication ? fillForPublication : fillToReserve)(smallParent, filler, capacity);
     await writeFile(join(evidence, 'filled'), 'filled', { flag: 'wx' });
     await waitSignal('failure-checked');
-    await rm(filler);
+    await release();
     await writeFile(join(evidence, 'released'), 'released', { flag: 'wx' });
     const done = await execution;
     const desktopResult = JSON.parse(await readFile(report, 'utf8'));
@@ -72,7 +76,7 @@ try {
 } finally {
     // On a normal failure, free the volume before allowing the desktop to exit.
     try {
-        await rm(filler, { force: true });
+        await release();
         await writeFile(join(evidence, 'released'), 'released', { flag: 'wx' }).catch(error => {
             if (error.code !== 'EEXIST') throw error;
         });
